@@ -1,0 +1,411 @@
+/**
+ * cozy jukebox — self-rendering playlist player component.
+ * Used by the landing page (collapsed playlist) and /listen (expanded).
+ *
+ *   import { mountJukebox } from './listen/jukebox.js';
+ *   mountJukebox(document.querySelector('#jukebox'), { base: 'demos/', collapsedPlaylist: true });
+ *
+ * opts.onPlay() runs whenever a track starts, e.g. to stop other audio on the page.
+ *
+ * No autostart: audio begins only on an explicit user click.
+ */
+import { ChiptuneJsPlayer } from '../player/vendor/chiptune3/chiptune3.js';
+
+// Who composed each track and when, from the commit that added it — so the
+// playlist doubles as a record of model progress. Grouped in playlist order.
+const FABLE = { model: 'Claude Fable 5', date: '2026-07-12' };
+const UNRECORDED = { model: 'model not recorded', date: '2026-09-08' };
+const OPUS55 = { model: 'Claude Opus 5.5', date: '2026-09-23' };
+const ASTRA = { model: 'Gpt-6 Astra', date: '2026-09-23' };
+const GEMINI31 = { model: 'Gemini 3.1 Pro', date: '2026-09-23' };
+const TRACKS = [
+  { file: 'night_bus.it', title: 'Night Bus', note: 'laid-back groove · chords and flute', ...FABLE },
+  { file: 'paper_hearts.it', title: 'Paper Hearts', note: 'chip-pop · liquid harp, no drums', ...FABLE },
+  { file: 'first_light.it', title: 'First Light', note: 'melodic · key-change climax', ...FABLE },
+  { file: 'winter_orbit.it', title: 'Winter Orbit', note: 'sparse ambient · music-box bells', ...FABLE },
+  { file: 'siege_engine.it', title: 'Siege Engine', note: 'aggressive driver · war drums', ...FABLE },
+  { file: 'siege_to_night.it', title: 'Siege → Night Bus', note: 'two songs + a generated bridge, one file', ...FABLE },
+  { file: 'lantern_walk.it', title: 'Lantern Walk', note: 'gentle chip · four-voice melodic study', ...UNRECORDED },
+  { file: 'peach_orchard.it', title: 'Peach Orchard', note: 'bright chip-pop · canon shimmer, pulsing stabs', ...OPUS55 },
+  { file: 'tide_pool_radio.it', title: 'Tide Pool Radio', note: 'D dorian drift · auto-panned arp, gliding bass', ...OPUS55 },
+  { file: 'crypt_lanterns.it', title: 'Crypt Lanterns', note: '12/8 dungeon gallop · gated hats, phrygian turn', ...OPUS55 },
+  { file: 'skyline_relay.it', title: 'Skyline Relay', note: 'G minor chase · octave bass, harmonised chorus', ...OPUS55 },
+  { file: 'pocket_tram.it', title: 'Pocket Tram', note: 'Bb major chip-pop · syncopated four-voice groove', ...ASTRA },
+  { file: 'copper_kite.it', title: 'Copper Kite', note: 'E Dorian chase · clipped 3+3+2 hook', ...ASTRA },
+  { file: 'moth_clock.it', title: 'Moth Clock', note: 'D minor chip waltz · winding melody, ticking drums', ...ASTRA },
+  { file: 'glass_harbor.it', title: 'Glass Harbor', note: 'F major nocturne · slow reflections, cadence echoes', ...ASTRA },
+  { file: 'neon_glow.it', title: 'Neon Glow', note: 'A minor upbeat chip · octave bass, J stabs, gated hats', ...GEMINI31 },
+  { file: 'pixel_rain.it', title: 'Pixel Rain', note: 'D minor atmospheric · canon shimmer', ...GEMINI31 },
+];
+const credit = (t) => `${t.model} · ${t.date}`;
+
+const CSS = `
+.jb { background:var(--panel,#14171f); border:1px solid var(--line,#2a3040); border-radius:14px; overflow:hidden;
+  font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text,#e6e9ef); }
+.jb .mono { font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+.jb canvas.jb-viz { display:block; width:100%; height:170px; background:#0a0c10; cursor:pointer; }
+.jb .jb-vizbar { display:flex; align-items:center; gap:.4rem; padding:.45rem .9rem; border-top:1px solid var(--line,#2a3040); }
+.jb .jb-vmode { font:600 .7rem/1 ui-monospace,monospace; letter-spacing:.08em; color:var(--dim,#8b93a7);
+  background:var(--panel2,#1b1f2b); border:1px solid var(--line,#2a3040); border-radius:6px; padding:.28rem .55rem; cursor:pointer; }
+.jb .jb-vmode.on { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
+.jb .jb-now { padding:.75rem 1rem .2rem; display:flex; align-items:baseline; gap:.8rem; }
+.jb .jb-title { font-size:1.08rem; font-weight:700; }
+.jb .jb-time { margin-left:auto; color:var(--dim,#8b93a7); font-size:.84rem; }
+.jb .jb-controls { display:flex; gap:.5rem; align-items:center; padding:.5rem 1rem .9rem; }
+.jb .jb-btn { flex-shrink:0; width:40px; height:40px; border-radius:50%; border:1px solid var(--line,#2a3040);
+  background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; cursor:pointer; }
+.jb .jb-btn:hover { border-color:var(--cyan,#4fc1ff); }
+.jb .jb-btn.main { width:52px; height:52px; font-size:1.2rem; border:none; color:#12060f;
+  background:linear-gradient(135deg,var(--magenta,#ff5ac0),var(--gold,#e0a458)); }
+.jb .jb-hint { margin-left:auto; color:var(--dim,#8b93a7); font-size:.75rem; }
+.jb details { border-top:1px solid var(--line,#2a3040); }
+.jb summary { padding:.6rem 1rem; cursor:pointer; color:var(--dim,#8b93a7); font-size:.85rem; user-select:none; }
+.jb summary:hover { color:var(--cyan,#4fc1ff); }
+.jb .jb-track { display:flex; align-items:center; gap:.9rem; padding:.55rem 1rem; cursor:pointer; }
+.jb .jb-track:hover, .jb .jb-track:focus-visible { background:var(--panel2,#1b1f2b); }
+.jb .jb-track:focus-visible { outline:2px solid var(--cyan,#4fc1ff); outline-offset:-2px; }
+.jb .jb-track.current { background:var(--panel2,#1b1f2b); }
+.jb .jb-track .idx { color:var(--dim,#8b93a7); font-size:.8rem; width:1.4em; text-align:right; }
+.jb .jb-track .t { font-weight:600; font-size:.92rem; }
+.jb .jb-track .n { color:var(--dim,#8b93a7); font-size:.78rem; }
+.jb .jb-group:first-child { border-top:none; }
+.jb .jb-group { padding:.7rem 1rem .25rem; color:var(--gold,#e0a458); font:600 .7rem/1 ui-monospace,monospace;
+  letter-spacing:.1em; text-transform:uppercase; border-top:1px solid var(--line,#2a3040); }
+.jb .jb-track .dur { margin-left:auto; color:var(--dim,#8b93a7); font-size:.8rem; }
+.jb .jb-eq { display:none; gap:2px; align-items:flex-end; height:13px; width:15px; }
+.jb .jb-track.playing .jb-eq { display:flex; }
+.jb .jb-track.playing .idx { display:none; }
+.jb .jb-eq i { width:3px; height:60%; background:var(--green,#7ee787); animation:jbeq .9s ease-in-out infinite; }
+.jb .jb-eq i:nth-child(2) { animation-delay:.25s; height:100%; }
+.jb .jb-eq i:nth-child(3) { animation-delay:.5s; }
+.jb .jb-track.paused .jb-eq i { animation-play-state:paused; }
+@keyframes jbeq { 0%,100% { transform:scaleY(.3);} 50% { transform:scaleY(1);} }
+`;
+
+export function mountJukebox(container, opts = {}) {
+  const base = opts.base ?? '../demos/';
+  if (!document.getElementById('jb-css')) {
+    const st = document.createElement('style');
+    st.id = 'jb-css';
+    st.textContent = CSS;
+    document.head.appendChild(st);
+  }
+
+  container.innerHTML = `
+    <div class="jb">
+      <canvas class="jb-viz" title="click to cycle visualizer" aria-hidden="true"></canvas>
+      <div class="jb-vizbar">
+        <span style="color:var(--dim,#8b93a7); font-size:.72rem; margin-right:.3rem;">viz</span>
+        <button class="jb-vmode on" data-m="wave">~ wave</button>
+        <button class="jb-vmode" data-m="bars">|| bars</button>
+        <button class="jb-vmode" data-m="rings">◎ rings</button>
+      </div>
+      <div class="jb-now">
+        <div class="jb-title" aria-live="polite">pick a track</div>
+        <div class="jb-time mono">--:-- / --:--</div>
+      </div>
+      <div class="jb-controls">
+        <button class="jb-btn jb-prev" title="previous" aria-label="previous track">⏮</button>
+        <button class="jb-btn main jb-play" title="play/pause" aria-label="play or pause">▶</button>
+        <button class="jb-btn jb-stop" title="stop" aria-label="stop">■</button>
+        <button class="jb-btn jb-next" title="next" aria-label="next track">⏭</button>
+        <span class="jb-hint">every track composed by a model</span>
+      </div>
+      <details class="jb-list"${opts.collapsedPlaylist ? '' : ' open'}>
+        <summary>playlist · ${TRACKS.length} tracks</summary>
+        <div class="jb-rows"></div>
+      </details>
+    </div>`;
+
+  const q = (sel) => container.querySelector(sel);
+  const rows = q('.jb-rows');
+  const trackRows = []; // playlist rows by track index (group headings are not tracks)
+  TRACKS.forEach((t, i) => {
+    if (i === 0 || credit(t) !== credit(TRACKS[i - 1])) {
+      const heading = document.createElement('div');
+      heading.className = 'jb-group';
+      heading.textContent = credit(t);
+      rows.appendChild(heading);
+    }
+    const row = document.createElement('div');
+    row.className = 'jb-track';
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    row.setAttribute('aria-label', `play ${t.title}`);
+    row.innerHTML = `<span class="idx mono">${i + 1}</span>
+      <span class="jb-eq"><i></i><i></i><i></i></span>
+      <span><div class="t">${t.title}</div><div class="n">${t.note}</div></span>
+      <span class="dur mono"></span>`;
+    row.addEventListener('click', () => playTrack(i));
+    // The row is a button: Enter and Space play its track. The page-wide Space handler
+    // (opts.keyboard) skips a handled key, so it cannot toggle the load straight off again.
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) playTrack(i);
+    });
+    rows.appendChild(row);
+    trackRows.push(row);
+  });
+
+  let player = null, analyser = null, timeData = null, freqData = null;
+  let playerReady = null, generation = 0, disposed = false, frame = null;
+  let cur = -1, state = 'stopped', dur = 0, pos = 0, lastStart = 0;
+
+  const fmt = (s) => (isNaN(s) || s === undefined) ? '--:--' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const updateNow = () => { q('.jb-time').textContent = `${fmt(state === 'stopped' ? NaN : pos)} / ${fmt(dur || NaN)}`; };
+  const markRows = () => {
+    trackRows.forEach((row, i) => {
+      row.classList.toggle('current', i === cur);
+      if (i === cur) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
+      row.classList.toggle('playing', i === cur && (state === 'playing' || state === 'paused'));
+      row.classList.toggle('paused', i === cur && state === 'paused');
+    });
+  };
+
+  async function ensurePlayer() {
+    if (playerReady) return playerReady;
+    // AudioWorklet requires a secure context — plain http gets a clear hint
+    if (!window.isSecureContext || !('audioWorklet' in (window.AudioContext?.prototype ?? {}))) {
+      const a = document.createElement('a');
+      a.href = `https://${location.host}${location.pathname}`;
+      a.textContent = `https://${location.host}`;
+      q('.jb-title').replaceChildren('⚠ audio needs HTTPS — try ', a);
+      throw Object.assign(new Error('secure context required for AudioWorklet'), { shown: true });
+    }
+    const created = player = new ChiptuneJsPlayer({ repeatCount: 0 });
+    playerReady = new Promise((resolve, reject) => {
+      created.onInitialized(resolve);
+      created.onError((e) => {
+        if (e?.type === 'Init') reject(new Error('audio engine failed to start'));
+        else failPlayback(e);
+      });
+    }).then(() => {
+      if (disposed) return;
+      analyser = player.context.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.82;
+      timeData = new Float32Array(analyser.fftSize);
+      freqData = new Uint8Array(analyser.frequencyBinCount);
+      player.gain.connect(analyser);
+      player.onMetadata((m) => {
+        if (disposed || state !== 'playing') return;
+        dur = m.dur;
+        if (cur >= 0) trackRows[cur].querySelector('.dur').textContent = fmt(m.dur);
+        updateNow();
+      });
+      player.onProgress((d) => { if (!disposed && state === 'playing') { pos = d.pos; updateNow(); } });
+      // An end posted by the previous track can arrive just after a new start.
+      player.onEnded(() => {
+        if (disposed || state !== 'playing' || Date.now() - lastStart < 1500) return;
+        playTrack((cur + 1) % TRACKS.length);
+      });
+    });
+    // A failed start must not stay cached: close it and let the next click retry.
+    playerReady.catch(() => {
+      if (player === created) { player = null; playerReady = null; }
+      created.context?.close?.().catch(() => {});
+    });
+    return playerReady;
+  }
+
+  // The worklet rejected the module (unreadable data) after play() was sent.
+  function failPlayback(e) {
+    if (disposed || state !== 'playing' || cur < 0) return;
+    generation++;
+    player?.stop();
+    state = 'stopped'; pos = 0;
+    q('.jb-play').textContent = '▶';
+    q('.jb-title').textContent = `could not play ${TRACKS[cur].title} (${e?.type ?? 'error'})`;
+    updateNow(); markRows();
+  }
+
+  async function playTrack(i) {
+    if (disposed) return;
+    if (!Number.isInteger(i) || !TRACKS[i]) throw new RangeError('unknown track index');
+    const request = ++generation;
+    const current = () => !disposed && request === generation;
+    cur = i;
+    state = 'loading';
+    pos = 0; dur = 0;
+    q('.jb-play').textContent = '…';
+    q('.jb-title').textContent = `loading ${TRACKS[i].title}…`;
+    updateNow(); markRows();
+    try {
+      await ensurePlayer();
+      if (!current()) return;
+      player.stop();
+      if (player.context.state === 'suspended') await player.context.resume();
+      if (!current()) return;
+      const response = await fetch(base + TRACKS[i].file);
+      if (!current()) return;
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const buf = await response.arrayBuffer();
+      if (!current()) return;
+      lastStart = Date.now();
+      state = 'playing';
+      player.play(buf);
+      opts.onPlay?.();
+      q('.jb-play').textContent = '⏸';
+      q('.jb-title').textContent = TRACKS[i].title;
+      q('.jb-hint').textContent = credit(TRACKS[i]);
+      markRows();
+    } catch (error) {
+      if (!current()) return;
+      state = 'stopped';
+      q('.jb-play').textContent = '▶';
+      if (!error.shown) q('.jb-title').textContent = `could not load ${TRACKS[i].title}: ${error.message}`;
+      updateNow(); markRows();
+    }
+  }
+  function togglePlay() {
+    if (disposed) return;
+    if (state === 'loading') { stopAll(); return; }
+    if (state === 'stopped') { playTrack(cur < 0 ? 0 : cur); return; }
+    if (state === 'playing') { player.pause(); state = 'paused'; q('.jb-play').textContent = '▶'; }
+    else { player.unpause(); state = 'playing'; q('.jb-play').textContent = '⏸'; }
+    markRows();
+  }
+  function stopAll() {
+    generation++; // pending initialization/download/decode can no longer start audio
+    if (player) player.stop();
+    state = 'stopped'; pos = 0;
+    q('.jb-play').textContent = '▶';
+    updateNow(); markRows();
+  }
+
+  async function dispose() {
+    if (disposed) return;
+    disposed = true;
+    stopAll();
+    if (frame !== null) cancelAnimationFrame(frame);
+    if (opts.keyboard) removeEventListener('keydown', onKeydown);
+    analyser?.disconnect();
+    player?.processNode?.disconnect();
+    player?.gain.disconnect();
+    if (player && player.context.state !== 'closed') await player.context.close();
+  }
+
+  q('.jb-play').addEventListener('click', togglePlay);
+  q('.jb-stop').addEventListener('click', stopAll);
+  q('.jb-next').addEventListener('click', () => playTrack(((cur < 0 ? -1 : cur) + 1) % TRACKS.length));
+  q('.jb-prev').addEventListener('click', () => playTrack(((cur < 0 ? 1 : cur) - 1 + TRACKS.length) % TRACKS.length));
+  // Space toggles play unless a focused control owns it: a field, a button (the playlist rows
+  // too), the playlist's summary (open/close) or a link. A key a control handled is skipped.
+  const OWN_SPACE = 'input, button, select, textarea, summary, a[href], [role="button"], [contenteditable]';
+  const onKeydown = (e) => {
+    if (e.code !== 'Space' || e.defaultPrevented) return;
+    const t = e.target;
+    if (t?.closest ? t.closest(OWN_SPACE) : /^(input|button|select|textarea|summary|a)$/i.test(t?.tagName ?? '')) return;
+    e.preventDefault();
+    togglePlay();
+  };
+  if (opts.keyboard) addEventListener('keydown', onKeydown);
+
+  // ---------- visualizers ----------
+  const viz = q('.jb-viz');
+  const MODES = ['wave', 'bars', 'rings'];
+  let mode = opts.mode || 'wave';
+  let ringPhase = 0;
+  const barPeaks = [];
+  const setMode = (m) => {
+    mode = m;
+    container.querySelectorAll('.jb-vmode').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+  };
+  container.querySelectorAll('.jb-vmode').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.m)));
+  viz.addEventListener('click', () => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]));
+  setMode(mode);
+
+  const fit = (c) => {
+    const r = c.getBoundingClientRect();
+    const dpr = devicePixelRatio || 1;
+    if (c.width !== Math.round(r.width * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+    return { w: r.width, h: r.height, dpr };
+  };
+  const grad3 = (ctx, w) => {
+    const g = ctx.createLinearGradient(0, 0, w, 0);
+    g.addColorStop(0, '#4fc1ff'); g.addColorStop(.5, '#ff5ac0'); g.addColorStop(1, '#e0a458');
+    return g;
+  };
+
+  function draw() {
+    if (disposed) return;
+    frame = requestAnimationFrame(draw);
+    const { w, h, dpr } = fit(viz);
+    const ctx = viz.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const live = state === 'playing' && analyser;
+
+    if (mode === 'bars') ctx.clearRect(0, 0, w, h);
+    else { ctx.fillStyle = 'rgba(10,12,16,.28)'; ctx.fillRect(0, 0, w, h); }
+
+    if (live) { analyser.getFloatTimeDomainData(timeData); analyser.getByteFrequencyData(freqData); }
+    else { timeData && timeData.fill(0); freqData && freqData.fill(0); }
+
+    if (mode === 'wave') {
+      ctx.strokeStyle = grad3(ctx, w);
+      ctx.lineWidth = 2;
+      ctx.shadowColor = 'rgba(79,193,255,.6)';
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      const n = timeData ? timeData.length : 2;
+      for (let x = 0; x <= w; x += 2) {
+        const v = timeData ? timeData[Math.floor(x / w * (n - 1))] : 0;
+        const y = h / 2 - v * h * 0.42;
+        x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    } else if (mode === 'bars') {
+      const N = 48;
+      const bw = w / N;
+      const bins = freqData ? Math.floor(freqData.length * 0.72) : N;
+      for (let i = 0; i < N; i++) {
+        let v = 0;
+        if (freqData) {
+          const a = Math.floor(i / N * bins), b = Math.floor((i + 1) / N * bins);
+          for (let j = a; j < Math.max(b, a + 1); j++) v = Math.max(v, freqData[j]);
+          v /= 255;
+        }
+        const bh = v * (h - 16);
+        ctx.fillStyle = `hsla(${190 + (i / N) * 130}, 80%, 60%, .9)`;
+        ctx.fillRect(i * bw + 1, h - bh, bw - 2, bh);
+        barPeaks[i] = Math.max(bh, (barPeaks[i] || 0) - 1.6);
+        ctx.fillStyle = 'rgba(230,233,239,.85)';
+        ctx.fillRect(i * bw + 1, h - barPeaks[i] - 3, bw - 2, 2);
+      }
+    } else {
+      ringPhase += 0.0035;
+      const cx = w / 2, cy = h / 2;
+      let bass = 0;
+      if (freqData) { for (let i = 0; i < 24; i++) bass += freqData[i]; bass /= 24 * 255; }
+      const R = Math.min(w, h) * 0.28 + bass * 14;
+      const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * (0.55 + bass * 0.5));
+      glow.addColorStop(0, `rgba(224,164,88,${0.25 + bass * 0.55})`);
+      glow.addColorStop(1, 'rgba(224,164,88,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = grad3(ctx, w);
+      ctx.lineWidth = 1.8;
+      ctx.shadowColor = 'rgba(255,90,192,.55)';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      const STEPS = 256;
+      const n = timeData ? timeData.length : 2;
+      for (let i = 0; i <= STEPS; i++) {
+        const th = (i / STEPS) * Math.PI * 2 + ringPhase;
+        const v = timeData ? timeData[Math.floor(i / STEPS * (n - 1))] : 0;
+        const rr = R + v * h * 0.3;
+        i === 0 ? ctx.moveTo(cx + Math.cos(th) * rr, cy + Math.sin(th) * rr)
+                : ctx.lineTo(cx + Math.cos(th) * rr, cy + Math.sin(th) * rr);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+  }
+  draw();
+
+  return { playTrack, togglePlay, stopAll, dispose, get state() { return state; } };
+}

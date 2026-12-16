@@ -1,0 +1,341 @@
+![cozy-tracker](assets/banner.png)
+
+# cozy-tracker
+
+**Soundtrack as code in your repo.** A song is a JSON file. You, or the coding agent you already
+use, write it, diff it and review it like any other source. `cozy-tracker` compiles it to an
+Impulse Tracker module (a few kilobytes to a few hundred), lints it, renders it, and gives your
+game a small runtime that mutes layers and jumps between sections while the music plays.
+
+- **Adaptive by construction.** Each instrument has its own channel. Intensity mutes layers;
+  transitions jump between named sections on the exact frame a pattern ends. One file.
+- **Text in, modules out.** JSON in git, `.it` (and optionally ProTracker `.mod`, C64 `.sid`,
+  MIDI) out. Build the whole soundtrack in CI.
+- **Checkable.** A linter for held-note clashes and density, offline rendering through the same
+  libopenmpt the player uses, and level stats you can assert on.
+- **Yours to ship.** The tools are MIT. The runtime code that ends up inside your game (the web
+  and Godot adaptive runtimes, the SID driver) is MIT-0: no attribution required.
+
+cozy-tracker is part of [Cozy Audio](https://coze.org/). If you would rather describe the music
+and get the score, [Cozy Studio](https://studio.tracker.coze.org/) is the hosted product built on
+this engine, and [Cozy DAW](https://daw.coze.org/) is where a mix gets finished.
+
+## Quickstart
+
+Node 24 (what CI runs). There are no npm dependencies: the players and writers are vendored.
+
+```sh
+npm install
+node tools/json2it.js songs/demo.json   # → build/demo.it
+python3 tools/serve.py 8123             # no-cache dev server, project root, localhost only
+open http://localhost:8123/             # landing page with the jukebox and adaptive demos
+open http://localhost:8123/player/      # the tracker: load ../build/demo.it, press Load
+```
+
+A portable example that uses no sample files:
+
+```sh
+npm test
+npm run build:example           # generates Lantern Walk JSON + IT
+npm run lint:example            # strict check for this fixture
+node tools/render.js build/lantern_walk.it
+```
+
+Open `player/?song=../build/lantern_walk.it` on the local server to audition it. To edit a
+module by hand, open `build/*.it` in Schism Tracker or OpenMPT; `tools/it2json.js` brings the
+edit back as JSON.
+
+## The workflow
+
+```
+songs/*.json ─→ tools/json2it.js ─→ build/*.it (+ *.cozy.json manifest)
+     ▲               │                   ├→ player/  — browser tracker (view/edit)
+     │               │                   ├→ listen/  — jukebox with visualizers
+songs/*.gen.js       ├─ tools/lint.js    ├→ Schism Tracker / OpenMPT (human editing)
+(optional            └─ tools/render.js  └→ your game — CozyAdaptive runtimes
+ generators)                                (web: player/cozy-adaptive.js,
+                                             Godot: engines/godot/)
+```
+
+1. Keep song sources in your repo: plain JSON, or a small generator script
+   (`songs/lantern_walk.gen.js`) that writes the JSON with helpers from `songs/lib.js`.
+2. Have your agent write or revise them. [AGENTS.md](AGENTS.md) describes the format and the
+   commands for an agent such as Claude Code or Codex.
+3. Build, lint and render in CI. A clean lint and healthy levels do not prove a good tune:
+   listen before you ship.
+4. Ship the `.it`, its `.cozy.json` manifest and a runtime.
+
+## Song JSON
+
+The structure [itwriter](vendor/itwriter/UPSTREAM-README.md) takes (title, bpm, ticks, samples,
+patterns, order), with extended sample definitions:
+
+```jsonc
+{
+  "title": "example", "bpm": 125, "ticks": 6,
+  "samples": [
+    { "name": "bass",  "synth": { "wave": "square", "pulse": 0.25, "volume": 42 } },
+    { "name": "kick",  "synth": { "wave": "kick", "seconds": 0.3 } },
+    { "name": "snare", "synth": { "preset": "snare.tight" } },
+    { "name": "flute", "file": "samples/flute.wav", "loop": "cycle" }
+  ],
+  "patterns": [{ "rows": 32, "channels": [
+    { "0": { "note": "C-5", "instrument": 1, "vol": "v64" } },          // channel 0: row → event
+    { "0": { "note": "A-3", "instrument": 0, "fx": "J37" }, "8": { "note": "^^" } }
+  ] }],
+  "order": [0]
+}
+```
+
+An event has `note` (`C-5`, `F#4`; `==` note off, `^^` note cut), `instrument` (a sample's
+index), `vol` (the volume column: `v00`–`v64`, `p00`–`p64` pan, slides `a`–`h`) and `fx` (an IT
+effect, `A`–`Z` with two hex digits). `bpm` is the tempo, `ticks` the speed (ticks per row).
+
+**Synth waves.** `sine|square|saw|triangle` (single-cycle, looped, C-5 = middle C),
+`noise|kick` (one-shot percussion), `pluck` (a decaying pitched tone). Noise takes a repeatable
+`seed`; cycle waves are centered to remove DC.
+
+**Sound library.** `{ "synth": { "preset": "snare.tight" } }` uses one of 77 named, synthesized
+presets (drums and hand percussion, basses, keys and plucked strings, guitars, winds, strings,
+chords, pads, chip voices, effects), optionally overriding its parameters (`"seed": 9`). The
+catalog, with each sound's range and the articulation it needs, is
+[docs/sound-library.md](docs/sound-library.md); `node tools/sound-library.js --audition <preset>`
+builds a short preview module. The presets' voice algorithms (`membrane`, `snare`, `hat`, `clap`,
+`shaker`, `modal`, `fm`, `filterpluck`, `swell`, `additive`, `ensemble`, `pwm`, `chip`, `lfsr`,
+`noiseloop`) are usable as waves directly; see the parameter tables in `tools/synth.js`.
+
+**Sample files.** `"file"` names a WAV relative to the project root. `"loop": "cycle"` loops the
+whole file as a single-cycle waveform and tunes it automatically; `{ "start", "end" }` sets loop
+points. Raw PCM (`"samplerate"` and `"channels"`) works too. You are responsible for the license
+of the samples you add.
+
+**Sample volume.** A sample's `volume` is a default, replaced by a note's explicit `vNN`. Lower
+event volumes or `mixvol` when balancing notes that already stamp their volume.
+
+**Channel pan and volume.** `"channelpan": [16, 48, 48, 16]` sets each channel's initial pan (0
+left, 32 centre, 64 right) and `"channelvol"` its channel volume (0–64), from channel 0 up;
+`null` or a missing entry keeps the default. The MOD export ignores both.
+
+**IT instruments.** A sample may carry IT instrument settings; the module is then written in
+instrument mode with one instrument per sample, so pattern `instrument` numbers keep meaning
+sample numbers:
+
+```jsonc
+{ "name": "pad", "synth": { "preset": "pad.warm" }, "instrument": {
+  "volenv": { "points": [[0, 0], [24, 44], [30, 40], [54, 0]], "sustain": [2, 2] },
+  "panenv": { "points": [[0, -16], [96, 16], [192, -16]], "loop": [0, 2] },
+  "pitchenv": { "points": [[0, 32], [6, 0]] },
+  "nna": "off", "dct": "off", "dca": "cut", "fadeout": 16 } }
+```
+
+Envelopes have 2–25 `[tick, value]` points (ticks rise from 0, at most 9999; volume 0–64, pan
+and pitch −32..32, pitch in half semitones), with optional `loop` and `sustain` point ranges
+and, for `pitchenv`, `filter: true`. `nna` is `cut|continue|off|fade`, `dct`
+`off|note|sample|instrument`, `dca` `cut|off|fade`, `fadeout` 0–256 (1/1024 of the level a tick,
+once a note off or the end of the volume envelope releases the note). A `continue` voice never
+gets a note off: end it with a volume envelope that reaches 0. Lint and the MOD export do not
+model instruments: check them in a render.
+
+## Checking the output
+
+`node tools/render.js build/song.it` renders to `build/song.wav` through the same libopenmpt
+build the player uses, and prints duration, peak, RMS and clipping stats (`--stats-only` skips
+the WAV; `--solo 4,5,6` or `--mute 7` renders stems, channels zero-based as in the JSON).
+
+`node tools/lint.js songs/song.json` validates the source and checks the written order timeline
+for sustained notes, arpeggio clashes and density. `--json` emits a structured report;
+`--strict` fails on warnings or incomplete simulation (`--allow-partial H,G` accepts effects you
+checked in a render). Warnings need musical judgment. In sample mode, `==` does not stop an
+ordinary loop: use `^^`, and shape the volume before a cut when needed. Audition the render and
+the loop seams.
+
+`node tools/analyze.js <module>` prints a module's structure and stats (tempo, channels, effect
+usage, note ranges); `--pattern N` prints a tracker grid; `--dir <dir> --out file.json` sweeps
+every module in a directory.
+
+## Adaptive music (CozyAdaptive)
+
+A song can declare an `adaptive` block: intensity-ordered layers and named sections.
+
+```jsonc
+"adaptive": {
+  "layers": [ { "name": "core",  "channels": [3, 4],    "above": 0 },
+              { "name": "drums", "channels": [0, 1, 2], "above": 0.45 },
+              { "name": "lead",  "channels": [6, 8],    "above": 0.8 } ],
+  "sections": { "explore": [7, 8], "bridge": [9, 9], "combat": [11, 14] },   // order ranges
+  "loop": "explore"
+}
+```
+
+`json2it` then writes a `<name>.cozy.json` manifest next to the `.it`. The web runtime
+[player/cozy-adaptive.js](player/cozy-adaptive.js) pairs the two:
+
+```js
+import { CozyAdaptive } from './player/cozy-adaptive.js';
+
+const music = await CozyAdaptive.create('siege_engine.it', 'siege_engine.cozy.json');
+music.setIntensity(0.7);                          // engine-level layer muting
+music.transitionTo('combat', { via: 'bridge' });  // jump at the next pattern boundary
+```
+
+Sections loop themselves until a transition is requested. The audio worklet makes the change on
+the exact frame where the playing pattern ends, so no row of another pattern plays first
+([docs/adaptive-sections.md](docs/adaptive-sections.md)). A seek still resets the module's
+channels, so audition transition attacks in context. `create()` rejects, rather than hanging, if
+the worklet, manifest or module fails to load or times out (`{ timeout: 15000 }` by default);
+call `music.dispose()` when finished to release the AudioContext.
+
+The Godot runtime ([engines/godot/](engines/godot/)) offers the same two calls on top of the
+godot-openmpt extension. It schedules from frame-polled positions, so its transitions are not
+sample-accurate. There is no Unity wrapper yet.
+
+The landing page ([index.html](index.html)) runs both demos live.
+
+### Bridging two songs into one module
+
+[tools/merge.js](tools/merge.js) merges two songs and a composed bridge into one adaptive
+module: B's channels and instruments are remapped after A's, every pattern's row 0 is stamped
+with tempo, speed and loudness (Txx/Axx/Vxx on control channels), and section names are
+prefixed. The stamp is the state the source song itself has at that point of its order list, so
+tempo slides, speed changes and global-volume slides carried across patterns survive the merge.
+Where the source reaches one order entry in different states by different paths, `mergeSongs`
+throws unless you pass `onStateConflict: 'first'` or `'omit'`. The bridge factory gets
+`ctx.aEnd` and `ctx.bStart` to ramp between. `demos/siege_to_night.it` is built this way: Siege
+Engine (E minor, 150 BPM) walks into Night Bus (A minor, 112 BPM) over an E pedal with a stepped
+tempo ramp.
+
+```js
+music.transitionTo('nb:groove', { via: 'bridge' }); // cross songs, musically
+```
+
+## Back from the tracker: IT to JSON
+
+`node tools/it2json.js build/song.it songs/song_edited.json` reads an Impulse Tracker module,
+for example one a person edited in Schism Tracker or OpenMPT, and writes song JSON that
+`json2it.js` compiles back to the same module. It refuses to overwrite its input, and prints
+what it could not carry over.
+
+- **Exact for json2it's own output.** A song that builds to IT comes back byte-identical through
+  json → it → json → it, and so do the prebuilt `demos/*.it`. A module a tracker saved comes back
+  with the same patterns, orders and sample data, not the same bytes. A `<name>.cozy.json`
+  beside the module becomes the `adaptive` block.
+- **Samples.** 8- and 16-bit, signed or unsigned, mono or stereo, IT214/IT215 compressed: all
+  become raw 16-bit samples, written as float PCM in the JSON, with loops, sustain loops,
+  ping-pong, C5 speed, default volume and the DOS filename. `--samples-dir dir` writes 32-bit
+  float WAVs there instead and refers to them with `file`.
+- **Patterns.** Every cell as the JSON event json2it writes: notes, `==`/`^^`, sample, volume
+  column and effects `A`–`Z`. `+++` orders are skipped and `Bxx` targets renumbered; the song
+  ends at the first `---`.
+- **Instruments and channels.** Initial channel pan and volume become
+  `channelpan`/`channelvol`. A module in instrument mode keeps its envelopes, NNA, duplicate
+  check and action and fadeout in `samples[i].instrument`.
+- **Reported, not silently dropped.** What the JSON cannot hold (instruments that share a
+  sample, default pan, auto-vibrato, OpenMPT's extra effects and more) is listed.
+- **Refused.** More than 255 samples or 254 patterns, rows outside 1..1024, channels past 64,
+  and modules that would decode to more than 64 Mi sample frames.
+
+A song with a generator (`songs/<name>.gen.js`) is regenerated from it: import to a new file
+and port the edit into the generator, don't patch the JSON.
+
+## ProTracker MOD export (Amiga)
+
+`node tools/json2mod.js songs/song.json build/song.mod` writes a 4-channel ProTracker module
+(M.K., 31 samples) for Paula and replayers such as ptplayer. The song must already be arranged
+for 4 channels.
+
+- **Samples.** Synthesized as for json2it, then resampled to signed 8-bit
+  ([tools/mod-samples.js](tools/mod-samples.js)): a sample's highest note maps to at most A-3
+  (period 127; the PAL hardware minimum is 123), and whole-sample loops are resynthesized so
+  they stay seamless and in tune.
+- **Ranged copies.** A single-cycle lead or bass is split into copies by note range
+  ([tools/mod-copies.js](tools/mod-copies.js)). Each copy is retuned for its notes and keeps
+  only the harmonics Paula can play without images below 16 kHz. Keep arpeggios within 8
+  semitones (J37, J47, not J49).
+- **Gate.** `node tools/mod-check.js build/song.mod` replays the MOD as ptplayer does and fails
+  on held notes more than 3 cents off equal temperament, or loops imaging over -37 dB below
+  16 kHz.
+- **Patterns.** Converted by [tools/mod-patterns.js](tools/mod-patterns.js): patterns longer
+  than 64 rows are split, jumps and breaks retargeted, IT effect memory resolved, and slides and
+  vibrato converted to period units.
+- **One effect per cell.** A MOD cell holds one effect, so the volume column and the effect
+  column compete: the note volume wins on note rows (a note cut beats it), the effect elsewhere.
+- **Report.** The exporter prints each sample's mapping and everything it dropped or
+  approximated. Pans are always dropped: Paula channels are hard left/right.
+
+## C64 SID songs
+
+A song with a `sid` object and at most three channels compiles to a SID driver and its data
+instead of an IT module ([sid/FORMAT.md](sid/FORMAT.md)):
+
+```sh
+node tools/json2sid.js songs/<song>.json build/<song>.sid --measure 60
+node tools/json2sid.js songs/<song>.json build/<song>.sid --prg build/<song>.prg --org 0x8800   # for a game
+node tools/json2sid.js songs/<song>.json build/<song>.sid --wav build/<song>.wav --seconds 60  # silent render
+```
+
+The driver plays wavetable instruments, pulse and filter sweeps, IT's `J F E G H A T B C`
+effects, sections a game can start, and sound effects on voice 3. The player page opens `.sid`
+files and SID songs. `tests/fixtures/sid_hedgerow_reel.json` is a complete SID song to start
+from.
+
+## MIDI export
+
+`node tools/json2midi.js songs/song.json build/song.mid` writes a format 1 MIDI file for a DAW:
+a track per instrument, the tempo map, a marker at every adaptive section, and a report of what
+MIDI cannot carry.
+
+## The tracker page and the jukebox
+
+- `player/` is a browser tracker: pattern view with playhead, VU meters, oscilloscope,
+  per-channel solo/mute, and an edit mode for `.json` songs (piano-roll keyboard with audition,
+  instrument add/remove, in-browser compile, JSON and `.it` download). Space pauses and resumes.
+  Keys: `z s x d c v g b h n j m` = C..B, `q 2 w 3 e …` = octave up, `a` = note off (`==`),
+  `1` = note cut (`^^`), Delete = remove, arrows/PgUp/PgDn = cursor, `[ ]` = octave.
+- `listen/` is the jukebox (`listen/jukebox.js`: playlist, transport, wave/bars/rings
+  visualizers), embedded on the landing page too.
+- `player/cozy-score.js` (CozyScore) is for a soundtrack of separate modules: it cues the next
+  module on the playing one's bar line and crossfades.
+
+`mountTracker(container, { mode: 'hosted', … })` embeds the tracker in another page under an
+admission policy for untrusted songs (`tools/hosted/`: size, time and work limits, synthesized
+or content-addressed samples only). `node tools/hosted-build-cli.js <song.json>` runs the same
+bounded build from the command line.
+
+## Demos
+
+`demos/` holds 31 prebuilt modules and three adaptive manifests, the ones the landing page and
+the jukebox play. Each was written as song JSON by a model (the pages credit which one, and
+when) and compiled with `json2it`. Their samples are synthesized, plus CC0 AKWF single-cycle
+waveforms in six of them. Open any of them in the tracker: `player/?song=../demos/night_bus.it`.
+
+## Layout
+
+- `songs/` — song sources (`demo.json`, the Lantern Walk example and its generator) and
+  `lib.js`, helpers for generator scripts
+- `tools/` — `json2it.js` (compiler), `it2json.js` (IT back to JSON), `json2mod.js` and
+  `mod-check.js` (Amiga), `json2sid.js` (C64), `json2midi.js`, `lint.js`, `render.js`,
+  `analyze.js`, `merge.js`, `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
+  library), `hosted/` (bounded builds), `serve.py` (dev server)
+- `sid/` — the C64 SID driver (6502) and its format
+- `player/` — the browser tracker, the adaptive and score runtimes, vendored chiptune3 +
+  libopenmpt and the cRSID build
+- `listen/` — the jukebox
+- `engines/godot/` — CozyAdaptive for Godot 4
+- `demos/` — prebuilt modules and manifests
+- `docs/` — [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),
+  [sound-library.md](docs/sound-library.md) (the preset catalog)
+- `vendor/` — itwriter and the cRSID source
+- `tests/` — `npm test` (Node's test runner; nothing is played aloud)
+- `build/` — generated files (not in git)
+
+## License
+
+- The project is [MIT](LICENSE), copyright Gand (Arda Karaduman, Tokyo, Japan).
+- The files that end up inside your games and exports are [MIT-0](LICENSE-MIT-0), no
+  attribution required: `sid/driver.s`, `sid/voice.s`, `player/cozy-adaptive.js`,
+  `player/adaptive-sections.js` and `engines/godot/`.
+- Vendored components keep their licenses: itwriter (MIT), chiptune3 (MIT), libopenmpt
+  (BSD-3-Clause), cRSID. If you ship the web runtime, libopenmpt's and chiptune3's notices go
+  with it. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- The modules you compose and build with these tools are yours.
+- The Cozy names and logos are not licensed under MIT.

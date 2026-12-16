@@ -1,0 +1,64 @@
+{
+  "name": "cozy-tracker",
+  "version": "1.0.0",
+  "description": "Soundtrack as code: compose adaptive game music as JSON, compile it to Impulse Tracker, ProTracker MOD, C64 SID and MIDI, and play it in the browser or in a game",
+  "keywords": [
+    "tracker",
+    "impulse-tracker",
+    "protracker",
+    "mod",
+    "sid",
+    "c64",
+    "amiga",
+    "midi",
+    "chiptune",
+    "game-audio",
+    "adaptive-music",
+    "libopenmpt"
+  ],
+  "homepage": "https://tracker.coze.org/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gandtr/cozy-tracker.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gandtr/cozy-tracker/issues"
+  },
+  "author": "Gand (Arda Karaduman, Tokyo, Japan)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "cozy-json2it": "tools/json2it.js",
+    "cozy-it2json": "tools/it2json.js",
+    "cozy-json2mod": "tools/json2mod.js",
+    "cozy-json2sid": "tools/json2sid.js",
+    "cozy-json2midi": "tools/json2midi.js",
+    "cozy-lint": "tools/lint.js",
+    "cozy-render": "tools/render.js",
+    "cozy-analyze": "tools/analyze.js",
+    "cozy-mod-check": "tools/mod-check.js",
+    "cozy-sound-library": "tools/sound-library.js",
+    "cozy-hosted-build": "tools/hosted-build-cli.js"
+  },
+  "exports": {
+    "./adaptive": "./player/cozy-adaptive.js",
+    "./adaptive-sections": "./player/adaptive-sections.js",
+    "./score": "./player/cozy-score.js",
+    "./tracker": "./player/tracker.js",
+    "./jukebox": "./listen/jukebox.js",
+    "./player/*": "./player/*",
+    "./tools/*": "./tools/*",
+    "./songs/lib.js": "./songs/lib.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "node tools/json2it.js songs/demo.json",
+    "build:example": "node songs/lantern_walk.gen.js && node tools/json2it.js songs/lantern_walk.json",
+    "lint:example": "node tools/lint.js songs/lantern_walk.json --strict",
+    "serve": "python3 tools/serve.py 8123"
+  }
+}

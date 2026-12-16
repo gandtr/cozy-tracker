@@ -1,0 +1,1764 @@
+// The tracker component: pattern view, editor, transport and the SID bar, mounted into any
+// container. The public player (player/index.html) is a thin page over it; the hosted studio
+// mounts the same component in hosted mode. Browser-safe.
+//
+//   mountTracker(container, { mode, assets, sidDriver, onDirtyChange, onSaveRequest, onExportRequest,
+//                             onAdmissionChange, muted, loadForPlay, globalKeys })
+//     -> { load(json, { name, assets }), loadModule(buf, name), doc, play(fromOrder), stop(),
+//          setVolume(v), destroy(), toolbar, state }
+//
+// Keys reach a tracker when its own elements have focus (clicking the pattern view focuses it);
+// with globalKeys (the public page, which mounts one tracker) also when nothing else has focus.
+// Hosted downloads come from the server: the ⬇ buttons call onExportRequest({ format,
+// json, version, dirty, model }) and are hidden without it.
+//
+// Hosted songs are judged by the studio's admission (tools/hosted/admit.js, in the preview
+// worker). A song that fails it but is still song JSON (a stored draft after the policy got
+// stricter, say) opens for repair: its errors show in the component, state.admission is
+// { ok: false, errors, checking } and onAdmissionChange({ ok, errors, checking }) fires when any
+// of them changes, and ▶, save and exports are refused with the reason. Every edit is checked
+// again, debounced (`checking` until its result); a check of an older version is dropped. ▶, save
+// and exports go ahead only for a version that passed, checking it at once when needed. A song
+// that is not song JSON (it fails validateSong) is refused and the previous song stays.
+// One hosted tracker can open song after song: load(json, { assets }) compiles with that song's
+// asset entries and keeps them only when the song loads, so a refused song leaves the previous
+// song and its assets as they were.
+//
+// Loading never makes a sound: load() compiles the song in the preview worker (so a missing
+// sample or an invalid song reports at once), builds the pattern grid from the JSON and stops
+// what was playing. ▶ pressed while a load is in flight waits for it and then plays; ▶ with
+// nothing loaded or loading calls loadForPlay() (the public page loads its song box). ■ stops
+// playback and a waiting ▶, never a load. No audio engine or AudioContext exists until play() (▶, Space) or a note
+// audition asks for one. Three separate flags describe a song:
+//   dirty         TrackerDoc: unsaved against the last markSaved(); onSaveRequest(json, { markSaved })
+//                 gets a markSaved bound to the saved snapshot's version
+//   compiledNode  the document version the cached module was compiled from (stale when the
+//                 document has changed since); compiling never clears `dirty`
+//   playing       an engine is playing (started and not paused)
+import { ChiptuneJsPlayer } from './vendor/chiptune3/chiptune3.js';
+import { SidPlayer } from './sid-player.js';
+import { TrackerDoc } from './tracker-doc.js';
+import { gridFromSong, updateGridCell } from './pattern-grid.js';
+import { createPreviewCompiler } from './preview-client.js';
+import { prgFromPsid } from './compile.js';
+import { readWav, readWavHeader } from '../tools/wav.js';
+import { MAX_SONG_JSON_BYTES } from './read-bounded.js';
+import { report as sidReport } from '../tools/sid-compile.js';
+import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from './volume-taper.js';
+
+const MIDDLE_C = 261.6256;
+const NOTE_NAMES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
+const NOTE_STOPS = ['==', '^^']; // note off (loops keep sounding), note cut (silence)
+// keyboard piano: two and a half octaves, FT2/IT layout
+const PIANO = {
+  z: 0, s: 1, x: 2, d: 3, c: 4, v: 5, g: 6, b: 7, h: 8, n: 9, j: 10, m: 11, ',': 12,
+  q: 12, 2: 13, w: 14, 3: 15, e: 16, r: 17, 5: 18, t: 19, 6: 20, y: 21, 7: 22, u: 23,
+  i: 24, 9: 25, o: 26, 0: 27, p: 28,
+};
+const SEG = [[0, 3], [4, 6], [6, 9], [10, 13]];
+const LAYOUT = { rowH: 17, headH: 34, rowNumW: 34 };
+const NO_POS = '--:-- · ord -/- · row --';
+// The controls that add a sample instrument: not hosted (no file or raw samples), not for a SID song.
+const SAMPLE_CONTROLS = ['instPath', 'instLoopLabel', 'instAdd', 'instFile'];
+const HOSTED_LIMITS = { maxPatterns: 128, maxChannels: 32, maxRows: 256 };
+const VOL_RE = /^(?:[vp](?:[0-5]?[0-9]|6[0-4])|[a-h]0?[0-9])$/;
+const FX_RE = /^[A-Z][0-9A-Fa-f]{2}$/;
+
+const hue = (i) => (i * 47 + 190) % 360;
+const chColor = (i, l = 65, a = 1) => `hsla(${hue(i)}, 75%, ${l}%, ${a})`;
+const SEGCOLOR = (i, chIdx) => [chColor(chIdx), '#8b93a7', '#7ec699', '#e0a458'][i];
+const fmt = (s) => (s === undefined || isNaN(s)) ? '--:--' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const fileName = (title) => (title || 'song').replace(/\W+/g, '_');
+const isSidSong = (json) => json !== null && typeof json === 'object' && json.sid !== undefined;
+const latin1 = (bytes) => new TextDecoder('latin1').decode(bytes);
+
+// The pattern grid of a JSON song. SID channels are voices: unnamed ones read "voice N".
+function displayGrid(json) {
+  const grid = gridFromSong(json);
+  nameVoices(grid, json);
+  return grid;
+}
+function nameVoices(grid, json) {
+  if (isSidSong(json)) grid.channels.forEach((n, c) => { if (!n) grid.channels[c] = `voice ${c + 1}`; });
+}
+
+// What the info line says about a JSON song. `seconds` is the compile's duration, timed as the
+// analysis times it (estimateSeconds, or admission's when hosted): a SID song's is in the
+// driver's whole frames and stands; an IT song's is an estimate until libopenmpt reports one.
+function songInfo(json, seconds) {
+  return {
+    title: json.title, message: json.message,
+    tracker: isSidSong(json) ? `SID ${json.sid.model || '6581'}` : 'IT (json)',
+    totalPatterns: (json.patterns || []).length, totalOrders: (json.order || []).length,
+    dur: seconds ?? undefined,
+    estimated: !isSidSong(json) && seconds != null,
+  };
+}
+
+// What ⬇ json writes for a song.
+export const songFileText = (json) => JSON.stringify(json, null, 1);
+const utf8Length = (text) => new TextEncoder().encode(text).length;
+const mib = (bytes) => +(bytes / (1024 * 1024)).toFixed(2);
+// The fewest bytes one more sample value adds to a saved song: a "0" on its own line, at the
+// depth of samples[i].channels[c][k].
+const VALUE_BYTES = songFileText({ samples: [{ channels: [[0, 0]] }] }).length - songFileText({ samples: [{ channels: [[0]] }] }).length;
+
+// A WAV file (bytes) as an instrument definition for the song `json`. The song keeps a WAV as
+// its sample values (about 20 bytes of JSON each), and the page opens song files of at most
+// `limit` bytes, so a WAV that would make the saved song larger is refused with an Error that
+// says how much would fit. Huge files are refused from the header, before decoding.
+// `loop`: a single-cycle loop, tuned so the whole file is one cycle at middle C.
+export function wavInstrument(bytes, { name, loop = false, json, limit = MAX_SONG_JSON_BYTES }) {
+  const head = readWavHeader(bytes);
+  if (head.frames * head.channels * VALUE_BYTES > limit - utf8Length(songFileText(json))) throw tooLong(head.frames / head.samplerate, limit);
+  const wav = readWav(bytes);
+  const def = { name, samplerate: wav.samplerate, channels: wav.channels, volume: loop ? 32 : 48 };
+  if (loop) {
+    const n = wav.channels[0].length;
+    def.loop = { start: 0, end: n };
+    def.c5speed = Math.round(n * MIDDLE_C);
+  }
+  checkRoom(json, def, limit);
+  return def;
+}
+// Throws (wavInstrument's Error) unless the song `json` with the PCM sample `def` appended still
+// saves within `limit`. The page checks again right before it adds the sample: the song may
+// have grown while the sample was being validated (another import, an undo).
+export function checkRoom(json, def, limit = MAX_SONG_JSON_BYTES) {
+  const songBytes = utf8Length(songFileText(json));
+  const room = limit - songBytes;
+  const added = utf8Length(songFileText({ ...json, samples: [...(json.samples ?? []), def] })) - songBytes;
+  const seconds = def.channels[0].length / def.samplerate;
+  if (added > room) throw tooLong(seconds, limit, Math.floor(10 * seconds * room / added) / 10);
+}
+const tooLong = (seconds, limit, fitSeconds = 0) => new Error(`too long to keep in the song (${+seconds.toFixed(1)} s of audio): ` +
+  `saved, the song would be over the ${mib(limit)} MiB a song file can have` + (fitSeconds > 0 ? `; about ${fitSeconds} s of it would fit` : ''));
+
+// A PSID file that is not one of ours: no patterns to show, so no position either.
+function sidFile(buf) {
+  const psid = new Uint8Array(buf.slice(0));
+  const text = (at) => latin1(psid.slice(at, at + 32)).replace(/\0.*$/s, '');
+  const tracker = ['PSID', text(0x36), text(0x56)].filter(Boolean).join(' · ');
+  return { psid, org: null, meta: { title: text(0x16), tracker, totalPatterns: 0, totalOrders: 0, song: { channels: [], patterns: [], orders: [] } } };
+}
+
+const CSS = `
+.ct { --panel: #151821; --panel2: #1b1f2b; --text: #d7dae0; --dim: #6b7280; --accent: #4fc1ff; --edit: #e0a458;
+  display: flex; flex-direction: column; gap: .6rem; min-height: 0; height: 100%; color: var(--text);
+  font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
+.ct h1 { font-size: .95rem; letter-spacing: .12em; color: var(--accent); margin: 0; }
+.ct .panel { background: var(--panel); border-radius: 8px; padding: .5rem .75rem; }
+.ct .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+.ct button { background: #232838; color: var(--text); border: 1px solid #333a4d;
+  border-radius: 6px; padding: .3rem .8rem; font: inherit; cursor: pointer; }
+.ct button:hover { border-color: var(--accent); }
+.ct button.on { border-color: var(--edit); color: var(--edit); }
+.ct button:disabled { opacity: .4; cursor: default; }
+.ct input[type=text], .ct input[type=number], .ct select { background: #0a0c10; color: var(--text); border: 1px solid #333a4d;
+  border-radius: 6px; padding: .3rem .5rem; font: inherit; }
+.ct input[type=range] { accent-color: var(--accent); }
+.ct .slider { display: inline-flex; align-items: center; gap: .2rem; }
+.ct button.reset { padding: 0 .3rem; font-size: 11px; line-height: 1.4; }
+.ct label { color: var(--dim); font-size: 11px; }
+.ct [hidden] { display: none !important; }
+.ct [data-ct=pos] { color: var(--accent); min-width: 15ch; }
+.ct [data-ct=editState] { color: var(--edit); font-size: 11px; }
+.ct [data-ct=order] { display: flex; gap: 3px; flex-wrap: wrap; }
+.ct .ord { min-width: 26px; text-align: center; padding: 2px 4px; border-radius: 4px;
+  background: var(--panel2); color: var(--dim); font-size: 11px; cursor: pointer; border: 1px solid transparent; }
+.ct .ord.cur { color: #fff; border-color: var(--accent); background: #1e3a52; }
+.ct .ord.sel { border-color: var(--edit); }
+.ct [data-ct=scope] { width: 100%; height: 48px; display: block; border-radius: 8px; background: var(--panel); }
+.ct [data-ct=patwrap] { flex: 1; min-height: 0; position: relative; }
+.ct [data-ct=pat] { width: 100%; height: 100%; display: block; border-radius: 8px; background: var(--panel); outline: none; }
+.ct [data-ct=pat]:focus-visible { box-shadow: 0 0 0 1px var(--accent); }
+.ct [data-ct=meta] { color: var(--dim); font-size: 11px; white-space: pre-wrap; max-height: 44px; overflow-y: auto; }
+.ct [data-ct=admission] { color: #f2b8b5; font-size: 11px; white-space: pre-wrap; max-height: 88px; overflow-y: auto;
+  border-left: 3px solid #e06c75; }
+.ct [data-ct=instBar], .ct [data-ct=structBar], .ct [data-ct=sidBar], .ct [data-ct=keyHelp] { display: none; }
+.ct [data-ct=instBar].show, .ct [data-ct=structBar].show, .ct [data-ct=sidBar].show { display: flex; }
+.ct [data-ct=structBar] { padding: .35rem .6rem; gap: .45rem .8rem; font-size: 11px; }
+.ct [data-ct=structBar] .grp { display: inline-flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
+.ct [data-ct=structBar] button { padding: .18rem .45rem; font-size: 11px; }
+.ct [data-ct=structBar] input[type=text], .ct [data-ct=structBar] input[type=number], .ct [data-ct=structBar] select {
+  padding: .16rem .35rem; font-size: 11px; }
+.ct [data-ct=keyHelp].show { display: block; color: var(--dim); font-size: 11px; }
+.ct [data-ct=sidStats] { color: var(--dim); font-size: 11px; }
+.ct [data-ct=toolbar] { display: contents; }
+`;
+
+const TEMPLATE = `<style>${CSS}</style>
+<div class="ct" data-ct="root">
+<div class="row" style="justify-content: space-between">
+  <h1>COZY_TRACKER <span data-ct="title"></span></h1>
+  <span data-ct="editState"></span>
+  <span data-ct="pos">${NO_POS}</span>
+</div>
+<div class="panel row">
+  <button data-ct="play" title="play / resume">▶</button>
+  <button data-ct="pause" title="pause (space)">⏸</button>
+  <button data-ct="stop" title="stop">■</button>
+  <button data-ct="edit" title="toggle edit mode (json songs only)">✎ edit</button>
+  <input type="range" data-ct="seek" aria-label="seek" min="0" max="100" step="0.1" value="0" style="flex:2; min-width:100px">
+  <label>vol <input type="range" data-ct="vol" aria-label="volume" aria-valuetext="100%" min="0" max="1" step="0.01" value="${VOLUME_DEFAULT_POS}" style="width:60px"></label>
+  <span class="slider"><label>tempo <input type="range" data-ct="tempo" aria-label="tempo" min="0.5" max="2" step="0.05" value="1" style="width:60px" title="tempo ×1 (double-click resets)"></label><button
+    class="reset" data-ct="tempoReset" aria-label="reset tempo to normal" title="reset tempo to ×1">↺</button></span>
+  <span class="slider"><label>pitch <input type="range" data-ct="pitch" aria-label="pitch" min="0.5" max="2" step="0.05" value="1" style="width:60px" title="pitch ×1 (double-click resets)"></label><button
+    class="reset" data-ct="pitchReset" aria-label="reset pitch to normal" title="reset pitch to ×1">↺</button></span>
+  <span data-ct="toolbar"></span>
+</div>
+<div class="panel row" data-ct="instBar">
+  <label>instrument <select data-ct="instSel" aria-label="instrument" style="min-width:180px"></select></label>
+  <input type="text" data-ct="instPath" aria-label="sample path" placeholder="samples/….wav" style="flex:1; min-width:160px">
+  <label data-ct="instLoopLabel"><input type="checkbox" data-ct="instLoop" checked> single-cycle loop</label>
+  <button data-ct="instAdd">+ add</button>
+  <input type="file" data-ct="instFile" aria-label="add wav instrument" accept=".wav" style="font-size:11px; max-width:160px">
+  <button data-ct="instDel">✕ remove</button>
+  <span style="flex:1"></span>
+  <button data-ct="dlJson">⬇ json</button>
+  <button data-ct="dlIt">⬇ .it</button>
+</div>
+<div class="panel row" data-ct="structBar">
+  <span class="grp">
+    <label>ord <select data-ct="ordPat" aria-label="pattern for selected order"></select></label>
+    <button data-ct="ordAdd" title="insert an order slot after the selected one">+ slot</button>
+    <button data-ct="ordLeft" title="move selected order slot left" aria-label="move order left">←</button>
+    <button data-ct="ordRight" title="move selected order slot right" aria-label="move order right">→</button>
+    <button data-ct="ordDel" title="remove selected order slot">✕ slot</button>
+  </span>
+  <span class="grp">
+    <button data-ct="patAdd" title="add a blank pattern and insert it into the order">+ pat</button>
+    <button data-ct="patDup" title="duplicate this pattern and insert it into the order">⧉ dup</button>
+    <button data-ct="patDel" title="delete this pattern">✕ pat</button>
+    <label>rows <input type="number" data-ct="patRows" aria-label="pattern rows" min="1" max="1024" style="width:6.5ch"></label>
+    <input type="text" data-ct="patName" aria-label="pattern name" placeholder="pattern name" style="width:12ch">
+  </span>
+  <span class="grp">
+    <label>track <input type="text" data-ct="chName" aria-label="track name" placeholder="track name" style="width:11ch"></label>
+    <button data-ct="chAdd" title="add a track (channel)">+ track</button>
+    <button data-ct="chDel" title="remove current track (channel)">✕ track</button>
+  </span>
+  <span class="grp">
+    <label data-ct="bpmWrap">BPM <input type="number" data-ct="songBpm" aria-label="song BPM" min="32" max="255" style="width:6ch"></label>
+    <label data-ct="ticksWrap">spd <input type="number" data-ct="songTicks" aria-label="song speed (ticks per row)" min="1" max="255" style="width:5.5ch"></label>
+    <label data-ct="sidSpeedWrap">spd <input type="number" data-ct="sidSpeed" aria-label="SID speed (frames per row)" min="2" max="255" style="width:5.5ch"></label>
+  </span>
+  <span class="grp">
+    <label>vol <input type="text" data-ct="cellVol" aria-label="cell volume" placeholder="v48" maxlength="3" style="width:5.5ch" title="volume column (v00–v64, p00–p64, a0–h9; blank clears)"></label>
+    <label>fx <input type="text" data-ct="cellFx" aria-label="cell effect" placeholder="H44" maxlength="3" style="width:5.5ch" title="effect (letter + 2 hex digits, e.g. A06, D0F, H44, J37; blank clears)"></label>
+  </span>
+</div>
+<div class="panel" data-ct="keyHelp">keys: z s x d c v g b h n j m = C..B · q 2 w 3 e … = octave up · i 9 o 0 p = two up ·
+  a = note off (===) · 1 = note cut (^^^) · Delete = remove · ; / ' = edit vol / fx ·
+  arrows/Tab/PgUp/PgDn = cursor · [ ] = octave · - = = prev/next order · Space = play ·
+  Ctrl/Cmd+Z = undo · Shift+Ctrl/Cmd+Z = redo · Ctrl/Cmd+S = save</div>
+<div class="panel row" data-ct="sidBar">
+  <label>SID <select data-ct="sidModel" aria-label="SID model"><option value="6581">6581</option><option value="8580">8580</option></select></label>
+  <span data-ct="sidSfx" class="row"></span>
+  <span style="flex:1"></span>
+  <span data-ct="sidStats"></span>
+  <button data-ct="dlSid">⬇ .sid</button>
+  <button data-ct="dlPrg" title="load address + driver + song, for a game">⬇ .prg</button>
+</div>
+<div class="panel"><div data-ct="order"></div></div>
+<canvas data-ct="scope"></canvas>
+<div data-ct="patwrap">
+  <canvas data-ct="pat" tabindex="0" aria-label="pattern view; scroll sideways or drag to see more channels"></canvas>
+</div>
+<div class="panel" data-ct="meta" aria-live="polite"></div>
+<div class="panel" data-ct="admission" aria-live="polite" hidden></div>
+</div>`;
+
+export function mountTracker(container, { mode = 'public', assets, sidDriver, onDirtyChange, onSaveRequest, onExportRequest,
+  onAdmissionChange, muted = false, loadForPlay, globalKeys = false } = {}) {
+  if (mode !== 'public' && mode !== 'hosted') throw new Error(`unknown tracker mode: ${mode}`);
+  const hosted = mode === 'hosted';
+  container.innerHTML = TEMPLATE;
+  const parts = new Map();
+  const $ = (name) => {
+    if (!parts.has(name)) parts.set(name, container.querySelector(`[data-ct="${name}"]`));
+    return parts.get(name);
+  };
+  const previewer = createPreviewCompiler();
+  const previewOptions = (a = assets) => hosted ? { mode: 'hosted', assets: a, sidDriver } : { mode: 'public', fetchBase: location.origin + '/' };
+  $('meta').textContent = hosted ? 'no song loaded' : 'no module loaded — Load a URL (.it to view, .json to edit) or drop a file';
+  if (hosted) for (const name of SAMPLE_CONTROLS) $(name).hidden = true; // file and raw samples are not hosted
+  if (hosted && !onExportRequest) for (const name of ['dlJson', 'dlIt', 'dlSid', 'dlPrg']) $(name).hidden = true;
+  $('patRows').setAttribute('max', hosted ? HOSTED_LIMITS.maxRows : 1024);
+
+  // ---------- player state ----------
+  let player = null, started = false, paused = false, seeking = false;
+  const players = { it: null, sid: null }; // created on first play or audition; `player` is the active one
+  let volume = 1;
+  const factors = { tempo: 1, pitch: 1 }; // the tempo and pitch sliders (setFactor)
+  const effVol = () => muted ? 0 : volume;
+  if (muted) { $('vol').value = 0; $('vol').disabled = true; $('vol').title = 'muted'; $('vol').setAttribute('aria-valuetext', 'muted'); }
+  let chScroll = 0;         // first visible channel when the pattern is wider than the view
+  let grid = null;          // channels[], patterns[{rows:[[cell,…]]}], orders[]: from the JSON, or the worklet's meta.song
+  let orders = [];
+  let info = null;          // the info line: title, tracker, totalPatterns, totalOrders, dur, message
+  let cur = { order: 0, pattern: 0, row: 0, pos: 0 };
+  let dispRow = 0;
+  let vu = [], vuDisp = [];
+  let scopeData = null;
+  let chMute = [], chSolo = null; // per-channel mute + solo state
+
+  // ---------- document state ----------
+  let doc = null, docName = null, unsubscribe = null;
+  let version = 0;          // bumps on every document change (undo and redo included)
+  let compiledNode = -1, compiledModule = null; // the cached module and the version it was built from
+  let playingNode = null;   // the version the engine is playing (null when stopped)
+  let binary = null;        // { buf, sid, name }: a module file, no JSON
+  let loadId = 0;           // bumps on every load; engine events of an earlier load are stale
+  let lastDirty = false;
+  let editMode = false;
+  let cursor = { row: 0, ch: 0 };
+  let selOrder = 0;         // selected order slot (which pattern we edit/play)
+  let octave = 5;
+  let curInst = 0;
+  let destroyed = false;
+  let admission = null;     // hosted: { ok, errors }, the newest result shown; public: null
+  let admissionNode = -1;   // the version `admission` judged (-1: none, or its check failed)
+  let admissionChecking = false, admissionTimer = 0, admissionCheck = null, lastAdmission = '';
+
+  const playing = () => started && !paused;
+  // Edits the playing module lacks (or, when stopped, the cached module lacks).
+  const stale = () => !!doc && (started ? playingNode : compiledNode) !== version;
+  const effMuted = (c) => chSolo !== null ? c !== chSolo : !!chMute[c];
+  function applyMutes() {
+    if (!player || !grid) return;
+    grid.channels.forEach((_, c) => player.setChannelMute(c, effMuted(c)));
+  }
+  function toggleMute(c) { chMute[c] = !chMute[c]; applyMutes(); }
+  function toggleSolo(c) { chSolo = chSolo === c ? null : c; applyMutes(); }
+  function resetChannels(n) { vu = []; vuDisp = new Array(n).fill(0); chMute = new Array(n).fill(false); chSolo = null; }
+
+  function showInfo() {
+    if (!info) return;
+    $('meta').textContent =
+      `${info.tracker || '?'} · ${grid ? grid.channels.length : 0}ch · ${info.totalPatterns} patterns · ${info.totalOrders} orders · ${info.estimated ? '~' : ''}${fmt(info.dur)}` +
+      (info.message ? `\n${info.message.replace(/\n+/g, ' — ')}` : '');
+    $('seek').max = info.dur || 100;
+  }
+
+  function initPlayer(kind) {
+    const created = player = players[kind] = kind === 'sid' ? new SidPlayer() : new ChiptuneJsPlayer({ repeatCount: -1 });
+    created.setVol(effVol()); // before anything can play
+    bufCache = new WeakMap(); // audition buffers belong to a context
+    created.ready = new Promise((resolve, reject) => {
+      created.onInitialized(resolve);
+      created.onError((e) => { if (e?.type === 'Init') reject(new Error('audio engine failed to start')); });
+    });
+    created.ready.catch(() => {
+      if (players[kind] === created) players[kind] = null;
+      if (player === created) player = null;
+      created.context.close().catch(() => {});
+    });
+    // Each play() counts until its metadata (or load error) arrives (pagePlays, not a name an
+    // engine uses for itself: SidPlayer has its own loads): progress meanwhile is from the
+    // module being replaced, and metadata of a superseded play() is stale. loadId marks which
+    // load the last play() was for.
+    created.pagePlays = 0;
+    const play = created.play.bind(created);
+    created.play = (module) => { created.pagePlays++; created.loadId = loadId; play(module); };
+    const loaded = () => { created.pagePlays = Math.max(0, created.pagePlays - 1); };
+    const current = () => player === created && !created.pagePlays && created.loadId === loadId;
+    created.onInitialized(() => {
+      if (created.processNode) created.processNode.onprocessorerror = (e) => console.error('worklet processor died', e);
+      created.analyser = created.context.createAnalyser();
+      created.analyser.fftSize = 2048;
+      scopeData = new Float32Array(created.analyser.fftSize);
+      created.gain.connect(created.analyser);
+    });
+    // Only the active engine (`player`) may update the view: a late event from an engine
+    // that was switched away from must not overwrite the other engine's song.
+    created.onError((e) => {
+      if (e?.type === 'ptr' || e?.load) loaded(); // the module was rejected: no metadata follows
+      if (player !== created) return;
+      $('meta').textContent = 'error: ' + (e?.type === 'ptr' ? 'not a playable module' : e?.type ?? 'unknown');
+    });
+    created.onMetadata((meta) => {
+      loaded();
+      if (!current()) return;
+      if (doc) { // a JSON song keeps its own grid; libopenmpt adds the duration
+        if (!isSidSong(doc.json)) info = { ...info, tracker: meta?.tracker || info.tracker, dur: meta?.dur ?? info.dur, estimated: meta?.dur === undefined && info.estimated };
+      } else {
+        grid = meta?.song?.patterns ? meta.song : { channels: meta?.song?.channels || [], patterns: [], orders: [] };
+        grid.channels ??= [];
+        grid.orders ??= [];
+        orders = grid.orders.map((o) => o.pat);
+        info = meta || {};
+        $('title').textContent = '· ' + (meta?.title || '(untitled)');
+        resetChannels(grid.channels.length);
+        buildOrderStrip();
+      }
+      showInfo();
+      applyMutes(); // the worklet resets mutes on every new module
+    });
+    created.onProgress((d) => {
+      if (!started || !current()) return;
+      cur = d;
+      vu = d.vu || [];
+      $('pos').textContent = `${fmt(d.pos)} · ord ${d.order}/${orders.length - 1} · row ${String(d.row).padStart(2, '0')}`;
+      if (!seeking) $('seek').value = d.pos;
+      if (editMode && selOrder !== d.order) {
+        selOrder = d.order;
+        syncStructureControls();
+        syncCellInputs();
+      }
+      markOrder(d.order);
+    });
+  }
+
+  // ---------- order strip ----------
+  function buildOrderStrip() {
+    const el = $('order');
+    el.innerHTML = '';
+    orders.forEach((pat, i) => {
+      const d = document.createElement('div');
+      d.className = 'ord';
+      d.textContent = pat;
+      const pName = grid?.patterns?.[pat]?.name;
+      d.title = `order ${i} → pattern ${pat}${pName ? ` (${pName})` : ''}`;
+      d.onclick = () => {
+        selOrder = i;
+        cursor.row = 0;
+        if (player && started) player.setOrderRow(i, 0);
+        markOrder(cur.order);
+        syncStructureControls();
+        syncCellInputs();
+      };
+      el.appendChild(d);
+    });
+    markOrder(cur.order);
+  }
+  function markOrder(o) {
+    [...$('order').children].forEach((d, i) => {
+      d.classList.toggle('cur', i === o && started);
+      d.classList.toggle('sel', editMode && i === selOrder);
+    });
+  }
+
+  // ---------- canvases ----------
+  const patC = $('pat'), scopeC = $('scope');
+  function fitCanvas(c) {
+    const r = c.getBoundingClientRect();
+    const dpr = devicePixelRatio || 1;
+    if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) {
+      c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr);
+    }
+    return { w: r.width, h: r.height, dpr };
+  }
+
+  // The viewed pattern's visible rows and channels, drawn every frame: a long, wide pattern costs
+  // only what is on screen (no off-screen canvas; grid rows are built when first drawn).
+  function drawRows(ctx, pat, w, h, chW, first, visible, nCh) {
+    const { rowH, headH, rowNumW } = LAYOUT;
+    const centerY = headH + (h - headH) / 2;
+    const top = Math.max(0, Math.floor(dispRow - (centerY - headH) / rowH) - 1);
+    const bottom = Math.min(pat.rows.length - 1, Math.ceil(dispRow + (h - centerY) / rowH) + 1);
+    const last = Math.min(nCh, first + visible + 1);
+    ctx.font = `${Math.min(13, chW / 9.2)}px ui-monospace, Menlo, monospace`;
+    ctx.textBaseline = 'middle';
+    const charW = ctx.measureText('0').width; // monospace: a segment and its space advance by length + 1
+    for (let r = top; r <= bottom; r++) {
+      const y = centerY + (r - dispRow) * rowH;
+      if (r % 16 === 0) { ctx.fillStyle = 'rgba(255,255,255,.05)'; ctx.fillRect(0, y - rowH / 2, w, rowH); }
+      else if (r % 4 === 0) { ctx.fillStyle = 'rgba(255,255,255,.02)'; ctx.fillRect(0, y - rowH / 2, w, rowH); }
+      ctx.fillStyle = r % 4 === 0 ? '#9aa3b5' : '#525a6b';
+      ctx.textAlign = 'right';
+      ctx.fillText(String(r).padStart(2, '0'), rowNumW - 6, y);
+      ctx.textAlign = 'left';
+      const row = pat.rows[r];
+      for (let ch = first; ch < last; ch++) {
+        const x = rowNumW + (ch - first) * chW + 6;
+        const cell = row[ch] || '';
+        const empty = !cell.trim() || /^[.\s]+$/.test(cell);
+        if (empty) { ctx.fillStyle = 'rgba(120,130,150,.18)'; ctx.fillText('···', x, y); continue; }
+        let dx = 0;
+        for (let seg = 0; seg < SEG.length; seg++) {
+          const part = cell.slice(SEG[seg][0], SEG[seg][1]);
+          if (part.trim() && !/^[.]+$/.test(part.trim())) {
+            ctx.fillStyle = SEGCOLOR(seg, ch);
+            ctx.fillText(part, x + dx, y);
+          }
+          dx += (part.length + 1) * charW;
+        }
+      }
+    }
+  }
+
+  function viewPattern() {
+    if (!grid || !grid.patterns?.length) return 0;
+    const p = editMode ? (orders[selOrder] ?? 0) : cur.pattern;
+    return Math.min(p, grid.patterns.length - 1);
+  }
+
+  // Channels keep a readable minimum width; wider songs scroll sideways.
+  function channelView(w, nCh) {
+    const { rowNumW } = LAYOUT;
+    const chW = Math.max(112, (w - rowNumW - 8) / nCh);
+    const visible = Math.max(1, Math.floor((w - rowNumW) / chW));
+    const maxFirst = Math.max(0, nCh - visible);
+    if (editMode) { // keep the edit cursor on screen
+      if (cursor.ch < chScroll) chScroll = cursor.ch;
+      if (cursor.ch >= chScroll + visible) chScroll = cursor.ch - visible + 1;
+    }
+    chScroll = Math.max(0, Math.min(maxFirst, Math.round(chScroll)));
+    return { chW, first: chScroll, visible, maxFirst };
+  }
+
+  function drawPattern() {
+    const { w, h, dpr } = fitCanvas(patC);
+    const ctx = patC.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!grid || !grid.patterns || !grid.patterns.length) return;
+    if (editMode) clampCursor(); // the viewed pattern follows playback and the order strip
+
+    const patIdx = viewPattern();
+    const nCh = grid.channels.length;
+    const { rowH, headH, rowNumW } = LAYOUT;
+    const { chW, first, visible, maxFirst } = channelView(w, nCh);
+
+    const target = (editMode && !playing()) ? cursor.row : cur.row;
+    dispRow += (target - dispRow) * 0.35;
+    if (Math.abs(target - dispRow) > 12) dispRow = target;
+
+    const centerY = headH + (h - headH) / 2;
+
+    drawRows(ctx, grid.patterns[patIdx], w, h, chW, first, visible, nCh); // the header covers rows above it
+
+    // playhead band
+    const phY = centerY;
+    const grad = ctx.createLinearGradient(0, phY - rowH, 0, phY + rowH);
+    const col = editMode && !playing() ? '224,164,88' : '79,193,255';
+    grad.addColorStop(0, `rgba(${col},0)`);
+    grad.addColorStop(0.5, `rgba(${col},.14)`);
+    grad.addColorStop(1, `rgba(${col},0)`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, phY - rowH, w, rowH * 2);
+    ctx.fillStyle = `rgba(${col},.9)`;
+    ctx.fillRect(0, phY - rowH / 2, 3, rowH);
+    ctx.fillRect(w - 3, phY - rowH / 2, 3, rowH);
+
+    // edit cursor cell
+    if (editMode) {
+      const cy = centerY + (cursor.row - dispRow) * rowH;
+      const cx = rowNumW + (cursor.ch - first) * chW;
+      ctx.strokeStyle = 'rgba(224,164,88,.95)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(cx + 2, cy - rowH / 2 + 1, chW - 6, rowH - 2);
+    }
+
+    // header
+    ctx.fillStyle = '#11141c';
+    ctx.fillRect(0, 0, w, headH);
+    ctx.strokeStyle = 'rgba(255,255,255,.08)';
+    ctx.beginPath(); ctx.moveTo(0, headH - .5); ctx.lineTo(w, headH - .5); ctx.stroke();
+    for (let c = first; c < Math.min(nCh, first + visible + 1); c++) {
+      const x = rowNumW + (c - first) * chW + 6;
+      const chMuted = effMuted(c);
+      const level = vu[c] ? Math.min(1, (vu[c].left + vu[c].right) / 1.6) : 0;
+      vuDisp[c] = Math.max(level, (vuDisp[c] || 0) * 0.88);
+      ctx.fillStyle = 'rgba(255,255,255,.07)';
+      ctx.fillRect(x, headH - 10, chW - 14, 5);
+      ctx.fillStyle = chColor(c, 60, chMuted ? 0.25 : 0.95);
+      ctx.shadowColor = chColor(c, 60, .9); ctx.shadowBlur = chMuted ? 0 : vuDisp[c] * 10;
+      ctx.fillRect(x, headH - 10, (chW - 14) * vuDisp[c], 5);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = editMode && c === cursor.ch ? '#e0a458' : chColor(c, 72, chMuted ? 0.35 : 1);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.font = `bold 11px ui-monospace, Menlo, monospace`;
+      ctx.fillText((grid.channels[c] || `ch ${c}`).slice(0, Math.floor((chW - 40) / 7)), x, headH - 16);
+      // M / S buttons
+      for (const [i, [label, on, color]] of [['M', chMute[c], '#e05a5a'], ['S', chSolo === c, '#e0c058']].entries()) {
+        const bx = x + chW - 44 + i * 16;
+        ctx.fillStyle = on ? color : 'rgba(255,255,255,.08)';
+        ctx.fillRect(bx, 5, 13, 13);
+        ctx.fillStyle = on ? '#0d0f14' : 'rgba(255,255,255,.45)';
+        ctx.font = `bold 9px ui-monospace, Menlo, monospace`;
+        ctx.fillText(label, bx + 3.5, 15);
+      }
+    }
+    ctx.fillStyle = '#11141c'; // mask a partly visible channel under the row numbers
+    ctx.fillRect(0, 0, rowNumW, headH);
+    if (maxFirst > 0) { // horizontal scroll indicator
+      const trackW = w - rowNumW;
+      ctx.fillStyle = 'rgba(255,255,255,.06)';
+      ctx.fillRect(rowNumW, h - 4, trackW, 4);
+      ctx.fillStyle = 'rgba(79,193,255,.7)';
+      ctx.fillRect(rowNumW + trackW * first / nCh, h - 4, trackW * visible / nCh, 4);
+    }
+  }
+
+  function drawScope() {
+    const { w, h, dpr } = fitCanvas(scopeC);
+    const ctx = scopeC.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const analyser = player?.analyser;
+    if (!analyser) return;
+    analyser.getFloatTimeDomainData(scopeData);
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, '#4fc1ff'); grad.addColorStop(0.5, '#7ee787'); grad.addColorStop(1, '#e0a458');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    const step = scopeData.length / w;
+    for (let x = 0; x < w; x++) {
+      const v = scopeData[Math.floor(x * step)] || 0;
+      const y = h / 2 - v * h * 0.46;
+      x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  let frame = 0;
+  (function loop() { if (destroyed) return; drawPattern(); drawScope(); frame = requestAnimationFrame(loop); })();
+
+  // ---------- compile (preview worker) ----------
+  // IT songs compile to the module's bytes, SID songs to what SidPlayer plays; failures throw.
+  // `seconds` is the compile's duration estimate (or null). The JSON is copied when the request
+  // is posted, so later edits are not part of it.
+  async function compileJson(json, options = previewOptions()) {
+    const r = await previewer.compile(json, options);
+    if (!r.ok) throw Object.assign(new Error(r.errors.join('\n')), { admission: r.admission });
+    const seconds = r.seconds ?? null;
+    if (r.sid) {
+      const result = { ...r.sid, prg: prgFromPsid(r.sid.psid) };
+      const meta = { ...songInfo(json, seconds), song: { orders: (json.order || []).map((pat) => ({ pat })) } };
+      return { module: { psid: r.sid.psid, org: r.sid.org, orderMap: r.sid.orderMap, meta, result }, seconds };
+    }
+    const it = r.it;
+    return { module: it.byteOffset === 0 && it.byteLength === it.buffer.byteLength ? it.buffer : it.slice().buffer, seconds };
+  }
+  // The module of the current document version, compiled once.
+  async function compiled() {
+    if (compiledNode === version) return { module: compiledModule, node: version };
+    const d = doc, node = version;
+    const { module } = await compileJson(d.json);
+    if (doc === d && version === node) { compiledModule = module; compiledNode = node; }
+    return { module, node };
+  }
+
+  // ---------- SID songs ----------
+  // The SID bar describes the module that is playing (or was just compiled).
+  function showSidStats(module) {
+    const result = module?.result;
+    if (!result) return;
+    $('sidStats').textContent = sidReport(result).split('\n')[0] + (result.warnings.size ? ` · ${result.warnings.size} warnings` : '');
+    $('sidStats').title = sidReport(result);
+  }
+  function updateSidBar() {
+    const sid = !!doc && isSidSong(doc.json);
+    $('sidBar').classList.toggle('show', sid || !!binary?.sid);
+    updateTransport();
+    $('dlSid').disabled = $('dlPrg').disabled = !sid;
+    $('dlIt').disabled = sid;
+    for (const name of SAMPLE_CONTROLS) $(name).hidden = hosted || sid;
+    $('sidSfx').innerHTML = '';
+    if (!sid) {
+      if (binary?.sid && binary.buf?.byteLength >= 0x7c) {
+        const dv = new DataView(binary.buf);
+        const version = dv.getUint16(4, false);
+        const dataOffset = dv.getUint16(6, false);
+        const flags = version >= 2 && dataOffset >= 0x7c ? dv.getUint16(0x76, false) : 0;
+        $('sidModel').value = ((flags >> 4) & 3) === 2 ? '8580' : '6581';
+      }
+      return;
+    }
+    $('sidModel').value = doc.json.sid.model || '6581';
+    (doc.json.sid.sfx || []).forEach((e, i) => {
+      const b = document.createElement('button');
+      b.textContent = `♪ ${e.name}`;
+      b.title = `sound effect ${i} on voice 3`;
+      b.onclick = () => player?.playSfx?.(i);
+      $('sidSfx').appendChild(b);
+    });
+  }
+  async function exportSid(field, ext) {
+    if (!doc || !isSidSong(doc.json)) return;
+    const title = doc.json.title;
+    const { module } = await compiled();
+    showSidStats(module);
+    download(new Blob([field === 'prg' ? module.result.prg : module.psid]), fileName(title) + ext);
+  }
+  $('sidModel').onchange = () => player?.setModel?.(+$('sidModel').value);
+  $('dlSid').onclick = () => hosted ? requestExport('sid') : guard(exportSid('psid', '.sid'));
+  $('dlPrg').onclick = () => hosted ? requestExport('prg') : guard(exportSid('prg', '.prg'));
+
+  // ---------- admission (hosted) ----------
+  // ▶, save and exports go ahead only for a version that passed: an edit is checked once edits
+  // pause, and an action on a version not checked yet checks it at once and waits.
+  const ADMISSION_DELAY_MS = 300;
+  function showAdmission() {
+    const el = $('admission');
+    el.hidden = !admission || admission.ok;
+    el.textContent = el.hidden ? '' : `this song does not pass the studio's checks; preview, save and export wait until it does` +
+      `${admissionChecking ? ' (checking your edit…)' : ''}:\n` + admission.errors.map((e) => '• ' + e).join('\n');
+  }
+  // Show the state, and tell the host when ok, errors or checking changed.
+  function publishAdmission() {
+    showAdmission();
+    if (!admission) return;
+    const view = { ok: admission.ok, errors: [...admission.errors], checking: admissionChecking };
+    const key = JSON.stringify(view);
+    if (key === lastAdmission) return;
+    lastAdmission = key;
+    try { onAdmissionChange?.(view); } catch (e) { console.error('onAdmissionChange failed', e); }
+  }
+  // A new song (or none) with its load's result: earlier checks are dropped, and the host hears
+  // the new song's state.
+  function resetAdmission(next) {
+    clearTimeout(admissionTimer);
+    admissionCheck = null;
+    admission = next;
+    admissionNode = next ? version : -1;
+    admissionChecking = false;
+    lastAdmission = '';
+    publishAdmission();
+  }
+  // Each edit: check the newest version once edits pause; typing never waits for it.
+  function scheduleAdmission() {
+    if (!hosted || !doc) return;
+    clearTimeout(admissionTimer);
+    admissionChecking = true;
+    publishAdmission();
+    admissionTimer = setTimeout(admissionOfCurrent, ADMISSION_DELAY_MS);
+  }
+  // The admission result ({ ok, errors }) of the current version: known, being checked, or
+  // checked now. A check that fails to run counts as a refusal and is tried again next time.
+  // Only the result for the version still current is shown: a newer edit or load supersedes it.
+  function admissionOfCurrent() {
+    if (admissionNode === version) return Promise.resolve(admission);
+    if (admissionCheck?.doc === doc && admissionCheck.node === version) return admissionCheck.promise;
+    clearTimeout(admissionTimer);
+    const d = doc, node = version;
+    const promise = previewer.admit(d.json, previewOptions()).then( // posting copies this version
+      (r) => ({ ok: r.ok, errors: r.errors }),
+      (e) => ({ ok: false, errors: [`checking the song failed: ${e?.message ?? e}`], failed: true }));
+    const check = admissionCheck = { doc: d, node, promise };
+    if (!admissionChecking) { admissionChecking = true; publishAdmission(); }
+    promise.then((r) => {
+      if (admissionCheck === check) admissionCheck = null;
+      if (destroyed || doc !== d || version !== node) return;
+      admission = { ok: r.ok, errors: r.errors };
+      admissionNode = r.failed ? -1 : node;
+      admissionChecking = false;
+      publishAdmission();
+    });
+    return promise;
+  }
+  function showRefusal(what, r) {
+    const [first, ...more] = r.errors;
+    $('meta').textContent = `${what} waits until the song passes the studio's checks: ${first}` + (more.length ? ` (and ${more.length} more)` : '');
+  }
+  // Run `action` (save, export) once the current version passes; otherwise say why. Call it in
+  // the same task that took the snapshot the action hands on. A load (or destroy) before the
+  // answer cancels it: a host that saves under the open song's id must never get the earlier
+  // song's snapshot.
+  function whenAdmitted(what, action) {
+    const d = doc;
+    if (!hosted) return guard(Promise.resolve().then(() => { if (!destroyed && doc === d) return action(); }));
+    return guard(admissionOfCurrent().then((r) => {
+      if (destroyed || doc !== d) return;
+      if (r.ok) return action(); // r judged the snapshot, even if this song was edited since
+      showRefusal(what, r);
+    }));
+  }
+
+  // ---------- document changes (edits, undo, redo, save) ----------
+  function notifyDirty() {
+    const dirty = !!doc?.dirty;
+    if (dirty === lastDirty) return;
+    lastDirty = dirty;
+    try { onDirtyChange?.(dirty); } catch (e) { console.error('onDirtyChange failed', e); }
+  }
+  // A listener that throws would make the edit call throw after the edit was committed.
+  function syncChannelArrays(nCh, change) {
+    if (change?.kind === 'channel' && change.action === 'add' && chMute.length + 1 === nCh) {
+      chMute.push(false);
+      vuDisp.push(0);
+    } else if (change?.kind === 'channel' && change.action === 'remove' && chMute.length - 1 === nCh) {
+      chMute.splice(change.channel, 1);
+      vuDisp.splice(change.channel, 1);
+      if (chSolo === change.channel) chSolo = null;
+      else if (chSolo !== null && chSolo > change.channel) chSolo--;
+    } else if (chMute.length !== nCh) {
+      while (chMute.length < nCh) chMute.push(false);
+      while (vuDisp.length < nCh) vuDisp.push(0);
+      chMute.length = nCh;
+      vuDisp.length = nCh;
+      if (chSolo !== null && chSolo >= nCh) chSolo = null;
+    }
+    applyMutes();
+  }
+  function onDocChange(change) {
+    try {
+      if (change.kind !== 'saved') { version++; scheduleAdmission(); }
+      if (change.kind === 'cell') {
+        const nCh = grid.channels.length;
+        updateGridCell(grid, doc.json, change.pattern, change.row, change.channel);
+        if (grid.channels.length !== nCh) { // a new channel widens every pattern
+          nameVoices(grid, doc.json);
+          resetChannels(grid.channels.length);
+        }
+        syncCellInputs();
+      } else if (change.kind === 'addSample' || change.kind === 'removeSample') {
+        if (change.kind === 'removeSample') grid = displayGrid(doc.json); // events moved or went
+        curInst = Math.max(0, Math.min(curInst, doc.json.samples.length - 1));
+        refreshInstruments();
+        syncCellInputs();
+      } else if (change.kind === 'order' || change.kind === 'pattern' || change.kind === 'channel' || change.kind === 'tempo') {
+        grid = displayGrid(doc.json);
+        orders = grid.orders.map((o) => o.pat);
+        if (info) info = { ...info, totalPatterns: (doc.json.patterns || []).length, totalOrders: orders.length };
+        selOrder = Math.max(0, Math.min(selOrder, Math.max(0, orders.length - 1)));
+        if (grid.channels.length !== chMute.length) syncChannelArrays(grid.channels.length, change);
+        clampCursor();
+        showInfo();
+        buildOrderStrip();
+        syncStructureControls();
+        syncCellInputs();
+      }
+      updateEditState();
+      notifyDirty();
+    } catch (e) {
+      console.error('tracker view update failed', e);
+    }
+  }
+
+  // ---------- note audition (WebAudio preview of the entered note) ----------
+  // The open document's sample definitions (objects TrackerDoc never changes in place) -> { buf, s }.
+  // Keyed by the object, not its contents: a WAV instrument holds every sample value.
+  let bufCache = new WeakMap();
+  let auditionStop = null;
+  let auditionGen = 0; // a newer preview, stop() or a load supersedes one still preparing
+  // Cut the sounding preview and void any preview still on its way (stop(), a load).
+  function silenceAudition() {
+    auditionGen++;
+    if (auditionStop) auditionStop();
+    auditionStop = null;
+  }
+  async function auditionNote(noteName, instIdx, volStr) {
+    const gen = ++auditionGen;
+    const live = () => gen === auditionGen && !destroyed;
+    try {
+      const d = doc;
+      if (!d || isSidSong(d.json)) return; // SID instruments are driver programs, not samples
+      const def = d.json.samples?.[instIdx];
+      if (!def) return;
+      const p = await ensurePlayer('it'); // a key press is a user gesture
+      if (doc !== d || player !== p || !live()) return;
+      let entry = bufCache.get(def);
+      if (!entry) {
+        const s = await previewer.sample(def, previewOptions());
+        if (player !== p || !live()) return;
+        // Clamp WebAudio AudioBuffer sampleRate into every browser's supported range and scale playbackRate to match.
+        const bufRate = Math.max(8000, Math.min(96000, s.samplerate));
+        const buf = p.context.createBuffer(s.channels.length, s.channels[0].length, bufRate);
+        s.channels.forEach((chData, i) => buf.copyToChannel(Float32Array.from(chData), i));
+        entry = { buf, bufRate, s: { c5speed: s.c5speed, samplerate: s.samplerate, volume: s.volume, loop: s.loop } };
+        bufCache.set(def, entry);
+      }
+      const { buf, bufRate, s } = entry;
+      // pitch: C-5 plays at c5speed; each semitone is a factor of 2^(1/12)
+      const semi = NOTE_NAMES.indexOf(noteName.slice(0, 2)) + 12 * parseInt(noteName[2]) - 60;
+      const rate = ((s.c5speed || s.samplerate) * Math.pow(2, semi / 12)) / bufRate;
+
+      if (auditionStop) auditionStop(); // cut previous preview
+      const src = p.context.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = rate;
+      const g = p.context.createGain();
+      const vol = (s.volume ?? 64) / 64 * (volStr?.startsWith('v') ? parseInt(volStr.slice(1)) / 64 : 0.75) * 0.6;
+      g.gain.value = vol;
+      src.connect(g); g.connect(p.gain); // through the engine's gain: muted stays silent
+      const t = p.context.currentTime;
+      if (s.loop) {
+        src.loop = true;
+        src.loopStart = (s.loop.start || 0) / bufRate;
+        src.loopEnd = (s.loop.end ?? buf.length) / bufRate;
+        g.gain.setValueAtTime(vol, t + 0.3);
+        g.gain.linearRampToValueAtTime(0, t + 0.4); // short release, no clicks
+        src.start(t); src.stop(t + 0.45);
+      } else {
+        src.start(t); src.stop(t + Math.min(buf.duration / rate, 2));
+      }
+      auditionStop = () => { try { g.gain.cancelScheduledValues(0); g.gain.value = 0; src.stop(); } catch {} };
+      src.onended = () => { if (g) g.disconnect(); };
+    } catch (e) { // best-effort, but say why a note stays silent (a sample over the size limit, say)
+      if (!e?.shown && !destroyed) $('meta').textContent = 'note preview: ' + (e?.message ?? e);
+    }
+  }
+
+  // ---------- edit operations ----------
+  const jsonPattern = () => doc.json.patterns[viewPattern()];
+  // The cursor may come from a longer pattern or a wider song: keep it inside the viewed
+  // pattern. False when there is no cell to edit.
+  function clampCursor() {
+    const pat = grid?.patterns?.[viewPattern()], jpat = doc && jsonPattern();
+    const nCh = grid ? grid.channels.length : 0;
+    if (!pat || !jpat || !pat.rows.length || !nCh) return false;
+    cursor.row = Math.max(0, Math.min(pat.rows.length - 1, jpat.rows - 1, cursor.row));
+    cursor.ch = Math.max(0, Math.min(nCh - 1, cursor.ch));
+    return true;
+  }
+  function setNote(noteName) {
+    if (!clampCursor()) return;
+    const p = viewPattern(), { row, ch } = cursor;
+    const old = doc.json.patterns[p].channels?.[ch]?.[row] || {};
+    const ev = NOTE_STOPS.includes(noteName) ? { note: noteName }
+      : { ...old, note: noteName, instrument: curInst, ...(isSidSong(doc.json) ? {} : { vol: old.vol || 'v48' }) };
+    doc.setCell(p, row, ch, ev);
+    if (!NOTE_STOPS.includes(noteName)) auditionNote(noteName, curInst, ev.vol);
+    cursor.row = Math.min(doc.json.patterns[p].rows - 1, row + 1);
+    syncCellInputs();
+    updateEditState();
+  }
+  function delNote() {
+    if (!clampCursor()) return;
+    const p = viewPattern();
+    if (doc.json.patterns[p].channels?.[cursor.ch]?.[cursor.row]) doc.setCell(p, cursor.row, cursor.ch, null);
+    syncCellInputs();
+    updateEditState();
+  }
+
+  // Set or clear one optional field (`vol` or `fx`) on the cursor cell. Clearing the last field deletes the empty event.
+  function setCellField(field, raw) {
+    if (!doc || !clampCursor()) return;
+    const p = viewPattern(), { row, ch } = cursor;
+    const v = raw.trim();
+    const curEv = doc.json.patterns[p].channels?.[ch]?.[row];
+    let normalized = '';
+    if (v) {
+      if (field === 'vol') {
+        const candidate = /^(?:[0-5]?[0-9]|6[0-4])$/.test(v) ? 'v' + v.padStart(2, '0') : v[0].toLowerCase() + v.slice(1);
+        if (!VOL_RE.test(candidate)) {
+          $('meta').textContent = `cell error: volume must be v00–v64, p00–p64, or a0–h9 (got "${v}")`;
+          syncCellInputs();
+          return;
+        }
+        normalized = candidate;
+      } else {
+        const upper = v.toUpperCase();
+        if (!FX_RE.test(upper)) {
+          $('meta').textContent = `cell error: effect must be a letter and two hex digits, e.g. H44 (got "${v}")`;
+          syncCellInputs();
+          return;
+        }
+        normalized = upper;
+      }
+    }
+    if (!normalized) {
+      if (!curEv || curEv[field] === undefined) { syncCellInputs(); return; }
+      const next = { ...curEv };
+      delete next[field];
+      doc.setCell(p, row, ch, Object.keys(next).length ? next : null);
+    } else {
+      const next = { ...(curEv || {}), [field]: normalized };
+      doc.setCell(p, row, ch, next);
+    }
+    syncCellInputs();
+  }
+
+  const setInputVal = (el, val) => {
+    if (!el || (typeof document !== 'undefined' && document.activeElement === el)) return;
+    el.value = val;
+  };
+  function syncCellInputs() {
+    if (!doc || !grid) {
+      $('cellVol').value = '';
+      $('cellFx').value = '';
+      return;
+    }
+    const p = viewPattern();
+    const ev = doc.json.patterns?.[p]?.channels?.[cursor.ch]?.[cursor.row];
+    setInputVal($('cellVol'), ev?.vol ?? '');
+    setInputVal($('cellFx'), ev?.fx ?? '');
+  }
+  function syncStructureControls() {
+    if (!doc || !grid) return;
+    const sid = isSidSong(doc.json);
+    const pats = doc.json.patterns || [];
+    const patIdx = viewPattern();
+    const jpat = pats[patIdx];
+    const nCh = grid.channels.length;
+    const maxPats = hosted ? HOSTED_LIMITS.maxPatterns : 254;
+    const maxCh = hosted ? HOSTED_LIMITS.maxChannels : 64;
+
+    const ordSel = $('ordPat');
+    ordSel.innerHTML = '';
+    pats.forEach((p, i) => {
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = p.name ? `${i} · ${p.name}` : String(i);
+      ordSel.appendChild(o);
+    });
+    ordSel.value = String(patIdx);
+    $('ordLeft').disabled = selOrder <= 0;
+    $('ordRight').disabled = selOrder >= orders.length - 1;
+    $('ordDel').disabled = orders.length <= 1;
+
+    $('patAdd').disabled = $('patDup').disabled = pats.length >= maxPats;
+    $('patDel').disabled = pats.length <= 1;
+    setInputVal($('patRows'), jpat ? String(jpat.rows) : '');
+    setInputVal($('patName'), jpat?.name ?? '');
+
+    setInputVal($('chName'), doc.json.channelnames?.[cursor.ch] ?? '');
+    $('chAdd').hidden = $('chDel').hidden = sid;
+    $('chAdd').disabled = sid || nCh >= maxCh;
+    $('chDel').disabled = sid || nCh <= 1;
+
+    $('bpmWrap').hidden = $('ticksWrap').hidden = sid;
+    $('sidSpeedWrap').hidden = !sid;
+    if (sid) setInputVal($('sidSpeed'), String(doc.json.sid.speed ?? 6));
+    else {
+      setInputVal($('songBpm'), String(doc.json.bpm ?? 125));
+      setInputVal($('songTicks'), String(doc.json.ticks ?? 6));
+    }
+  }
+
+  function runDocEdit(label, fn) {
+    try {
+      fn();
+      return true;
+    } catch (e) {
+      $('meta').textContent = `${label}: ${e?.message ?? e}`;
+      syncStructureControls();
+      syncCellInputs();
+      return false;
+    }
+  }
+  const commitOnEnter = (el, apply) => {
+    el.onchange = apply;
+    el.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); apply(); patC.focus?.(); }
+    };
+  };
+
+  $('ordPat').onchange = (e) => {
+    if (!doc) return;
+    const pat = Number(e.target.value);
+    if (Number.isInteger(pat)) runDocEdit('order error', () => doc.setOrderPattern(selOrder, pat));
+  };
+  $('ordAdd').onclick = () => {
+    if (!doc) return;
+    const pat = viewPattern();
+    const at = Math.min(selOrder + 1, doc.json.order.length);
+    if (runDocEdit('order error', () => doc.insertOrder(at, pat))) {
+      selOrder = at;
+      cursor.row = 0;
+      markOrder(cur.order);
+      syncStructureControls();
+      syncCellInputs();
+    }
+  };
+  $('ordLeft').onclick = () => {
+    if (!doc || selOrder <= 0) return;
+    const to = selOrder - 1;
+    if (runDocEdit('order error', () => doc.moveOrder(selOrder, to))) {
+      selOrder = to;
+      markOrder(cur.order);
+      syncStructureControls();
+    }
+  };
+  $('ordRight').onclick = () => {
+    if (!doc || selOrder >= orders.length - 1) return;
+    const to = selOrder + 1;
+    if (runDocEdit('order error', () => doc.moveOrder(selOrder, to))) {
+      selOrder = to;
+      markOrder(cur.order);
+      syncStructureControls();
+    }
+  };
+  $('ordDel').onclick = () => {
+    if (!doc || orders.length <= 1) return;
+    runDocEdit('order error', () => doc.removeOrder(selOrder));
+  };
+
+  $('patAdd').onclick = () => {
+    if (!doc) return;
+    if (hosted && doc.json.patterns.length >= HOSTED_LIMITS.maxPatterns) {
+      $('meta').textContent = `pattern error: hosted songs have at most ${HOSTED_LIMITS.maxPatterns} patterns`;
+      return;
+    }
+    const rows = Math.min(hosted ? HOSTED_LIMITS.maxRows : 1024, jsonPattern()?.rows || 64);
+    const at = Math.min(selOrder + 1, doc.json.order.length);
+    if (runDocEdit('pattern error', () => doc.addPattern({ rows, insertOrderAt: at }))) {
+      selOrder = at;
+      cursor.row = 0;
+      markOrder(cur.order);
+      syncStructureControls();
+      syncCellInputs();
+    }
+  };
+  $('patDup').onclick = () => {
+    if (!doc) return;
+    if (hosted && doc.json.patterns.length >= HOSTED_LIMITS.maxPatterns) {
+      $('meta').textContent = `pattern error: hosted songs have at most ${HOSTED_LIMITS.maxPatterns} patterns`;
+      return;
+    }
+    const src = viewPattern();
+    const at = Math.min(selOrder + 1, doc.json.order.length);
+    if (runDocEdit('pattern error', () => doc.duplicatePattern(src, { insertOrderAt: at }))) {
+      selOrder = at;
+      cursor.row = 0;
+      markOrder(cur.order);
+      syncStructureControls();
+      syncCellInputs();
+    }
+  };
+  $('patDel').onclick = () => {
+    if (!doc || doc.json.patterns.length <= 1) return;
+    const p = viewPattern();
+    const usedCount = doc.json.order.filter((x) => x === p).length;
+    // If this pattern appears in just this one order slot (and other order slots exist), remove both in one undoable step.
+    const removeOrders = usedCount === 1 && doc.json.order.length > 1;
+    runDocEdit('pattern error', () => doc.removePattern(p, { removeOrders }));
+  };
+  commitOnEnter($('patRows'), () => {
+    if (!doc) return;
+    const rows = parseInt($('patRows').value, 10);
+    const maxRows = hosted ? HOSTED_LIMITS.maxRows : 1024;
+    if (!Number.isInteger(rows) || rows < 1 || rows > maxRows) {
+      $('meta').textContent = `pattern error: rows must be 1..${maxRows}`;
+      syncStructureControls();
+      return;
+    }
+    runDocEdit('pattern error', () => doc.resizePattern(viewPattern(), rows));
+  });
+  commitOnEnter($('patName'), () => {
+    if (!doc) return;
+    runDocEdit('pattern error', () => doc.renamePattern(viewPattern(), $('patName').value));
+  });
+
+  commitOnEnter($('chName'), () => {
+    if (!doc || !grid || !grid.channels.length) return;
+    runDocEdit('track error', () => doc.renameChannel(cursor.ch, $('chName').value));
+  });
+  $('chAdd').onclick = () => {
+    if (!doc || !grid) return;
+    if (hosted && grid.channels.length >= HOSTED_LIMITS.maxChannels) {
+      $('meta').textContent = `track error: hosted songs have at most ${HOSTED_LIMITS.maxChannels} tracks`;
+      return;
+    }
+    let added = -1;
+    if (runDocEdit('track error', () => { added = doc.addChannel(); })) {
+      cursor.ch = added;
+      syncStructureControls();
+      syncCellInputs();
+    }
+  };
+  $('chDel').onclick = () => {
+    if (!doc || !grid || grid.channels.length <= 1) return;
+    runDocEdit('track error', () => doc.removeChannel(cursor.ch));
+  };
+
+  commitOnEnter($('songBpm'), () => {
+    if (!doc || isSidSong(doc.json)) return;
+    const bpm = parseInt($('songBpm').value, 10);
+    if (!Number.isInteger(bpm) || bpm < 32 || bpm > 255) {
+      $('meta').textContent = 'tempo error: BPM must be 32..255';
+      syncStructureControls();
+      return;
+    }
+    runDocEdit('tempo error', () => doc.setTempo({ bpm }));
+  });
+  commitOnEnter($('songTicks'), () => {
+    if (!doc || isSidSong(doc.json)) return;
+    const ticks = parseInt($('songTicks').value, 10);
+    if (!Number.isInteger(ticks) || ticks < 1 || ticks > 255) {
+      $('meta').textContent = 'tempo error: speed must be 1..255 ticks per row';
+      syncStructureControls();
+      return;
+    }
+    runDocEdit('tempo error', () => doc.setTempo({ ticks }));
+  });
+  commitOnEnter($('sidSpeed'), () => {
+    if (!doc || !isSidSong(doc.json)) return;
+    const sidSpeed = parseInt($('sidSpeed').value, 10);
+    if (!Number.isInteger(sidSpeed) || sidSpeed < 2 || sidSpeed > 255) {
+      $('meta').textContent = 'tempo error: SID speed must be 2..255 frames per row';
+      syncStructureControls();
+      return;
+    }
+    runDocEdit('tempo error', () => doc.setTempo({ sidSpeed }));
+  });
+  commitOnEnter($('cellVol'), () => setCellField('vol', $('cellVol').value));
+  commitOnEnter($('cellFx'), () => setCellField('fx', $('cellFx').value));
+
+  // entering a channel selects the instrument that channel plays
+  // (nearest event with an instrument in the current pattern, else any pattern)
+  function instForChannel(ch) {
+    const scan = (pat) => {
+      const chn = pat.channels?.[ch];
+      if (!chn) return undefined;
+      let best, bestDist = Infinity;
+      for (const [r, ev] of Object.entries(chn)) {
+        if (ev.instrument === undefined) continue;
+        const d = Math.abs(+r - cursor.row);
+        if (d < bestDist) { bestDist = d; best = ev.instrument; }
+      }
+      return best;
+    };
+    let inst = scan(jsonPattern());
+    if (inst === undefined) for (const p of doc.json.patterns) { inst = scan(p); if (inst !== undefined) break; }
+    return inst;
+  }
+  function syncInstToChannel() {
+    if (!doc) return;
+    const inst = instForChannel(cursor.ch);
+    if (inst !== undefined && inst < doc.json.samples.length) {
+      curInst = inst;
+      $('instSel').value = curInst;
+      updateEditState();
+    }
+  }
+
+  function updateEditState() {
+    $('editState').textContent = editMode
+      ? `EDIT · oct ${octave} · inst ${String(curInst + 1).padStart(2, '0')} ${doc?.json.samples?.[curInst]?.name || ''}${doc?.dirty ? ' · unsaved' : ''}`
+      : '';
+    $('edit').classList.toggle('on', editMode);
+    $('instBar').classList.toggle('show', editMode);
+    $('structBar').classList.toggle('show', editMode);
+    $('keyHelp').classList.toggle('show', editMode);
+    markOrder(cur.order);
+  }
+
+  // ---------- instruments ----------
+  function refreshInstruments() {
+    const sel = $('instSel');
+    sel.innerHTML = '';
+    (doc?.json.samples || []).forEach((s, i) => {
+      const o = document.createElement('option');
+      o.value = i;
+      o.textContent = `${String(i + 1).padStart(2, '0')} ${s.name || s.file?.split('/').pop() || 'sample'}`;
+      sel.appendChild(o);
+    });
+    sel.value = curInst;
+  }
+  // A SID song's instruments are driver programs (samples[i].sid), which the page cannot make:
+  // its sample controls are hidden (updateSidBar), and a sample reaching it anyway is refused,
+  // since one would make the song fail validation.
+  function refuseSidSample() {
+    if (!doc || !isSidSong(doc.json)) return false;
+    $('meta').textContent = "instrument error: a SID song's instruments are SID programs (samples[i].sid), not samples; add them in the song's JSON";
+    return true;
+  }
+  // Adds def once the preview worker accepts it. A song loaded meanwhile drops it. A PCM sample
+  // (a WAV) is measured again against the song as it is now, with nothing awaited between that
+  // check and the add, so overlapping imports cannot together pass the size limit. `what`
+  // (the file name) prefixes the error.
+  async function addInstrumentDef(def, what) {
+    const d = doc;
+    if (!d || refuseSidSample()) return;
+    try {
+      await previewer.sample(def, previewOptions()); // validate now (fetch/parse/synthesize)
+      if (doc !== d) return;
+      if (def.channels) checkRoom(d.json, def);
+      curInst = d.addSample(def);
+      refreshInstruments();
+      updateEditState();
+    } catch (e) {
+      $('meta').textContent = 'instrument error: ' + (what ? `${what}: ` : '') + e.message;
+    }
+  }
+
+  $('instSel').onchange = (e) => { curInst = +e.target.value; updateEditState(); };
+  $('instAdd').onclick = () => {
+    const p = $('instPath').value.trim();
+    if (!p || refuseSidSample()) return;
+    addInstrumentDef($('instLoop').checked ? { name: p.split('/').pop(), file: p, loop: 'cycle', volume: 32 } : { name: p.split('/').pop(), file: p, volume: 48 });
+    $('instPath').value = '';
+  };
+  $('instFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f || !doc) return;
+    e.target.value = '';
+    if (refuseSidSample()) return;
+    const d = doc;
+    let def;
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      if (doc !== d) return;
+      def = wavInstrument(bytes, { name: f.name.replace(/\.wav$/i, ''), loop: $('instLoop').checked, json: d.json });
+    } catch (err) { $('meta').textContent = `instrument error: ${f.name}: ${err.message}`; return; }
+    return addInstrumentDef(def, f.name);
+  };
+  $('instDel').onclick = () => {
+    if (!doc || doc.json.samples.length <= 1) return;
+    // refused when a SID sound effect plays it (TrackerDoc.removeSample says which)
+    try { doc.removeSample(curInst); } catch (e) { $('meta').textContent = 'instrument error: ' + e.message; }
+  };
+
+  // ---------- exports and save ----------
+  // ⬇ json: in public mode the download is the save; hosted saves through onSaveRequest.
+  function downloadJson() {
+    if (!doc) return;
+    download(new Blob([songFileText(doc.json)], { type: 'application/json' }), docName || 'song.json');
+    doc.markSaved(); // saved; playback may still be stale
+  }
+  // Hosted: the host exports (from the server) what the person is looking at; `dirty` tells it
+  // whether that is saved yet.
+  function requestExport(format) {
+    if (!doc || !onExportRequest) return;
+    const sid = isSidSong(doc.json);
+    if (format === 'it' ? sid : format !== 'json' && !sid) return; // a disabled button
+    const request = { format, json: doc.snapshot(), version: doc.version, dirty: doc.dirty };
+    if (format === 'sid' || format === 'prg') request.model = $('sidModel').value;
+    whenAdmitted('export', () => onExportRequest(request));
+  }
+  function save() {
+    if (!doc) return;
+    if (!onSaveRequest) { if (!hosted) downloadJson(); return; }
+    // markSaved marks this snapshot's version of this document, whatever is edited meanwhile.
+    const saving = doc, version = doc.version, json = doc.snapshot();
+    const markSaved = () => saving.markSaved(version);
+    whenAdmitted('save', () => onSaveRequest(json, { markSaved }));
+  }
+  $('dlJson').onclick = () => hosted ? requestExport('json') : downloadJson();
+  $('dlIt').onclick = () => hosted ? requestExport('it') : guard((async () => {
+    if (!doc || isSidSong(doc.json)) return;
+    const title = doc.json.title;
+    const { module } = await compiled();
+    download(new Blob([module]), fileName(title) + '.it');
+  })());
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000); // some browsers cancel an immediately revoked download
+  }
+
+  // ---------- engines ----------
+  async function ensurePlayer(kind) {
+    if (!window.isSecureContext || !('audioWorklet' in (window.AudioContext?.prototype ?? {}))) {
+      const a = document.createElement('a');
+      a.href = `https://${location.host}${location.pathname}`;
+      a.textContent = `https://${location.host}`;
+      $('meta').replaceChildren('⚠ audio needs HTTPS — try ', a);
+      throw Object.assign(new Error('secure context required for AudioWorklet'), { shown: true });
+    }
+    if (player && player !== players[kind]) { player.stop(); started = false; playingNode = null; }
+    if (players[kind]) player = players[kind];
+    else initPlayer(kind);
+    const p = player;
+    p.setVol(effVol());
+    if (p.suspending) await p.suspending; // a load suspended it; resume after that settled
+    if (p.context.state === 'suspended') await p.context.resume();
+    await p.ready;
+    return p;
+  }
+  // Loading stops playback and lets the engines' contexts sleep: nothing runs after a load.
+  function halt() {
+    if (player) player.stop();
+    started = paused = false;
+    playingNode = null;
+    $('pos').textContent = NO_POS;
+    markOrder(0);
+  }
+  function quiet() {
+    halt();
+    silenceAudition();
+    for (const p of Object.values(players)) {
+      if (p && p.context.state === 'running') {
+        const s = p.suspending = p.context.suspend().catch(() => {}).then(() => { if (p.suspending === s) p.suspending = null; });
+      }
+    }
+  }
+
+  // Report failures in the info line instead of leaving the UI silently stuck.
+  const guard = (promise, current = () => true) => Promise.resolve(promise).catch((e) => {
+    if (!e?.shown && current() && !destroyed) $('meta').textContent = 'error: ' + (e?.message ?? e);
+    return false;
+  });
+  // Loads and plays get generations. A newer load supersedes older loads and a ▶ waiting for
+  // one; a newer ▶ supersedes an older ▶ but never a load; ■ supersedes a ▶ but lets a load
+  // finish (a load makes no sound, and a deep link then ■ would otherwise leave nothing). Obsolete requests
+  // check current() after each await and then neither start audio, change the loaded song nor
+  // report errors.
+  let loadGen = 0, playGen = 0;
+  let pendingLoad = null; // the newest load while it is in flight: resolves true when it loaded
+  function loadRequest(task) {
+    const id = ++loadGen;
+    playGen++;
+    const current = () => id === loadGen && !destroyed;
+    const p = guard(task(current), current);
+    pendingLoad = p;
+    p.then(() => { if (pendingLoad === p) pendingLoad = null; });
+    return p;
+  }
+  function playRequest(task) {
+    const id = ++playGen;
+    const current = () => id === playGen && !destroyed;
+    return guard(task(current), current);
+  }
+
+  // ---------- loading ----------
+  // load(json | Promise<json>, { name, assets }): compile (no audio), then show the song for editing.
+  // Resolves true when the song was loaded; false when it failed (the error is shown and the
+  // previous song stays) or a newer request superseded it. Hosted, a song that fails admission
+  // but is song JSON loads for repair, with no module; `assets` (hosted only) replaces the asset
+  // entries for this song and what follows, once it loads.
+  function load(input, { name, assets: songAssets } = {}) {
+    return loadRequest(async (current) => {
+      const json = await input;
+      if (!current()) return false;
+      const useAssets = hosted && songAssets !== undefined ? songAssets : assets;
+      let module = null, seconds = null, refusal = null;
+      try {
+        ({ module, seconds } = await compileJson(json, previewOptions(useAssets)));
+      } catch (e) {
+        if (!(hosted && e.admission && !e.admission.ok && e.admission.showable)) throw e;
+        refusal = { ok: false, errors: e.admission.errors };
+      }
+      if (!current()) return false;
+      quiet();
+      loadId++;
+      assets = useAssets;
+      bufCache = new WeakMap(); // decoded with the last song's assets: an asset id names other bytes now
+      unsubscribe?.();
+      binary = null;
+      doc = new TrackerDoc(json);
+      docName = name ?? null;
+      unsubscribe = doc.onChange(onDocChange);
+      version = 0; compiledNode = module ? 0 : -1; compiledModule = module;
+      grid = displayGrid(doc.json);
+      orders = grid.orders.map((o) => o.pat);
+      info = songInfo(doc.json, seconds);
+      curInst = 0;
+      cursor = { row: 0, ch: 0 };
+      selOrder = 0;
+      chScroll = 0;
+      cur = { order: 0, pattern: 0, row: 0, pos: 0 };
+      resetChannels(grid.channels.length);
+      $('title').textContent = '· ' + (doc.json.title || '(untitled)');
+      $('seek').value = 0;
+      showInfo();
+      showSidStats(module);
+      buildOrderStrip();
+      refreshInstruments();
+      syncStructureControls();
+      syncCellInputs();
+      updateEditState();
+      updateSidBar();
+      notifyDirty();
+      resetAdmission(hosted ? refusal ?? { ok: true, errors: [] } : null);
+      return true;
+    });
+  }
+  // loadModule(buf | Promise<buf>, name): a module file (.it/.mod/.xm/.s3m/.sid). Its pattern
+  // view comes from the worklet, so it appears once ▶ plays it.
+  function loadModule(input, name = 'module') {
+    return loadRequest(async (current) => {
+      const buf = await input;
+      if (!current()) return false;
+      const head = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
+      const sid = /\.sid$/i.test(name) || /^[PR]SID/.test(latin1(head));
+      quiet();
+      loadId++;
+      unsubscribe?.();
+      unsubscribe = null;
+      doc = null; docName = null;
+      editMode = false; chScroll = 0;
+      binary = { buf, sid, name };
+      grid = null; orders = []; info = null;
+      cur = { order: 0, pattern: 0, row: 0, pos: 0 };
+      resetChannels(0);
+      const file = name.split('/').pop();
+      $('title').textContent = '· ' + ((sid && sidFile(buf).meta.title) || file);
+      $('seek').value = 0;
+      $('meta').textContent = `${file} loaded — press ▶ to play`;
+      buildOrderStrip();
+      refreshInstruments();
+      syncStructureControls();
+      syncCellInputs();
+      updateEditState();
+      updateSidBar();
+      notifyDirty();
+      resetAdmission(null);
+      return true;
+    });
+  }
+
+  // ---------- transport ----------
+  // ▶ plays what is loaded (including unsaved edits) from the selected order, compiling first
+  // when the document changed since the last compile.
+  async function startPlayback(current, fromOrder) {
+    if (doc) {
+      if (hosted) {
+        const r = await admissionOfCurrent();
+        if (!current()) return false;
+        if (!r.ok) { showRefusal('preview', r); return false; }
+      }
+      const d = doc;
+      await ensurePlayer(isSidSong(d.json) ? 'sid' : 'it');
+      if (!current()) return false;
+      const replay = !started || playingNode !== version;
+      if (replay) {
+        const { module, node } = await compiled();
+        if (!current()) return false;
+        showSidStats(module);
+        player.play(module); // a new module plays at once, paused or not
+        if (isSidSong(d.json)) player.setModel?.(+$('sidModel').value);
+        playFactors();
+        playingNode = node;
+      }
+      const wasPaused = !replay && paused;
+      started = true; paused = false;
+      player.setOrderRow(fromOrder ?? selOrder, 0);
+      if (wasPaused) player.unpause(); // the module that was paused: seek, then run it
+      updateEditState();
+      return true;
+    }
+    if (binary) {
+      const b = binary;
+      await ensurePlayer(b.sid ? 'sid' : 'it');
+      if (!current()) return false;
+      player.play(b.sid ? sidFile(b.buf) : b.buf);
+      playFactors();
+      started = true; paused = false;
+      return true;
+    }
+    $('meta').textContent = hosted ? 'no song loaded' : 'nothing loaded — Load a URL or drop a file first';
+    return false;
+  }
+  function play(fromOrder) {
+    // Nothing loaded or loading: the host starts a load first (synchronously sets pendingLoad).
+    if (!pendingLoad && !doc && !binary && loadForPlay) loadForPlay();
+    const waiting = pendingLoad;
+    return playRequest(async (current) => {
+      if (waiting && !(await waiting)) return false; // it failed (shown) or a newer load replaced it
+      if (!current()) return false;
+      return startPlayback(current, fromOrder);
+    });
+  }
+  function doPause() { if (started && !paused) { player.pause(); paused = true; } }
+  function doResume() { if (started && paused) { player.unpause(); paused = false; } }
+  function stop() {
+    playGen++; // a pending ▶ (or the compile it waits for) no longer goes ahead
+    silenceAudition(); // and no note preview keeps sounding or starts afterwards
+    if (!player) return;
+    halt();
+  }
+  // Volume is a gain (0..1.5, 1 = as rendered); the slider moves along an audio taper
+  // (player/volume-taper.js), so its position is never the gain itself.
+  function setVolume(v) {
+    volume = v;
+    if (!muted) {
+      $('vol').value = posFromGain(v);
+      $('vol').setAttribute('aria-valuetext', `${Math.round(v * 100)}%`);
+    }
+    player?.setVol(effVol());
+  }
+  // Tempo and pitch are factors (1 = as written); ↺ or a double-click on the slider puts one back to 1.
+  // The engine keeps them on its module, and every play() makes a new module at ×1, so
+  // playFactors() hands the sliders' factors to each module played (a slider moved before any
+  // engine existed included).
+  // SidPlayer seeks by order (the order strip) and runs at the PAL frame rate, so the seek bar and
+  // the tempo and pitch sliders are off, with the reason, while a SID song or .sid file is
+  // loaded; the sliders keep their factors for the next IT song or module, and only the IT
+  // engine is sent them.
+  const sidLoaded = () => (!!doc && isSidSong(doc.json)) || !!binary?.sid;
+  const itPlayer = () => (player && player === players.it ? player : null);
+  const SID_TITLES = {
+    seek: 'a SID tune seeks by order: pick one in the order strip',
+    tempo: 'a SID tune plays at the PAL frame rate: tempo does not change it',
+    pitch: 'a SID tune plays at the PAL frame rate: pitch does not change it',
+  };
+  function updateTransport() {
+    const sid = sidLoaded();
+    $('seek').disabled = sid;
+    $('seek').title = sid ? SID_TITLES.seek : '';
+    for (const name of ['tempo', 'pitch']) {
+      $(name).disabled = $(name + 'Reset').disabled = sid;
+      $(name).title = sid ? SID_TITLES[name] : `${name} ×${factors[name]} (double-click resets)`;
+      $(name + 'Reset').title = sid ? SID_TITLES[name] : `reset ${name} to ×1`;
+    }
+  }
+  function setFactor(name, f) {
+    factors[name] = f;
+    $(name).value = f;
+    updateTransport();
+    if (name === 'tempo') itPlayer()?.setTempo(f);
+    else itPlayer()?.setPitch(f);
+  }
+  function playFactors() {
+    const p = itPlayer();
+    if (!p) return;
+    if (factors.tempo !== 1) p.setTempo(factors.tempo);
+    if (factors.pitch !== 1) p.setPitch(factors.pitch);
+  }
+
+  $('play').onclick = () => {
+    if (!started || (paused && stale()) || (editMode && stale())) return play();
+    if (paused) doResume();
+  };
+  $('pause').onclick = () => { paused ? doResume() : doPause(); };
+  $('stop').onclick = stop;
+  $('edit').onclick = () => {
+    if (!doc) { $('meta').textContent = 'edit mode needs a .json song (e.g. ../songs/lantern_walk.json)'; return; }
+    editMode = !editMode;
+    if (editMode) {
+      selOrder = started ? cur.order : selOrder;
+      syncStructureControls();
+      syncCellInputs();
+    }
+    updateEditState();
+  };
+  $('seek').oninput = () => { seeking = true; };
+  $('seek').onchange = () => { itPlayer()?.setPos(parseFloat($('seek').value)); seeking = false; };
+  $('vol').oninput = () => setVolume(gainFromPos(parseFloat($('vol').value)));
+  for (const name of ['tempo', 'pitch']) {
+    $(name).oninput = () => setFactor(name, parseFloat($(name).value));
+    $(name).ondblclick = $(name + 'Reset').onclick = () => setFactor(name, 1);
+  }
+
+  // click grid: header = mute/solo buttons, body = place edit cursor
+  let dragX = null, wheelX = 0, touchX = null;
+  patC.addEventListener('mousedown', (e) => {
+    if (!grid) return;
+    const r = patC.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const { rowH, headH, rowNumW } = LAYOUT;
+    const nCh = grid.channels.length;
+    const { chW, first } = channelView(r.width, nCh);
+    const colAt = (px) => px < rowNumW ? -1 : first + Math.floor((px - rowNumW) / chW);
+    if (y < headH) {
+      const c = colAt(x);
+      if (c < 0 || c >= nCh) return;
+      const relX = x - (rowNumW + (c - first) * chW + 6);
+      if (y >= 4 && y <= 18) {
+        if (relX >= chW - 44 && relX < chW - 31) return toggleMute(c);
+        if (relX >= chW - 28 && relX < chW - 15) return toggleSolo(c);
+      }
+      return;
+    }
+    if (!editMode) { dragX = { x: e.clientX, first, chW }; return; }
+    const centerY = headH + (r.height - headH) / 2;
+    const row = Math.round(dispRow + (y - centerY) / rowH);
+    const ch = colAt(x);
+    const pat = grid.patterns[viewPattern()];
+    if (pat && row >= 0 && row < pat.rows.length && ch >= 0 && ch < nCh) {
+      const chChanged = ch !== cursor.ch;
+      cursor = { row, ch };
+      if (chChanged) { syncInstToChannel(); syncStructureControls(); }
+      syncCellInputs();
+    }
+  });
+
+  // sideways channel scrolling: wheel/trackpad, or drag outside edit mode
+  const onMouseMove = (e) => { if (dragX) chScroll = dragX.first - (e.clientX - dragX.x) / dragX.chW; };
+  const onMouseUp = () => { dragX = null; };
+  addEventListener('mousemove', onMouseMove);
+  addEventListener('mouseup', onMouseUp);
+  patC.addEventListener('wheel', (e) => {
+    const dx = e.shiftKey ? e.deltaY : e.deltaX;
+    if (!dx || editMode) return;
+    e.preventDefault();
+    wheelX += dx; // trackpads send many small deltas; step one channel per ~60px
+    if (Math.abs(wheelX) >= 60) { chScroll += Math.trunc(wheelX / 60); wheelX %= 60; }
+  }, { passive: false });
+  patC.addEventListener('touchstart', (e) => { if (!editMode) touchX = { x: e.touches[0].clientX, first: chScroll }; }, { passive: true });
+  patC.addEventListener('touchmove', (e) => {
+    if (!touchX || !grid) return;
+    chScroll = touchX.first - (e.touches[0].clientX - touchX.x) / channelView(patC.getBoundingClientRect().width, grid.channels.length).chW;
+  }, { passive: true });
+  patC.addEventListener('touchend', () => { touchX = null; });
+
+  // ---------- keyboard ----------
+  // This tracker's keys: focus inside it, or (globalKeys) on nothing in particular.
+  const ownsKey = (e) => container.contains(e.target) ||
+    (globalKeys && (e.target === document.body || e.target === document.documentElement || e.target === document));
+  async function onKeyDown(e) {
+    if (!ownsKey(e)) return;
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'select' || tag === 'textarea' || e.target?.isContentEditable) {
+      if (e.key === 'Escape') e.target.blur();
+      return;
+    }
+    if (e.altKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      const k = (e.key || '').toLowerCase();
+      if (k === 'z' && doc) { e.preventDefault(); if (e.shiftKey) doc.redo(); else doc.undo(); }
+      else if (k === 's' && doc) { e.preventDefault(); save(); }
+      return;
+    }
+
+    // Space on a ↺ reached from the keyboard presses it; after a mouse click it stays play/pause.
+    if (e.code === 'Space' && e.target?.classList?.contains('reset') && e.target.matches?.(':focus-visible')) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (!started) { await play(); return; }
+      if (paused) { stale() ? await play() : doResume(); }
+      else if (stale() && editMode) { await play(); }
+      else { doPause(); }
+      return;
+    }
+    if (!editMode || !grid || !clampCursor()) return;
+
+    const pat = grid.patterns[viewPattern()];
+    const nCh = grid.channels.length;
+    switch (e.key) {
+      case 'ArrowUp': e.preventDefault(); cursor.row = (cursor.row - 1 + pat.rows.length) % pat.rows.length; syncCellInputs(); return;
+      case 'ArrowDown': e.preventDefault(); cursor.row = (cursor.row + 1) % pat.rows.length; syncCellInputs(); return;
+      case 'ArrowLeft': e.preventDefault(); cursor.ch = (cursor.ch - 1 + nCh) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
+      case 'ArrowRight': e.preventDefault(); cursor.ch = (cursor.ch + 1) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
+      case 'Tab': e.preventDefault(); cursor.ch = (cursor.ch + (e.shiftKey ? nCh - 1 : 1)) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
+      case 'PageUp': e.preventDefault(); cursor.row = Math.max(0, cursor.row - 16); syncCellInputs(); return;
+      case 'PageDown': e.preventDefault(); cursor.row = Math.min(pat.rows.length - 1, cursor.row + 16); syncCellInputs(); return;
+      case 'Home': e.preventDefault(); cursor.row = 0; syncCellInputs(); return;
+      case 'End': e.preventDefault(); cursor.row = pat.rows.length - 1; syncCellInputs(); return;
+      case 'Delete': case 'Backspace': e.preventDefault(); delNote(); return;
+      case '[': octave = Math.max(1, octave - 1); updateEditState(); return;
+      case ']': octave = Math.min(8, octave + 1); updateEditState(); return;
+      case '-': if (orders.length > 1) { e.preventDefault(); selOrder = (selOrder - 1 + orders.length) % orders.length; cursor.row = 0; markOrder(cur.order); syncStructureControls(); syncCellInputs(); } return;
+      case '=': if (orders.length > 1) { e.preventDefault(); selOrder = (selOrder + 1) % orders.length; cursor.row = 0; markOrder(cur.order); syncStructureControls(); syncCellInputs(); } return;
+      case ';': e.preventDefault(); $('cellVol').focus?.(); $('cellVol').select?.(); return;
+      case "'": e.preventDefault(); $('cellFx').focus?.(); $('cellFx').select?.(); return;
+      case 'a': setNote('=='); return; // note off: an ordinary sample loop keeps sounding
+      case '1': setNote('^^'); return; // note cut: silence
+    }
+    const k = e.key.toLowerCase();
+    if (k in PIANO) {
+      e.preventDefault();
+      const semi = octave * 12 + PIANO[k];
+      if (semi < 120) setNote(NOTE_NAMES[semi % 12] + Math.floor(semi / 12));
+    }
+  }
+  addEventListener('keydown', onKeyDown);
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    loadGen++; playGen++;
+    clearTimeout(admissionTimer);
+    cancelAnimationFrame(frame);
+    removeEventListener('keydown', onKeyDown);
+    removeEventListener('mousemove', onMouseMove);
+    removeEventListener('mouseup', onMouseUp);
+    unsubscribe?.();
+    previewer.dispose();
+    for (const p of Object.values(players)) {
+      if (!p) continue;
+      try { p.stop(); } catch {}
+      p.context.close().catch(() => {});
+    }
+    players.it = players.sid = player = null;
+    container.innerHTML = '';
+  }
+
+  return {
+    load, loadModule, play, stop, setVolume, destroy,
+    get doc() { return doc; },
+    toolbar: $('toolbar'), // the host page's own controls go here (the public page's song box)
+    // Read-only view of the transport and editor, for the host page and tests.
+    get state() {
+      return { playing: playing(), started, stale: stale(), compiledNode, version, editMode, cursor: { ...cursor }, grid, player,
+        admission: admission && { ok: admission.ok, errors: [...admission.errors], checking: admissionChecking } };
+    },
+  };
+}
