@@ -15,7 +15,7 @@ import itwriter from "../vendor/itwriter/index.js";
 import { resolveSample, ROOT } from "./resolve-sample.js";
 import { assertSong } from "./validate-song.js";
 import { manifestOf, adaptiveNotes } from "./hosted/adaptive.js";
-import { parseCli, usageError } from "./cli.js";
+import { parseCli, usageError, outputClash, songSampleFiles } from "./cli.js";
 
 const USAGE = "Usage: node tools/json2it.js <song.json> [out.it]";
 const { positionals } = parseCli(USAGE);
@@ -25,6 +25,7 @@ if (!inFile) usageError(USAGE);
 
 const song = JSON.parse(fs.readFileSync(inFile, "utf8"));
 assertSong(song);
+const inputs = [inFile, ...songSampleFiles(song, ROOT)];
 song.samples = (song.samples || []).map(resolveSample);
 assertSong(song);
 
@@ -32,11 +33,18 @@ const manifest = manifestOf(song); // the validated sidecar, or null
 const outFile = outFileArg || path.join(ROOT, "build", path.basename(inFile, path.extname(inFile)) + ".it");
 // The adaptive manifest is written next to the module: check both paths before writing either.
 const mFile = /\.it$/i.test(outFile) ? outFile.replace(/\.it$/i, ".cozy.json") : `${outFile}.cozy.json`;
-for (const out of manifest ? [outFile, mFile] : [outFile]) {
-  if (path.resolve(out) === path.resolve(inFile)) {
-    console.error(`refusing to overwrite the input: ${inFile}`);
-    process.exit(1);
-  }
+const clash = outputClash(inputs, manifest ? [outFile, mFile] : [outFile]);
+if (clash) {
+  console.error(clash);
+  process.exit(1);
+}
+// The module and its manifest are one output set: a song without one must not leave the manifest
+// of an earlier build (or a hand-made one) beside the module, where a game and it2json would read
+// it. json2it never deletes a file, so it refuses before writing anything.
+if (!manifest && fs.existsSync(mFile)) {
+  console.error(`refusing to build ${outFile}: ${mFile} is beside it, and this song has no adaptive block, ` +
+    `so the module would be left with a manifest that does not belong to it. Delete or move ${mFile}, or build to another path.`);
+  process.exit(1);
 }
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 

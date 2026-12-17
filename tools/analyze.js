@@ -14,6 +14,7 @@ import fs from "fs";
 import path from "path";
 import { parseArgs } from "node:util";
 import libopenmptFactory from "../player/vendor/chiptune3/libopenmpt.worklet.js";
+import { outputClash } from "./cli.js";
 
 const lib = await libopenmptFactory();
 
@@ -200,7 +201,8 @@ if (flags.dir !== undefined) {
   const dir = flags.dir;
   const out = flags.out || "build/analysis/modules.json";
   const files = fs.readdirSync(dir).filter((f) => /\.(it|xm|mod|s3m)$/i.test(f));
-  if (files.some((f) => path.resolve(dir, f) === path.resolve(out))) fail(`--out would overwrite a module: ${out}`);
+  const clash = outputClash(files.map((f) => path.join(dir, f)), [out]);
+  if (clash) fail(`--out would overwrite a module: ${clash}`);
   const results = [];
   for (const f of files) {
     process.stderr.write(`analyzing ${f}...\n`);
@@ -221,7 +223,8 @@ if (flags.dir !== undefined) {
     printPattern(file, Number(flags.pattern));
   } else {
     const out = flags.json;
-    if (out !== undefined && path.resolve(out) === path.resolve(file)) fail(`--json would overwrite the module: ${out}`);
+    const clash = outputClash([file], [out]);
+    if (clash) fail(`--json would overwrite the module: ${clash}`);
     const info = analyzeModule(file, { dump: out !== undefined });
     if (info.error) fail(`${file}: ${info.error}`);
     if (out !== undefined) {

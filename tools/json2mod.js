@@ -345,12 +345,13 @@ if (isMain(import.meta.url)) {
   const [inFile, outArg] = positionals;
   if (!inFile) usageError(USAGE);
   const outFile = outArg || path.join(ROOT, 'build', path.basename(inFile, path.extname(inFile)) + '.mod');
-  if (path.resolve(outFile) === path.resolve(inFile)) {
-    console.error(`refusing to overwrite the input: ${inFile}`);
-    process.exit(1);
-  }
+  // Outputs are checked against the song and its WAV samples under any name (tools/cli.js).
+  const { outputClash, songSampleFiles } = await import('./cli.js');
   try {
-    const mod = songToMod(JSON.parse(fs.readFileSync(inFile, 'utf8')));
+    const song = JSON.parse(fs.readFileSync(inFile, 'utf8'));
+    const clash = outputClash([inFile, ...songSampleFiles(song, ROOT)], [outFile]);
+    if (clash) throw new Error(clash);
+    const mod = songToMod(song);
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     fs.writeFileSync(outFile, mod.buffer);
     console.log(`${outFile}\n${report(mod)}`);
