@@ -55,6 +55,12 @@ function restoreOrderRefs(json, saved) {
   if (saved.sidSections !== null && isObject(json.sid)) json.sid.sections = clone(saved.sidSections);
 }
 
+// The order a SID song loops to: a song without sid.loop loops to order 0 (sid/FORMAT.md), so
+// a missing key counts as 0 when an order edit renumbers it, and is written only once the loop
+// moves away from 0 (undo restores the song without it). No other order reference has a
+// default: adaptive.loop names a section, and SID and adaptive sections are explicit.
+const sidLoopOf = (sid) => (Object.hasOwn(sid, 'loop') ? sid.loop : 0);
+
 function shiftOrderRefsOnInsert(json, at) {
   if (isObject(json.adaptive) && isObject(json.adaptive.sections)) {
     for (const range of Object.values(json.adaptive.sections)) {
@@ -64,7 +70,8 @@ function shiftOrderRefsOnInsert(json, at) {
     }
   }
   if (isObject(json.sid)) {
-    if (Number.isInteger(json.sid.loop) && json.sid.loop >= at) json.sid.loop++;
+    const loop = sidLoopOf(json.sid);
+    if (Number.isInteger(loop) && loop >= at) json.sid.loop = loop + 1;
     if (isObject(json.sid.sections)) {
       for (const [k, v] of Object.entries(json.sid.sections)) {
         if (Number.isInteger(v) && v >= at) json.sid.sections[k] = v + 1;
@@ -96,9 +103,10 @@ function shiftOrderRefsOnRemove(json, at, newLength) {
     }
   }
   if (isObject(json.sid)) {
-    if (Number.isInteger(json.sid.loop)) {
-      if (json.sid.loop > at) json.sid.loop--;
-      else if (json.sid.loop >= newLength) json.sid.loop = Math.max(0, newLength - 1);
+    const loop = sidLoopOf(json.sid);
+    if (Number.isInteger(loop)) {
+      if (loop > at) json.sid.loop = loop - 1;
+      else if (loop >= newLength) json.sid.loop = Math.max(0, newLength - 1);
     }
     if (isObject(json.sid.sections)) {
       for (const [k, v] of Object.entries(json.sid.sections)) {
@@ -123,7 +131,9 @@ function shiftOrderRefsOnRemove(json, at, newLength) {
 // - moveOrder permutes: every reference follows its slot, nothing is retargeted.
 // - A jump cell belongs to a pattern, not to a slot: a pattern used in several slots has one
 //   cell, and its target (an order index) is shifted once and serves every use.
-// - A jump already past the end of the order list before the edit is left alone.
+// - A jump past the end of the order list ends the song, and stays past the end: insert
+//   shifts it up like any other target at or after the new slot, remove shifts it down by the
+//   slots removed (all before it), and move leaves it as it is.
 // - A shifted target above 0xFF cannot be written: the edit is refused (a RangeError) and the
 //   song is unchanged.
 const JUMP_RE = /^B([0-9A-Fa-f]{2})$/;
@@ -148,7 +158,7 @@ const moveMap = (from, to) => (i) => {
 
 // The jump cells an order edit rewrites: [{ p, c, row, before, after, from, to, removed }].
 // Throws, before anything changes, when a target would pass 0xFF.
-function planJumps(patterns, map, oldLength, skipPattern = -1) {
+function planJumps(patterns, map, skipPattern = -1) {
   const plan = [];
   (patterns || []).forEach((pat, p) => {
     if (p === skipPattern || !pat || !Array.isArray(pat.channels)) return;
@@ -158,7 +168,6 @@ function planJumps(patterns, map, oldLength, skipPattern = -1) {
         const m = isObject(ev) && typeof ev.fx === 'string' ? JUMP_RE.exec(ev.fx) : null;
         if (!m) continue;
         const from = parseInt(m[1], 16);
-        if (from >= oldLength) continue; // already past the order list: not ours to guess
         const { to, removed = false } = map(from);
         if (to > 0xff) {
           throw new RangeError(`this order edit would move the jump in pattern ${p} (channel ${c}, row ${row}) to order ${to}, past B FF; the song is unchanged`);
@@ -214,7 +223,8 @@ function shiftOrderRefsOnMove(json, map, length) {
     }
   }
   if (isObject(json.sid)) {
-    if (Object.hasOwn(json.sid, 'loop')) json.sid.loop = point(json.sid.loop);
+    const loop = sidLoopOf(json.sid);
+    if (point(loop) !== loop) json.sid.loop = point(loop);
     if (isObject(json.sid.sections)) {
       for (const [k, v] of Object.entries(json.sid.sections)) json.sid.sections[k] = point(v);
     }
@@ -307,7 +317,7 @@ export class TrackerDoc {
     if (!isIndex(index) || index > order.length) throw new RangeError(`order index ${index} out of range`);
     if (!isIndex(pattern) || pattern >= patterns.length) throw new RangeError(`no pattern ${pattern}`);
     if (order.length >= MAX_ORDER) throw new Error(`order list can have at most ${MAX_ORDER} entries`);
-    const jumps = planJumps(this.#json.patterns, insertMap(index), order.length);
+    const jumps = planJumps(this.#json.patterns, insertMap(index));
     const op = { type: 'insertOrder', index, pattern, refsBefore: captureOrderRefs(this.#json), jumps };
     this.#commit(op, { kind: 'order', action: 'insert', index, pattern });
     return index;
@@ -319,7 +329,7 @@ export class TrackerDoc {
     if (!isIndex(index) || index >= order.length) throw new RangeError(`no order ${index}`);
     if (order.length <= 1) throw new Error('the song must keep at least one order slot');
     checkOrderRemovableFromAdaptive(this.#json, [index]);
-    const jumps = planJumps(this.#json.patterns, removeMap([index], order.length), order.length);
+    const jumps = planJumps(this.#json.patterns, removeMap([index], order.length));
     const op = { type: 'removeOrder', index, removed: order[index], refsBefore: captureOrderRefs(this.#json), jumps };
     this.#commit(op, { kind: 'order', action: 'remove', index });
     return retargetedJumps(jumps);
@@ -332,7 +342,7 @@ export class TrackerDoc {
     if (from === to) return;
     const map = moveMap(from, to);
     checkMoveKeepsSections(this.#json, map, order.length, from, to);
-    const jumps = planJumps(this.#json.patterns, map, order.length);
+    const jumps = planJumps(this.#json.patterns, map);
     const op = { type: 'moveOrder', from, to, refsBefore: captureOrderRefs(this.#json), jumps };
     this.#commit(op, { kind: 'order', action: 'move', from, to });
   }
@@ -359,7 +369,7 @@ export class TrackerDoc {
       if (!isIndex(insertOrderAt) || insertOrderAt > order.length) throw new RangeError(`order index ${insertOrderAt} out of range`);
       if (order.length >= MAX_ORDER) throw new Error(`order list can have at most ${MAX_ORDER} entries`);
     }
-    const jumps = insertOrderAt !== undefined ? planJumps(patterns, insertMap(insertOrderAt), this.#order().length) : [];
+    const jumps = insertOrderAt !== undefined ? planJumps(patterns, insertMap(insertOrderAt)) : [];
     const nCh = isSid(this.#json) ? 3 : Math.max(1, channelCountOf(this.#json));
     const trimmed = typeof name === 'string' ? name.trim() : '';
     const pat = { rows, ...(trimmed ? { name: trimmed } : {}), channels: Array.from({ length: nCh }, () => ({})) };
@@ -386,9 +396,9 @@ export class TrackerDoc {
     let jumps = [];
     if (insertOrderAt !== undefined) {
       const map = insertMap(insertOrderAt);
-      jumps = planJumps(patterns, map, this.#order().length);
+      jumps = planJumps(patterns, map);
       // the copy plays what its source plays, so its jumps move the same way
-      for (const t of planJumps([pat], map, this.#order().length)) pat.channels[t.c][t.row].fx = t.after;
+      for (const t of planJumps([pat], map)) pat.channels[t.c][t.row].fx = t.after;
     }
     const index = patterns.length;
     const op = {
@@ -415,7 +425,7 @@ export class TrackerDoc {
       checkOrderRemovableFromAdaptive(this.#json, usedAt);
     }
     // the removed pattern's own jumps go with it; pattern indexes here are as before the edit
-    const jumps = planJumps(patterns, removeMap(usedAt, order.length), order.length, index);
+    const jumps = planJumps(patterns, removeMap(usedAt, order.length), index);
     const op = {
       type: 'removePattern', index, pattern: clone(patterns[index]),
       orderBefore: [...order], usedAt, refsBefore: captureOrderRefs(this.#json), jumps,

@@ -107,18 +107,71 @@ test('removeOrder with no retargeted jump reports none', () => {
   assert.deepEqual(d.removeOrder(2), []);
 });
 
-test('a jump already past the order list, other effects and non-jump cells are left alone', () => {
+test('other effects and non-jump cells are left alone', () => {
   const s = pageSong('odd', [8, 8, 8]);
-  s.patterns[0].channels[0] = { 0: { fx: 'B09' }, 1: { fx: 'C02' }, 2: { fx: 'A06' }, 3: { note: 'C-5', instrument: 0 }, 4: { fx: 'B0a' } };
+  s.patterns[0].channels[0] = { 1: { fx: 'C02' }, 2: { fx: 'A06' }, 3: { note: 'C-5', instrument: 0 } };
   const d = new TrackerDoc(s);
   const base = copy(d.json);
   d.insertOrder(0, 1);
-  assert.equal(fx(d, 0, 0), 'B09', 'out of range before the edit: left alone');
-  assert.equal(fx(d, 0, 1), 'C02');
-  assert.equal(fx(d, 0, 2), 'A06');
-  assert.equal(fx(d, 0, 4), 'B0a', 'past the end too (10 > 3 slots)');
-  d.removeOrder(0);
+  d.moveOrder(0, 2);
+  assert.deepEqual(d.json.patterns, base.patterns);
+  while (d.undo());
   assert.deepEqual(d.json, base);
+});
+
+test('a jump past the end of the order list stays past the end (it ends the song)', () => {
+  // order [0, 1], B02 on pattern 0's first row: the song ends there
+  const s = pageSong('end', [8, 8]);
+  s.patterns[0].channels[0][0] = { fx: 'B02' };
+  const d = new TrackerDoc(s);
+  const base = copy(d.json);
+  d.addPattern({ rows: 8, insertOrderAt: 1 });
+  assert.deepEqual(d.json.order, [0, 2, 1]);
+  assert.equal(fx(d, 0), 'B03', 'insert shifts it like any other target, so it stays past the end');
+  assertUndoRedo(d, base);
+  d.undo();
+  d.insertOrder(1, 0);
+  assert.equal(fx(d, 0), 'B03');
+  d.undo();
+
+  // remove shifts it down, still past the end; move leaves it past the end
+  const t = pageSong('end', [8, 8, 8]);
+  t.patterns[0].channels[0] = { 0: { fx: 'B03' }, 1: { fx: 'B09' } };
+  const e = new TrackerDoc(t);
+  const tbase = copy(e.json);
+  e.removeOrder(2);
+  assert.deepEqual([fx(e, 0, 0), fx(e, 0, 1)], ['B02', 'B08']);
+  assert.ok(e.json.order.length <= 2);
+  assertUndoRedo(e, tbase);
+  e.undo();
+  e.moveOrder(0, 2);
+  assert.deepEqual([fx(e, 0, 0), fx(e, 0, 1)], ['B03', 'B09']);
+  assertUndoRedo(e, tbase);
+});
+
+test('a SID song without sid.loop loops to order 0: the implicit loop follows its music', () => {
+  const s = pageSong('sidloop', [8, 8, 8]);
+  s.sid = { model: '6581', speed: 6 };
+  const d = new TrackerDoc(s);
+  const base = copy(d.json);
+  d.moveOrder(0, 1);
+  assert.equal(d.json.sid.loop, 1, 'written once the loop is no longer order 0');
+  assertUndoRedo(d, base);
+  d.undo();
+  assert.equal(Object.hasOwn(d.json.sid, 'loop'), false, 'undo restores the song without the key');
+
+  d.insertOrder(0, 2);
+  assert.equal(d.json.sid.loop, 1);
+  assertUndoRedo(d, base);
+  d.undo();
+
+  d.removeOrder(0); // the slot that takes order 0's place is order 0: nothing to write
+  assert.equal(Object.hasOwn(d.json.sid, 'loop'), false);
+  d.undo();
+  d.moveOrder(1, 2);
+  assert.equal(Object.hasOwn(d.json.sid, 'loop'), false);
+  d.insertOrder(1, 0);
+  assert.equal(Object.hasOwn(d.json.sid, 'loop'), false);
   while (d.undo());
   assert.deepEqual(d.json, base);
 });
