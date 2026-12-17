@@ -298,7 +298,8 @@ export class SectionRenderer {
     this.scratchR = lib._malloc(4 * SCRATCH);
     this.tempoKey = 0;     // 'play.tempo_factor' in WASM memory, for openmpt_module_ctl_get_floatingpoint
     if (lib._openmpt_module_ctl_get_floatingpoint && lib.HEAPU8) {
-      const key = new TextEncoder().encode('play.tempo_factor\0');
+      // AudioWorkletGlobalScope has no TextEncoder; encode pure-ASCII key directly.
+      const key = Uint8Array.from('play.tempo_factor\0', (c) => c.charCodeAt(0));
       this.tempoKey = lib._malloc(key.length);
       lib.HEAPU8.set(key, this.tempoKey);
     }

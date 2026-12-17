@@ -396,7 +396,7 @@ export function mountJukebox(container, opts = {}) {
         }
         rms = Math.sqrt(sum / timeData.length);
       }
-      opts.onLevel(rms, peak);
+      opts.onLevel(rms, peak, live ? timeData : null);
     }
 
     if (mode === 'wave') {
