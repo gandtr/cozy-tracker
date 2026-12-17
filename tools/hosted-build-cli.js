@@ -8,9 +8,16 @@
  *
  * --assets names a directory with an assets.json manifest:
  *   { "<id>": { "sha256": "<hex>", "file": "<path relative to the directory>" } }
- * Each file must hash to its sha256. --out (default build/hosted/<song>) receives song.it or
- * song.sid, song.wav (the render; nothing is played), lint.json and report.json. Exits 0 only
- * when the build is ok.
+ * Only the entries the song uses are read: each file must hash to its sha256, and is sized from its
+ * WAV header (decoded only after admission accepts it). Entries the song does not use are checked
+ * for shape and containment only; their files are not read or hashed. The manifest, its entry
+ * count and the files the song uses (together) are bounded before they are read
+ * (tools/hosted/assets.js MAX_MANIFEST_BYTES, MAX_MANIFEST_ENTRIES, MAX_ASSET_FILE_BYTES).
+ *
+ * --out (default build/hosted/<song>) receives song.it or song.sid, song.wav (the render; nothing
+ * is played), lint.json and report.json. A run first removes every file of those names (and the
+ * exports'), so the directory holds only what this run wrote; other files there are left alone.
+ * Exits 0 only when the build is ok.
  *
  * --recipe renders what an export would (buildHosted's `recipe`) instead of the song
  * played once: `{"id":"route-v1","steps":[{"section","repeats","intensity"}],"ending":"fade"|
@@ -19,7 +26,8 @@
  * `stats`, the route's switches, end and tail (or the loop's points).
  *
  * --emit adds exports of a song that built, each reported under `exports` in report.json; neither
- * changes the exit status:
+ * changes the exit status. report.json is written before the exports run, with each export as
+ * { ok: false, reasons: [...did not finish] }, and rewritten with each export's outcome:
  * - `mod`: song.mod, a 4-channel ProTracker module (tools/json2mod.js, from the hosted samples),
  *   written only when the song is eligible: an IT song of at most 4 channels that json2mod
  *   converts and tools/mod-check.js passes (tuning and images as ptplayer plays it). Otherwise
@@ -34,7 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildHosted } from './hosted/build.js';
 import { POLICY } from './hosted/policy.js';
-import { describeAsset } from './hosted/assets.js';
+import { describeAsset, MAX_MANIFEST_BYTES, MAX_MANIFEST_ENTRIES, MAX_ASSET_FILE_BYTES } from './hosted/assets.js';
 import { resolveHostedSamples } from './hosted/resolve.js';
 import { readDriver } from './json2sid.js';
 import { renderSid } from './sid-run.js';
@@ -75,14 +83,46 @@ const EXPORTS = ['mod', 'mid'];
 const emit = values.emit === undefined ? [] : [...new Set(values.emit.split(','))];
 if (values.emit !== undefined && (!emit.length || emit.some((e) => !EXPORTS.includes(e)))) fail(`--emit takes ${EXPORTS.join(' and/or ')}, separated by commas\n${USAGE}`);
 const outDir = values.out ?? path.join(ROOT, 'build', 'hosted', path.basename(songFile, path.extname(songFile)));
+// Every file this CLI writes in outDir. A run removes them all before anything else, so no earlier
+// run's module, render, export or report can pass for this run's.
+const REPORT_TMP = '.report.json.tmp';
+const OUTPUTS = ['song.it', 'song.sid', 'song.wav', ...EXPORTS.map((kind) => `song.${kind}`), 'lint.json', 'report.json', REPORT_TMP];
+for (const name of OUTPUTS) {
+  try { fs.rmSync(path.join(outDir, name), { force: true }); } catch (e) { fail(`${outDir}: ${e.message}`); }
+}
 
-/** Reads <dir>/assets.json and each file it names into one map of metadata and bytes. */
-async function readAssets(dir) {
+/** A regular file's bytes, refused from its size (fstat) before any of it is read when that is over `limit`. */
+function readBounded(file, limit) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)); // a FIFO must not block the open
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error('not a regular file');
+    if (stat.size > limit) throw new Error(`${stat.size} bytes, over the limit of ${limit}`);
+    const bytes = Buffer.alloc(stat.size);
+    let n = 0, got;
+    while (n < bytes.length && (got = fs.readSync(fd, bytes, n, bytes.length - n, n)) > 0) n += got;
+    return new Uint8Array(bytes.buffer, bytes.byteOffset, n);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Reads <dir>/assets.json into one map of metadata and bytes for the assets the song uses. Every
+ * entry is checked for shape and containment; only the used ones are read, hashed and sized from
+ * their WAV headers (nothing is decoded here).
+ */
+async function readAssets(dir, song) {
   const manifestFile = path.join(dir, 'assets.json');
   let manifest;
-  try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch (e) { fail(`${manifestFile}: ${e.message}`); }
+  try { manifest = JSON.parse(Buffer.from(readBounded(manifestFile, MAX_MANIFEST_BYTES)).toString('utf8')); } catch (e) { fail(`${manifestFile}: ${e.message}`); }
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) fail(`${manifestFile}: expected an object of assets`);
+  const count = Object.keys(manifest).length;
+  if (count > MAX_MANIFEST_ENTRIES) fail(`${manifestFile}: ${count} assets (limit ${MAX_MANIFEST_ENTRIES})`);
+  const used = new Set(song !== null && typeof song === 'object' && Array.isArray(song.samples)
+    ? song.samples.filter((s) => s !== null && typeof s === 'object' && typeof s.asset === 'string').map((s) => s.asset) : []);
   const assets = {};
+  let total = 0; // bytes of the used files read so far
   let base;
   try { base = fs.realpathSync(dir); } catch (e) { fail(`${dir}: ${e.message}`); }
   for (const [id, entry] of Object.entries(manifest)) {
@@ -92,9 +132,11 @@ async function readAssets(dir) {
     let file;
     try { file = fs.realpathSync(path.resolve(base, entry.file)); } catch (e) { fail(`asset ${JSON.stringify(id)} (${entry.file}): ${e.message}`); }
     if (path.isAbsolute(entry.file) || !file.startsWith(base + path.sep)) fail(`asset ${JSON.stringify(id)}: ${entry.file} is outside ${dir}`);
+    if (!used.has(id)) continue;
     let bytes, meta;
     try {
-      bytes = new Uint8Array(fs.readFileSync(file));
+      bytes = readBounded(file, MAX_ASSET_FILE_BYTES - total);
+      total += bytes.byteLength;
       meta = await describeAsset(bytes);
     } catch (e) { fail(`asset ${JSON.stringify(id)} (${entry.file}): ${e.message}`); }
     if (meta.sha256 !== entry.sha256.toLowerCase())
@@ -156,7 +198,7 @@ function exportMidi(song, assets) {
 
 let song;
 try { song = JSON.parse(fs.readFileSync(songFile, 'utf8')); } catch (e) { fail(`${songFile}: ${e.message}`); }
-const assets = values.assets === undefined ? {} : await readAssets(values.assets);
+const assets = values.assets === undefined ? {} : await readAssets(values.assets, song);
 const result = await buildHosted(song, { assets, rate, model: values.model, sidDriver: readDriver(), renderSid, recipe });
 
 const { left, right, ...stats } = result.render ?? {};
@@ -167,28 +209,37 @@ const write = (name, bytes) => { fs.writeFileSync(path.join(outDir, name), bytes
 if (result.it) write('song.it', result.it);
 if (result.sid) write('song.sid', result.sid);
 if (result.render) write('song.wav', wavFile(result.render));
+// The reports go next to the build's files before any export runs, so a consumer always finds one;
+// report.json is then rewritten (whole, by a rename) with each export's outcome.
+const exportsOut = Object.fromEntries(emit.map((kind) => [kind, { ok: false,
+  reasons: [result.ok ? 'the export did not finish' : 'the build failed, so nothing was exported'] }]));
+const writeReport = () => {
+  fs.writeFileSync(path.join(outDir, REPORT_TMP), JSON.stringify({
+    ok: result.ok, errors: result.errors, ...(recipe ? { recipe } : {}),
+    admission: result.admission ? { ...admission, metrics: report?.metrics ?? null } : null,
+    stats: result.render ? stats : null,
+    ...(emit.length ? { exports: exportsOut } : {}),
+  }, null, 1));
+  fs.renameSync(path.join(outDir, REPORT_TMP), path.join(outDir, 'report.json'));
+  if (!written.includes('report.json')) written.push('report.json');
+};
+write('lint.json', JSON.stringify(result.lint, null, 1));
+writeReport();
 // The exports asked for: only of a song that built, and never a reason for the build to fail.
-const exportsOut = {}, exportLines = [];
+const exportLines = [];
 for (const kind of emit) {
   const file = `song.${kind}`;
-  const made = !result.ok ? { ok: false, reasons: ['the build failed, so nothing was exported'] }
-    : kind === 'mod' ? await exportMod(song, assets) : exportMidi(song, assets);
+  if (!result.ok) { exportLines.push(`${kind}: not written: ${exportsOut[kind].reasons.join('; ')}`); continue; }
+  const made = kind === 'mod' ? await exportMod(song, assets) : exportMidi(song, assets);
   const { buffer, ...rest } = made;
   if (made.ok) write(file, buffer);
-  else fs.rmSync(path.join(outDir, file), { force: true }); // an earlier build's file would pass for this one's
   exportsOut[kind] = { ...rest, ...(made.ok ? { file } : {}) };
+  writeReport();
   exportLines.push(!made.ok ? `${kind}: not written: ${made.reasons.join('; ')}`
     : kind === 'mod' ? `mod: ${file} (${made.bytes} bytes, ${made.patterns} patterns, ${made.warnings.length} conversion notes, mod-check ok)`
       : `mid: ${file} (${made.bytes} bytes, ${made.report.tracks.length} instrument tracks, ${made.report.markers.length} markers, ` +
         `${made.report.dropped.length} dropped and ${made.report.approximated.length} approximated features)`);
 }
-write('lint.json', JSON.stringify(result.lint, null, 1));
-write('report.json', JSON.stringify({
-  ok: result.ok, errors: result.errors, ...(recipe ? { recipe } : {}),
-  admission: result.admission ? { ...admission, metrics: report?.metrics ?? null } : null,
-  stats: result.render ? stats : null,
-  ...(emit.length ? { exports: exportsOut } : {}),
-}, null, 1));
 
 console.log(`${outDir}: ${written.join(', ')}`);
 for (const line of exportLines) console.log(line);
