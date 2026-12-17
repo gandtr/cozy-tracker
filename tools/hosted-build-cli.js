@@ -48,9 +48,13 @@ import { renderSid } from './sid-run.js';
 import { songToMod } from './json2mod.js';
 import { parseMod, checkMod } from './mod-check.js';
 import { songToMidi } from './json2midi.js';
+import { outputClash } from './cli.js';
 
 const USAGE = "Usage: node tools/hosted-build-cli.js <song.json> [--assets <dir>] [--out <dir>] [--rate 48000] [--model 6581|8580] [--recipe '<json>'] [--emit mod,mid]";
-const fail = (text) => { console.error(text); process.exit(1); };
+// beforeExit: set while the inputs are read (removeStaleOutputs below), so a run that stops there
+// still leaves no earlier build's files behind it.
+let beforeExit = null;
+const fail = (text) => { const hook = beforeExit; beforeExit = null; hook?.(); console.error(text); process.exit(1); };
 
 let values, positionals;
 try {
@@ -85,9 +89,6 @@ const outDir = values.out ?? path.resolve('build', 'hosted', path.basename(songF
 // run's module, render, export or report can pass for this run's.
 const REPORT_TMP = '.report.json.tmp';
 const OUTPUTS = ['song.it', 'song.sid', 'song.wav', ...EXPORTS.map((kind) => `song.${kind}`), 'lint.json', 'report.json', REPORT_TMP];
-for (const name of OUTPUTS) {
-  try { fs.rmSync(path.join(outDir, name), { force: true }); } catch (e) { fail(`${outDir}: ${e.message}`); }
-}
 
 /** A regular file's bytes, refused from its size (fstat) before any of it is read when that is over `limit`. */
 function readBounded(file, limit) {
@@ -110,8 +111,9 @@ function readBounded(file, limit) {
  * entry is checked for shape and containment; only the used ones are read, hashed and sized from
  * their WAV headers (nothing is decoded here).
  */
-async function readAssets(dir, song) {
+async function readAssets(dir, song, files) {
   const manifestFile = path.join(dir, 'assets.json');
+  files.push(manifestFile);
   let manifest;
   try { manifest = JSON.parse(Buffer.from(readBounded(manifestFile, MAX_MANIFEST_BYTES)).toString('utf8')); } catch (e) { fail(`${manifestFile}: ${e.message}`); }
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) fail(`${manifestFile}: expected an object of assets`);
@@ -130,6 +132,7 @@ async function readAssets(dir, song) {
     let file;
     try { file = fs.realpathSync(path.resolve(base, entry.file)); } catch (e) { fail(`asset ${JSON.stringify(id)} (${entry.file}): ${e.message}`); }
     if (path.isAbsolute(entry.file) || !file.startsWith(base + path.sep)) fail(`asset ${JSON.stringify(id)}: ${entry.file} is outside ${dir}`);
+    files.push(file);
     if (!used.has(id)) continue;
     let bytes, meta;
     try {
@@ -194,9 +197,27 @@ function exportMidi(song, assets) {
   }
 }
 
+// Every input is read before the output directory is touched: the song, the assets manifest and
+// each asset file it names (`inputs` grows as they are found). None of them may be a file this CLI
+// owns in outDir, under any name: it would be removed before it was read, or overwritten after.
+// Such a run is refused and leaves everything as it was. Otherwise the previous run's outputs are
+// removed, also when reading an input fails, so no earlier report can pass for this run's.
+const inputs = [songFile];
+const owned = OUTPUTS.map((name) => path.join(outDir, name));
+function removeStaleOutputs() {
+  if (outputClash(inputs, owned)) return; // never delete an input
+  for (const file of owned) {
+    try { fs.rmSync(file, { force: true }); } catch (e) { beforeExit = null; fail(`${outDir}: ${e.message}`); }
+  }
+}
+beforeExit = removeStaleOutputs;
 let song;
 try { song = JSON.parse(fs.readFileSync(songFile, 'utf8')); } catch (e) { fail(`${songFile}: ${e.message}`); }
-const assets = values.assets === undefined ? {} : await readAssets(values.assets, song);
+const assets = values.assets === undefined ? {} : await readAssets(values.assets, song, inputs);
+beforeExit = null;
+const clash = outputClash(inputs, owned);
+if (clash) fail(`${clash}: choose another --out`);
+removeStaleOutputs();
 const result = await buildHosted(song, { assets, rate, model: values.model, sidDriver: readDriver(), renderSid, recipe });
 
 const { left, right, ...stats } = result.render ?? {};
