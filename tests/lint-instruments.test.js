@@ -2,7 +2,7 @@
 // what the analysis says sounds, row by row, against what libopenmpt renders of the same module
 // (silent renders, measured; nobody listens); the bound on background voices; and the proof that a
 // song without instrument settings analyzes, lints and passes admission byte for byte as before
-// (tests/fixtures/lint-baseline*, written from main before instruments were simulated).
+// (tests/fixtures/lint-baseline/, written from main before instruments were simulated).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,7 +22,7 @@ import { POLICY } from '../tools/hosted/policy.js';
 import { MAX_BACKGROUND_VOICES } from '../tools/instrument-voices.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const FIXTURES = path.join(ROOT, 'tests/fixtures');
+const FIXTURES = path.join(ROOT, 'tests/fixtures/lint-baseline');
 
 // ---- The unchanged-output proof -------------------------------------------------------------
 
@@ -30,7 +30,7 @@ const unroot = (text) => text.split(JSON.stringify(ROOT).slice(1, -1)).join('<RO
 const canonical = (value) => JSON.parse(unroot(JSON.stringify(value)));
 
 test('songs without instruments: analyzeSong, lint (text, --json, --strict) and admission print what main printed', async () => {
-  const baseline = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'lint-baseline-songs.json'), 'utf8'));
+  const baseline = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'songs.json'), 'utf8'));
   assert.ok(Object.keys(baseline).length >= 7);
   for (const [rel, want] of Object.entries(baseline)) {
     const song = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
@@ -49,7 +49,7 @@ test('songs without instruments: analyzeSong, lint (text, --json, --strict) and 
 });
 
 test('every song without instruments the test suite analyzed on main analyzes to the same report', () => {
-  const lines = zlib.brotliDecompressSync(fs.readFileSync(path.join(FIXTURES, 'lint-baseline-captured.jsonl.br'))).toString('utf8').split('\n').filter(Boolean);
+  const lines = zlib.brotliDecompressSync(fs.readFileSync(path.join(FIXTURES, 'captured.jsonl.br'))).toString('utf8').split('\n').filter(Boolean);
   assert.ok(lines.length > 300, `${lines.length} captured calls`);
   const differ = [];
   for (const line of lines) {

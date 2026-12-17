@@ -4,13 +4,13 @@
 // before the analysis learned instruments (main at 5c845ff). Run it against a checkout of that
 // code, never against the code under test:
 //
-//   node tests/fixtures/lint-baseline.make.js <old-checkout> <captured.jsonl>
+//   node tests/fixtures/lint-baseline/make.js <old-checkout> <captured.jsonl>
 //
 // It writes two files here:
-// - lint-baseline-songs.json: every song in songs/, examples/ and tests/fixtures/ through
+// - songs.json: every song in songs/, examples/ and tests/fixtures/ through
 //   analyzeSong (the Node adapter), tools/lint.js (text, --json, --strict) and hosted admission
 //   (admitSong, buildHosted(...).lint without a render), outputs in full, the checkout's path as <ROOT>.
-// - lint-baseline-captured.jsonl.br: every distinct call to analyzeSongCore the test suite made,
+// - captured.jsonl.br: every distinct call to analyzeSongCore the test suite made,
 //   songs with an `instrument` on a sample left out, as { song, opts, meta, out }: opts without
 //   sampleMeta (non-finite numbers as strings), meta the sampleMeta answer per sample (null for synth
 //   and SID samples, { throws } where it threw), out the SHA-256 of JSON.stringify(result).
@@ -24,16 +24,16 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const [old, captured] = process.argv.slice(2);
-if (!old || !captured) { console.error('usage: node tests/fixtures/lint-baseline.make.js <old-checkout> <captured.jsonl>'); process.exit(2); }
+if (!old || !captured) { console.error('usage: node tests/fixtures/lint-baseline/make.js <old-checkout> <captured.jsonl>'); process.exit(2); }
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(HERE, '../..');
+const ROOT = path.resolve(HERE, '../../..');
 const load = (rel) => import(pathToFileURL(path.join(path.resolve(old), rel)).href);
 const { analyzeSong } = await load('tools/song-analysis.js');
 const { admitSong } = await load('tools/hosted/admit.js');
 const { buildHosted } = await load('tools/hosted/build.js');
 
-export const baselineSongs = () => ['songs', 'examples/adaptive-starter', 'tests/fixtures']
-  .flatMap((dir) => fs.readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith('.json') && !f.startsWith('lint-baseline'))
+const baselineSongs = () => ['songs', 'examples/adaptive-starter', 'tests/fixtures']
+  .flatMap((dir) => fs.readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith('.json'))
     .sort().map((f) => `${dir}/${f}`));
 
 const out = {};
@@ -52,7 +52,7 @@ for (const rel of baselineSongs()) {
 }
 // The old checkout's root appears in file errors: written as <ROOT>, as the test writes its own.
 const text = JSON.stringify(out, null, 1).split(JSON.stringify(path.resolve(old)).slice(1, -1)).join('<ROOT>');
-fs.writeFileSync(path.join(HERE, 'lint-baseline-songs.json'), `${text}\n`);
+fs.writeFileSync(path.join(HERE, 'songs.json'), `${text}\n`);
 
 const seen = new Map();
 for (const line of fs.readFileSync(captured, 'utf8').split('\n')) {
@@ -63,6 +63,6 @@ for (const line of fs.readFileSync(captured, 'utf8').split('\n')) {
   if (!seen.has(k)) seen.set(k, r);
 }
 const lines = [...seen.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, r]) => JSON.stringify(r)).join('\n') + '\n';
-fs.writeFileSync(path.join(HERE, 'lint-baseline-captured.jsonl.br'), zlib.brotliCompressSync(lines, {
+fs.writeFileSync(path.join(HERE, 'captured.jsonl.br'), zlib.brotliCompressSync(lines, {
   params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: lines.length } }));
 console.log(`${Object.keys(out).length} songs, ${seen.size} captured calls`);
