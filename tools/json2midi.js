@@ -33,7 +33,9 @@
  * SID instruments, jumps not followed) and `approximated` (retriggers as repeated notes,
  * portamento as a new note, tempo slides per row, guessed drum keys and programs).
  *
- * songToMidi() takes sample lengths from opts.sampleMeta, as tools/analysis-core.js does.
+ * songToMidi() takes sample lengths from opts.sampleMeta, as tools/analysis-core.js does. It is safe
+ * on untrusted songs: a walk past its budgets (MIDI_LIMITS: seconds walked, channel ticks, events,
+ * bytes; tighter ones through its options) is refused with an error before the file is built.
  */
 import fs from 'fs';
 import path from 'path';
@@ -52,6 +54,13 @@ const DRUM_CHANNEL = 9;            // MIDI channel 10
 const MAX_TEMPO = 0xffffff;        // microseconds per quarter note fit three bytes
 export const MAX_ROWS = 400000;    // rows played before the export gives up
 const MAX_TICKS = 0x0fffffff;      // the largest delta time a MIDI file can hold (four 7-bit bytes)
+/**
+ * What one export may cost unless the caller says otherwise (songToMidi's options of the same names):
+ * the seconds of music the walk plays (pattern loops and row delays included), the channel ticks it
+ * steps (ticks x channels), the MIDI events it makes (note-ons, note-offs, tempo changes, markers)
+ * and the bytes of the file. The walk is refused as soon as it passes one, before the file is built.
+ */
+export const MIDI_LIMITS = Object.freeze({ maxSeconds: 3600, maxWork: 50_000_000, maxEvents: 500_000, maxBytes: 8 << 20 });
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // --------------------------------------------------------------------------- instruments
@@ -171,13 +180,19 @@ function describeInstruments(song, sampleMeta, say) {
       return out;
     }
     // Sounding pitch against the written note: an explicit c5speed against the rate that tunes C-5 to middle C, and detune.
-    let cents = s.detune ?? 0;
+    // The SID driver reads neither from a SID instrument (only sid.transpose), so neither does the export.
+    let cents = info.sid ? 0 : s.detune ?? 0;
+    if (info.sid && (s.detune || s.c5speed !== undefined))
+      say('dropped', 'sid-tuning', 'sample tuning (detune, c5speed) on SID instruments: the SID driver does not read it, so neither does the export', at);
     if (!info.sid && s.c5speed !== undefined) {
       const synth = s.synth ? describeSynth(s.synth) : null, meta = synth ? null : sampleMeta(s, i);
       const natural = synth ? synth.c5speed ?? synth.samplerate : s.loop === 'cycle' && meta ? Math.round(meta.frames * MIDDLE_C) : null;
       if (natural) cents += 1200 * Math.log2(s.c5speed / natural);
     }
     out.transpose = (info.transpose ?? 0) + Math.round(cents / 100);
+    // A tuning that moves notes by more than MIDI's whole key range has no key to land on (and octave folding would be meaningless).
+    if (!(Math.abs(out.transpose) <= 127))
+      throw new Error(`samples[${i}] (${name}): its tuning (detune, c5speed) moves notes by ${out.transpose} semitones, more than MIDI's whole 0..127 key range`);
     const rest = cents - 100 * Math.round(cents / 100);
     if (Math.abs(rest) > 0.5) say('dropped', 'detune', 'sample tuning between semitones (detune, c5speed): notes are written on the nearest key', at);
     out.channelSlot = melodic++;
@@ -197,7 +212,9 @@ function describeInstruments(song, sampleMeta, say) {
  * Convert a song (samples as JSON definitions) to a format 1 Standard MIDI File.
  * opts: sampleMeta(def, index) -> { frames, samplerate } | null (lengths of file, asset and raw
  * samples, as analyzeSongCore takes them), ppq (pulses per quarter note, default 480),
- * rowsPerBeat (default 24 / ticks, or 4), meter ([numerator, denominator], default [4, 4]).
+ * rowsPerBeat (default 24 / ticks, or 4), meter ([numerator, denominator], default [4, 4]), and
+ * the budgets maxSeconds, maxWork, maxEvents and maxBytes (positive numbers, default MIDI_LIMITS):
+ * a song that passes one is refused with an error that names it.
  * Returns { bytes: Uint8Array, report }. `report` is JSON: { format, ppq, rowsPerBeat, meter, rows,
  * ticks, beats, seconds, bytes, tempo: { initial, changes, slowest, fastest } (quarter notes a
  * minute), markers: [{ name, order, tick, beat, seconds, loop? }], tracks: [{ track, name,
@@ -206,7 +223,10 @@ function describeInstruments(song, sampleMeta, say) {
  * unused (instruments with no note), dropped and approximated: [{ code, message, count, first:
  * { order, row, channel, instrument? } }] }.
  */
-export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBeat, meter = [4, 4] } = {}) {
+export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBeat, meter = [4, 4], maxSeconds = MIDI_LIMITS.maxSeconds,
+  maxWork = MIDI_LIMITS.maxWork, maxEvents = MIDI_LIMITS.maxEvents, maxBytes = MIDI_LIMITS.maxBytes } = {}) {
+  for (const [name, v] of Object.entries({ maxSeconds, maxWork, maxEvents, maxBytes }))
+    if (!(typeof v === 'number' && v > 0)) throw new Error(`${name} ${v}: a positive number`);
   const sid = song !== null && typeof song === 'object' && song.sid !== undefined;
   const errors = validateSong(song, { sid });
   if (errors.length) throw new Error(`Invalid song:\n${errors.join('\n')}`);
@@ -238,6 +258,11 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
     if (k >= 0) { region[o] = k; gap = o + 1; } else region[o] = `gap${gap}`;
   }
   const tempo = [], markers = [], marked = new Set();
+  // Every event the file will hold is counted as it is made, so a walk past the budget stops before memory grows with it.
+  let events = 0, work = 0;
+  const counted = () => {
+    if (++events > maxEvents) throw new Error(`the MIDI export makes more than ${maxEvents} events (maxEvents; at order ${order} row ${row})`);
+  };
   const chs = Array.from({ length: nCh }, () => ({ sample: null, volume: 64, active: null, target: 0, count: 0, smem: 0, slide: 0, volSlide: 0, tslide: 0, retrig: 0 }));
   let speed = speed0, bpm = song.bpm ?? 120, tick = 0, seconds = 0, rows = 0, order = 0, row = 0;
   if (song.channelvol || song.channelpan)
@@ -247,6 +272,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
   const end = (c, mt) => {
     const a = chs[c].active;
     if (!a) return;
+    counted();
     tracks[a.sample].events.push({ tick: Math.max(mt, a.on + 1), on: false, key: a.key, seq: a.seq });
     chs[c].active = null;
   };
@@ -257,11 +283,12 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
     const volume = sidVol ?? s.volume;
     if (volume <= 0) { say('dropped', 'silent-note', 'notes that start at volume 0: not written', at); return; }
     let key = t.drums ? t.drum.key ?? TOMS.find(([below]) => semi < below)[1] : semi + t.transpose;
-    if (key < 0 || key > 127) { say('approximated', 'range', 'notes outside MIDI\'s 0..127: moved by octaves into range', at); while (key < 0) key += 12; while (key > 127) key -= 12; }
+    if (key < 0 || key > 127) { say('approximated', 'range', 'notes outside MIDI\'s 0..127: moved by octaves into range', at); key = key < 0 ? ((key % 12) + 12) % 12 : 116 + ((key - 116) % 12); }
     const info = t.info;
     const remaining = info.sid ? (sidVol !== undefined ? sidSeconds(info, Math.round(sidVol * 15 / 64)) : info.seconds)
       : info.looped ? Infinity : playSeconds(info.seconds, info.rateRatio, semi);
     s.active = { sample: s.sample, key, on: mt, remaining, velocity: clamp(Math.round(volume * 127 / 64), 1, 127), seq: seq++ };
+    counted();
     t.events.push({ tick: mt, on: true, key, velocity: s.active.velocity, seq: s.active.seq });
     t.notes++;
     t.keys.set(key, (t.keys.get(key) ?? 0) + 1);
@@ -270,7 +297,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
   while (order < len) {
     if (++rows > MAX_ROWS) throw new Error(`the song plays more than ${MAX_ROWS} rows`);
     const pattern = song.order[order], pat = song.patterns[pattern];
-    for (const [name, first] of starts) if (first === order && !marked.has(name)) { marked.add(name); markers.push({ name, order, tick, seconds }); }
+    for (const [name, first] of starts) if (first === order && !marked.has(name)) { marked.add(name); counted(); markers.push({ name, order, tick, seconds }); }
     const cells = chs.map((_, c) => pat.channels[c]?.[row] ?? {});
     const at = (c) => ({ order, row, channel: c });
     // (a volume move inside a note is counted once per cell, not once per tick)
@@ -321,6 +348,10 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
       dts.push(dt);
       rowSeconds += dt;
     }
+    if (seconds + rowSeconds > maxSeconds)
+      throw new Error(`the MIDI export walks more than ${maxSeconds} seconds of music (maxSeconds; pattern loops and row delays played out, at order ${order} row ${row})`);
+    if ((work += ticks * nCh) > maxWork)
+      throw new Error(`the MIDI export walks more than ${maxWork} channel ticks (maxWork; ticks x ${nCh} channels, at order ${order} row ${row})`);
     // The row on the grid, and the tempo that makes it last rowSeconds; a tempo too slow for MIDI stretches the row instead.
     let rowLen = unit * passes, us = rowSeconds * 1e6 * ppq / rowLen;
     if (us > MAX_TEMPO) {
@@ -329,7 +360,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
       say('approximated', 'slow-row', `rows slower than MIDI's slowest tempo: written longer than a 1/${rowsPerBeat} beat row`, at(null));
     }
     us = Math.max(1, Math.round(us));
-    if (tempo.at(-1)?.us !== us) tempo.push({ tick, us, order, row, bpm, speed });
+    if (tempo.at(-1)?.us !== us) { counted(); tempo.push({ tick, us, order, row, bpm, speed }); }
     const mtAt = (t) => tick + Math.round(t * rowLen / ticks);
 
     for (let t = 0; t < ticks; t++) {
@@ -381,6 +412,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
           say('approximated', 'retrigger', 'retriggers (Qxy): written as repeated notes at one velocity', at(c));
           end(c, mt);
           s.active = { ...a, on: mt, seq: seq++ };
+          counted();
           tr.events.push({ tick: mt, on: true, key: a.key, velocity: a.velocity, seq: s.active.seq });
           tr.notes++;
           tr.keys.set(a.key, tr.keys.get(a.key) + 1);
@@ -439,6 +471,11 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
   if (melodic.length) say('approximated', 'program', 'General MIDI programs: guessed from the instrument names and presets (tracks[].program)', { ...nowhere, instrument: melodic[0].index }, melodic.length);
 
   const chunks = [conductor(song, { tempo, markers, meter, end: tick })];
+  let size = 14 + chunks[0].length;
+  const fits = () => {
+    if (size > maxBytes) throw new Error(`the MIDI export writes more than ${maxBytes} bytes (maxBytes)`);
+  };
+  fits();
   for (const t of playing) {
     // At one tick: note-offs before note-ons, each in the order it was made.
     t.events.sort((a, b) => a.tick - b.tick || Number(a.on) - Number(b.on) || a.seq - b.seq);
@@ -446,6 +483,8 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
     if (!t.drums) ev.push([0, [0xc0 | t.channel, t.program]]);
     for (const e of t.events) ev.push([e.tick, [(e.on ? 0x90 : 0x80) | t.channel, e.key, e.on ? e.velocity : 0]]);
     chunks.push(chunk(ev, tick));
+    size += chunks.at(-1).length;
+    fits();
   }
   const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, chunks.length >> 8, chunks.length & 255, ppq >> 8, ppq & 255];
   const bytes = new Uint8Array(head.length + chunks.reduce((n, c) => n + c.length, 0));
