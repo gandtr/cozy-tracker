@@ -401,7 +401,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       vu = d.vu || [];
       $('pos').textContent = `${fmt(d.pos)} · ord ${d.order}/${orders.length - 1} · row ${String(d.row).padStart(2, '0')}`;
       if (!seeking) $('seek').value = d.pos;
-      if (editMode && selOrder !== d.order) {
+      if (editMode && selOrder !== d.order && !activeInput()) {
         selOrder = d.order;
         syncStructureControls();
         syncCellInputs();
@@ -924,10 +924,16 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     updateEditState();
   }
 
-  // Set or clear one optional field (`vol` or `fx`) on the cursor cell. Clearing the last field deletes the empty event.
-  function setCellField(field, raw) {
+  // Set or clear one optional field (`vol` or `fx`) on the cursor cell, or on `target` (the cell
+  // the input captured, see typedInput). Clearing the last field deletes the empty event.
+  function setCellField(field, raw, target) {
     if (!doc || !clampCursor()) return;
-    const p = viewPattern(), { row, ch } = cursor;
+    const { pattern: p, row, ch } = target ?? { pattern: viewPattern(), ...cursor };
+    if (!(row < doc.json.patterns[p]?.rows && ch < grid.channels.length)) {
+      $('meta').textContent = 'cell error: the cell this value was typed for is gone';
+      syncCellInputs();
+      return;
+    }
     const v = raw.trim();
     const curEv = doc.json.patterns[p].channels?.[ch]?.[row];
     let normalized = '';
@@ -1036,6 +1042,30 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       if (e.key === 'Enter') { e.preventDefault(); apply(); patC.focus?.(); }
     };
   };
+  // A value typed into the vol, fx, track name or pattern inputs commits to what was selected
+  // when typing began: the input captures its target (pattern, row, channel) when it gains focus,
+  // or on its first input, and drops it when it loses focus. While one of them (or the order's
+  // pattern select) has focus, playback does not move the edit selection, and a click on the
+  // pattern view commits the input before it moves the cursor.
+  const typedInputs = new Set([$('ordPat')]), typedTargets = new Map();
+  const activeInput = () => {
+    const el = typeof document !== 'undefined' ? document.activeElement : null;
+    return typedInputs.has(el) ? el : null;
+  };
+  const editTarget = () => {
+    if (doc) clampCursor();
+    return { doc, pattern: viewPattern(), row: cursor.row, ch: cursor.ch };
+  };
+  const typedInput = (el, apply) => {
+    typedInputs.add(el);
+    el.addEventListener('focus', () => typedTargets.set(el, editTarget()));
+    el.addEventListener('input', () => { if (!typedTargets.has(el)) typedTargets.set(el, editTarget()); });
+    el.addEventListener('blur', () => typedTargets.delete(el));
+    commitOnEnter(el, () => {
+      const t = typedTargets.get(el);
+      apply(t && t.doc === doc ? t : editTarget());
+    });
+  };
 
   $('ordPat').onchange = (e) => {
     if (!doc) return;
@@ -1117,7 +1147,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     const removeOrders = usedCount === 1 && doc.json.order.length > 1;
     runDocEdit('pattern error', () => doc.removePattern(p, { removeOrders }));
   };
-  commitOnEnter($('patRows'), () => {
+  typedInput($('patRows'), (target) => {
     if (!doc) return;
     const rows = parseInt($('patRows').value, 10);
     const maxRows = hosted ? HOSTED_LIMITS.maxRows : 1024;
@@ -1126,16 +1156,16 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       syncStructureControls();
       return;
     }
-    runDocEdit('pattern error', () => doc.resizePattern(viewPattern(), rows));
+    runDocEdit('pattern error', () => doc.resizePattern(target.pattern, rows));
   });
-  commitOnEnter($('patName'), () => {
+  typedInput($('patName'), (target) => {
     if (!doc) return;
-    runDocEdit('pattern error', () => doc.renamePattern(viewPattern(), $('patName').value));
+    runDocEdit('pattern error', () => doc.renamePattern(target.pattern, $('patName').value));
   });
 
-  commitOnEnter($('chName'), () => {
+  typedInput($('chName'), (target) => {
     if (!doc || !grid || !grid.channels.length) return;
-    runDocEdit('track error', () => doc.renameChannel(cursor.ch, $('chName').value));
+    runDocEdit('track error', () => doc.renameChannel(target.ch, $('chName').value));
   });
   $('chAdd').onclick = () => {
     if (!doc || !grid) return;
@@ -1185,8 +1215,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     }
     runDocEdit('tempo error', () => doc.setTempo({ sidSpeed }));
   });
-  commitOnEnter($('cellVol'), () => setCellField('vol', $('cellVol').value));
-  commitOnEnter($('cellFx'), () => setCellField('fx', $('cellFx').value));
+  typedInput($('cellVol'), (target) => setCellField('vol', $('cellVol').value, target));
+  typedInput($('cellFx'), (target) => setCellField('fx', $('cellFx').value, target));
 
   // entering a channel selects the instrument that channel plays
   // (nearest event with an instrument in the current pattern, else any pattern)
@@ -1650,6 +1680,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       return;
     }
     if (!editMode) { dragX = { x: e.clientX, first, chW }; return; }
+    activeInput()?.blur(); // a value typed there commits (its change fires) before the cursor moves
     const centerY = headH + (r.height - headH) / 2;
     const row = Math.round(dispRow + (y - centerY) / rowH);
     const ch = colAt(x);

@@ -105,3 +105,94 @@ test('an embedder\'s load with no confirmDiscard keeps edits made while it was i
   assert.deepEqual([h.tracker.doc.json.title, h.tracker.doc.dirty], ['A', true]);
   assert.equal(t.confirms.length, 0);
 });
+
+// ---------- typed values commit to what was selected when typing began ----------
+
+const twoChannels = () => ({ title: 'T', samples: [{ name: 'sq', synth: { wave: 'square' } }],
+  channelnames: { 0: 'lead' }, patterns: [{ rows: 8, channels: [{}, {}] }], order: [0] });
+// The pattern view's point for a row and channel (800×400 canvas, two channels, view at row 0).
+const cellPoint = (row, ch) => ({ clientX: 34 + ch * 379 + 10, clientY: 34 + (400 - 34) / 2 + row * 17 });
+
+async function editing(song) {
+  const t = trackerPage();
+  t.serve('s.json', song);
+  await t.load('s.json');
+  t.$('edit').onclick();
+  return t;
+}
+
+test('an effect typed for one cell lands there when a click on another cell commits it', async () => {
+  const t = await editing(twoChannels());
+  const before = plain(t.tracker.doc.json);
+  const fx = t.$('cellFx');
+  fx.focus();
+  fx.value = 'D0F';
+  t.mousedown(t.$('pat'), cellPoint(3, 1));
+  assert.deepEqual(plain(t.state().cursor), { row: 3, ch: 1 }, 'the click moved the cursor');
+  assert.equal(fx.value, '', 'the input shows the clicked cell, not the value typed for the last one');
+  assert.deepEqual(plain(t.tracker.doc.json.patterns[0].channels), [{ 0: { fx: 'D0F' } }, {}]);
+  t.tracker.doc.undo();
+  assert.deepEqual(plain(t.tracker.doc.json), before);
+  t.tracker.doc.redo();
+  assert.deepEqual(plain(t.tracker.doc.json.patterns[0].channels), [{ 0: { fx: 'D0F' } }, {}]);
+});
+
+test('a volume typed for one cell lands there even when its change comes after the selection moved', async () => {
+  const song = pageSong('P', [8, 8]);
+  const t = await editing(song);
+  const vol = t.$('cellVol');
+  vol.focus();
+  vol.value = '40';
+  t.$('order').children[1].onclick(); // the edit selection moves to order 1; the input keeps focus
+  vol.onchange();
+  assert.deepEqual(plain(t.tracker.doc.json.patterns.map((p) => p.channels)), [[{ 0: { vol: 'v40' } }], [{}]]);
+});
+
+test('a track name typed for one channel names that channel when a click on another commits it', async () => {
+  const t = await editing(twoChannels());
+  const before = plain(t.tracker.doc.json);
+  const name = t.$('chName');
+  name.focus();
+  name.value = 'melody';
+  t.mousedown(t.$('pat'), cellPoint(0, 1));
+  assert.equal(t.state().cursor.ch, 1);
+  assert.equal(name.value, '', 'the input shows the clicked channel\'s name');
+  assert.deepEqual(plain(t.tracker.doc.json.channelnames), { 0: 'melody' });
+  t.tracker.doc.undo();
+  assert.deepEqual(plain(t.tracker.doc.json), before);
+});
+
+function twoPatterns() {
+  const song = pageSong('P', [8, 8]);
+  song.patterns[1].channels[0][6] = { note: 'C-5', instrument: 0 };
+  return song;
+}
+
+test('playback does not move the pattern a focused row-count input resizes', async () => {
+  const t = await editing(twoPatterns());
+  await t.play();
+  const before = plain(t.tracker.doc.json);
+  const e = t.document.activeElement = t.$('patRows');
+  e.value = '4';
+  t.engines[0].fire('onProgress', { order: 1, pattern: 1, row: 0, pos: 1 });
+  e.onchange();
+  assert.deepEqual(t.tracker.doc.json.patterns.map((p) => p.rows), [4, 8]);
+  assert.deepEqual(plain(t.tracker.doc.json.patterns[1].channels[0]), { 6: { note: 'C-5', instrument: 0 } });
+  t.tracker.doc.undo();
+  assert.deepEqual(plain(t.tracker.doc.json), before);
+});
+
+test('a pattern name typed while playback moves on renames the pattern shown when typing began', async () => {
+  const t = await editing(twoPatterns());
+  await t.play();
+  const name = t.$('patName');
+  name.focus();
+  name.value = 'intro';
+  t.engines[0].fire('onProgress', { order: 1, pattern: 1, row: 0, pos: 1 });
+  name.blur();
+  assert.deepEqual(t.tracker.doc.json.patterns.map((p) => p.name), ['intro', undefined]);
+  // once nothing is being typed, playback moves the selection again
+  t.engines[0].fire('onProgress', { order: 1, pattern: 1, row: 1, pos: 1.1 });
+  assert.equal(t.$('patRows').value, '8');
+  assert.equal(t.$('patName').value, '');
+});
