@@ -89,6 +89,14 @@ function sampleUrl(def, options) {
   if (url.origin !== base.origin) throw new Error(`sample outside this site: ${def.file}`);
   return url.href;
 }
+// A sample's key in a public-mode cache: the def's JSON, with a file's resolved URL (the same
+// relative name under another fetchBase is another file). A buffer sample is never cached: its
+// JSON leaves out its PCM.
+function cacheKey(def, options) {
+  if (!options.cache || def.buffer !== undefined) return undefined;
+  return typeof def.file === 'string' ? JSON.stringify([sampleUrl(def, options), def]) : JSON.stringify(def);
+}
+
 // A `file` sample's bytes and WAV header, the body read up to `limit` bytes (and off `pool`).
 async function fetchSampleFile(href, def, options, { limit, pool, signal, at = '' }) {
   const resp = await fetcher(options)(href, signal ? { signal } : undefined);
@@ -102,13 +110,20 @@ async function fetchSampleFile(href, def, options, { limit, pool, signal, at = '
 // once, PUBLIC_SAMPLE_FETCHES at a time, every body bounded while it streams (all of them together
 // by sampleFileByteLimit), and each WAV header counted against the PCM budget, once per sample
 // that uses it, as soon as it arrives. Over budget, no further fetch starts and the rest are
-// aborted. `used` is what the song's other samples take. Returns Map(url -> { bytes, head }).
+// aborted. `used` is what the song's other samples take. Returns { byUrl: Map(url -> { bytes,
+// head }), cached: Map(cache key -> sample) }: the cached samples it counted, which the song
+// then uses whatever the shared cache holds by then.
 async function fetchSongFiles(samples, options, limit, used) {
-  const users = new Map(); // url -> sample indexes
+  const users = new Map(), cached = new Map(); // url -> sample indexes; key -> cached sample
   samples.forEach((def, i) => {
     if (typeof def?.file !== 'string') return;
-    const key = options.cache && JSON.stringify(def);
-    if (options.cache?.has(key)) { const s = options.cache.get(key); used += s.channels[0].length * s.channels.length * 2; return; }
+    const key = cacheKey(def, options);
+    if (key !== undefined && options.cache.has(key)) {
+      const s = options.cache.get(key);
+      cached.set(key, s);
+      used += s.channels[0].length * s.channels.length * 2;
+      return;
+    }
     const href = sampleUrl(def, options);
     if (!users.has(href)) users.set(href, []);
     users.get(href).push(i);
@@ -140,7 +155,7 @@ async function fetchSongFiles(samples, options, limit, used) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(PUBLIC_SAMPLE_FETCHES, queue.length) }, work));
-  return files;
+  return { byUrl: files, cached };
 }
 
 /**
@@ -149,8 +164,8 @@ async function fetchSongFiles(samples, options, limit, used) {
  * public: synth, a same-site `file` (relative to fetchBase, default the page's origin), an
  * AudioBuffer `buffer` from code, or a raw sample; synth, file and buffer data are each bounded
  * by maxSampleBytes16 (PUBLIC_MAX_SAMPLE_BYTES16), a file's body while it is read and its PCM
- * from the WAV header before it is decoded. `cache` (a Map keyed by the def's JSON) reuses
- * earlier results.
+ * from the WAV header before it is decoded. `cache` (a Map keyed by the def's JSON and a file's
+ * URL) reuses earlier results; buffer samples are not cached.
  * hosted: synth and verified assets only; a synth def or an asset whose PCM would exceed
  * policy.maxSampleBytes16 on its own is refused before anything is synthesized or decoded.
  */
@@ -158,8 +173,10 @@ export async function resolvePreviewSample(def, options = {}) {
   const { mode = 'public' } = options;
   if (mode === 'hosted') return resolveHosted(def, options);
   if (mode !== 'public') throw new Error(`unknown preview mode: ${mode}`);
-  const key = options.cache && JSON.stringify(def);
-  if (options.cache?.has(key)) return options.cache.get(key);
+  const key = cacheKey(def, options), files = options[FILES];
+  if (files && typeof def.file === 'string') { // compileSong counted exactly these
+    if (files.cached.has(key)) return files.cached.get(key);
+  } else if (key !== undefined && options.cache.has(key)) return options.cache.get(key);
   const limit = options.maxSampleBytes16 ?? PUBLIC_MAX_SAMPLE_BYTES16;
   let s;
   if (def.synth) {
@@ -167,7 +184,7 @@ export async function resolvePreviewSample(def, options = {}) {
     s = applySampleDef({ name: def.name, ...synthesize(def.synth) }, def);
   } else if (def.file) {
     const href = sampleUrl(def, options);
-    const file = options[FILES]?.get(href) ?? await fetchSampleFile(href, def, options, { limit: sampleFileByteLimit(limit) });
+    const file = files?.byUrl.get(href) ?? await fetchSampleFile(href, def, options, { limit: sampleFileByteLimit(limit) });
     const bytes16 = file.head.frames * file.head.channels * 2;
     if (!(bytes16 <= limit)) throw new Error(`${def.file} is ${bytes16} bytes as 16-bit PCM (limit ${limit})`);
     file.wav ??= readWav(file.bytes); // decoded once per URL in a song
@@ -177,7 +194,7 @@ export async function resolvePreviewSample(def, options = {}) {
   } else {
     s = applySampleDef({ ...def }, def); // raw itwriter sample
   }
-  options.cache?.set(key, s);
+  if (key !== undefined) options.cache.set(key, s);
   return s;
 }
 

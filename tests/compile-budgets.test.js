@@ -161,3 +161,43 @@ test('readBounded still reads a body without a stream, within its limit', async 
   await readBounded(new Response(new Uint8Array(3)), 10, 'a', pool);
   await assert.rejects(readBounded(new Response(new Uint8Array(3)), 10, 'b', pool), /files are larger than/);
 });
+
+// Like a WebAudio AudioBuffer: the fields are prototype getters, so JSON.stringify gives {}.
+class GetterBuffer {
+  #frames;
+  constructor(frames) { this.#frames = frames; }
+  get numberOfChannels() { return 1; }
+  get length() { return this.#frames; }
+  get sampleRate() { return 22050; }
+  getChannelData() { return new Float32Array(this.#frames).fill(0.25); }
+}
+
+test('a shared cache never hands one buffer sample the PCM of another', async () => {
+  const s = song([{ buffer: new GetterBuffer(300) }, { buffer: new GetterBuffer(10) }]);
+  const plain = await compileSong(s, { maxSampleBytes16: 620 });
+  assert.equal(plain.ok, true, plain.errors.join('\n'));
+  const cache = new Map();
+  const cached = await compileSong(s, { maxSampleBytes16: 620, cache });
+  assert.equal(cached.ok, true, cached.errors.join('\n'));
+  assert.equal(cached.it.length, plain.it.length, 'the module holds a 300-frame and a 10-frame sample');
+  const s10 = await resolvePreviewSample({ buffer: new GetterBuffer(10) }, { cache });
+  assert.equal(s10.channels[0].length, 10);
+});
+
+test('overlapping compiles that share a cache keep the file samples they counted', async () => {
+  const cache = new Map();
+  const slow = deferred();
+  const tight = compileSong(song([{ file: 'x.wav' }]), fileOptions(() => slow.promise, { fetchBase: 'https://a.test/', maxSampleBytes16: 200, cache }));
+  await flushTasks();
+  const other = await compileSong(song([{ file: 'x.wav' }]), fileOptions(async () => new Response(wavBytes(300)), { fetchBase: 'https://b.test/', cache }));
+  assert.equal(other.ok, true, other.errors.join('\n'));
+  slow.resolve(new Response(wavBytes(80)));
+  const r = await tight;
+  const alone = await compileSong(song([{ file: 'x.wav' }]), fileOptions(async () => new Response(wavBytes(80)), { maxSampleBytes16: 200 }));
+  assert.equal(r.ok, true, r.errors.join('\n'));
+  assert.equal(r.it.length, alone.it.length, 'the 80-frame WAV that passed the budget is the one written');
+  // A cached sample from another directory is not reused for the same relative name.
+  const again = await compileSong(song([{ file: 'x.wav' }]), fileOptions(async () => new Response(wavBytes(80)), { fetchBase: 'https://a.test/', maxSampleBytes16: 200, cache }));
+  assert.equal(again.ok, true, again.errors.join('\n'));
+  assert.equal(again.it.length, alone.it.length);
+});
