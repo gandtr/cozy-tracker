@@ -5,6 +5,8 @@ import { validateSong, isNote } from './validate-song.js';
 import { describeSynth } from './synth.js';
 import { isNoteName } from './validate-sid.js';
 import { adaptiveNotes } from './hosted/adaptive.js';
+import { MAX_BACKGROUND_VOICES, describeInstrument, startState, instrumentOf, resetInstrument, keyOff, tickStart, tickEnd, ringsOn, whyRingsOn,
+  duplicates, applyAction, instrumentKey, digest } from './instrument-voices.js';
 
 const names = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
 const pitch = n => names.indexOf(n.slice(0, 2)) + 12 * Number(n[2]);
@@ -216,6 +218,15 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
   let samples;
   try { samples = song.samples.map((s, i) => describeSample(s, i, sampleMeta)); }
   catch (e) { errors.push(`sample analysis: ${e.message}`); return result; }
+  // IT instrument mode (itwriter writes it once any sample has instrument settings): every sample
+  // plays through an instrument, its own or the default one (tools/instrument-voices.js). Every
+  // change instrument mode makes below is behind `im`: a song without instruments analyzes as before.
+  const im = song.sid === undefined && song.samples.some((s) => s.instrument);
+  const insInfo = im ? song.samples.map((s) => describeInstrument(s.instrument)) : null;
+  if (im) insInfo.forEach((info, i) => {
+    if (info.filter) limitations.add(`Filter envelope (samples[${i}]) is not simulated: the filter may quieten what the lint counts as sounding.`);
+    else if (info.pitchMoves) limitations.add(`Pitch envelope (samples[${i}]) is not simulated: clash checks use the written note.`);
+  });
 
   // The duration is the order list played once, jumps not followed, as hosted admission and
   // estimateSeconds (player/compile.js) count it; maxTicks and maxSeconds bound it. Its speed and
@@ -260,14 +271,51 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
 
   const nCh = Math.max(...song.patterns.map(p => p.channels.length));
   // started: a SID voice has started a note since the driver's init (a G note on it is legato).
-  const fresh = () => Array.from({ length: nCh }, () => ({ sample: null, voice: null, volume: 64, arp: 0, slide: 0, volSlide: 0, stopped: null, pending: null, started: false }));
+  // (in instrument mode also bg, the channel's background voices, and ended, the voice its envelope
+  // or fade silenced, which an instrument number alone can start again)
+  const fresh = () => Array.from({ length: nCh }, () => ({ sample: null, voice: null, volume: 64, arp: 0, slide: 0, volSlide: 0, stopped: null, pending: null, started: false,
+    ...(im ? { bg: [], ended: null } : {}) }));
+  let peakBackground = 0, voiceTicks = 0;
+  const backgroundCount = () => state.reduce((n, s) => n + s.bg.length, 0);
+  // A voice moves to the background (its new note action is not cut). Past MAX_BACKGROUND_VOICES the
+  // quietest background voice leaves the simulation, and a limitation says so.
+  const toBackground = (s, v) => {
+    s.bg.push(v);
+    let n = backgroundCount();
+    if (n > MAX_BACKGROUND_VOICES) {
+      let quiet = Infinity, at = null, index = 0;
+      for (const t of state) for (let i = 0; i < t.bg.length; i++) {
+        const w = t.bg[i], loud = w.level * w.volume;
+        if (loud < quiet) { quiet = loud; at = t; index = i; }
+      }
+      at.bg.splice(index, 1);
+      n--;
+      limitations.add(`More than ${MAX_BACKGROUND_VOICES} background voices sounded at once: the quietest were left out of the simulation (IT keeps up to 256 voices).`);
+    }
+    peakBackground = Math.max(peakBackground, n);
+  };
+  // A note (not a portamento) on channel c in instrument mode, of sample `sample` at semitone `note`:
+  // the duplicate check of every voice on the channel, then the playing voice's new note action.
+  const newNote = (s, sample, note) => {
+    if (sample !== null) {
+      if (s.voice && duplicates(s.voice, sample, note) && !applyAction(s.voice, s.voice.info.dca)) { s.voice = null; s.volume = 0; }
+      s.bg = s.bg.filter((w) => !duplicates(w, sample, note) || applyAction(w, w.info.dca));
+    }
+    const v = s.voice;
+    s.voice = null;
+    s.ended = null;
+    if (v && v.volume > 0 && applyAction(v, v.info.nna)) toBackground(s, v);
+  };
   // (part of a SID song's state only where a G can read it)
   const legato = song.sid !== undefined && song.patterns.some((p) => p.channels.some((ch) => Object.values(ch ?? {}).some((ev) => ev?.fx?.[0] === 'G')));
   let state, bpm, speed, clock = 0, totalRows = 0, totalTicks = 0, maxPitched = 0;
   // A loop is unattended after maxRing rows and also maxRing rows' worth of speed-6 ticks:
   // fast speeds (3, 4) get the same musical time as speed 6, slow ones keep the row count.
   const ringTicks = maxRing * 6;
-  let previousClashes, crowded;
+  let previousClashes, crowded, lastActive = [], lastPairs = [];
+  // (instrument mode: keep the items of `list` that `ok` passes, in place; whether two ticks' sounding voices are the same)
+  const keepIf = (list, ok) => { let n = 0; for (const x of list) if (ok(x)) list[n++] = x; list.length = n; };
+  const sameVoices = (a, b) => a.length === b.length && a.every((x, i) => x.channel === b[i].channel && x.semi === b[i].semi && x.bg === b[i].bg);
   const used = new Set(song.order);
   // seam: while rows after a seam replay, { from, voices } (the last row before it, the voices
   // that crossed it). Those rows record a warning the walk had not, marked as across the seam.
@@ -322,6 +370,8 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
     }
     const rowClashes = new Set();
     let rowMax = 0;
+    const rowSounding = im && trace ? state.map(() => 0) : null; // (traced: each channel's most voices sounding at once)
+    let rowPairs = null; // (instrument mode: the clash pairs this row has added)
     for (let tick = 0; tick < speed; tick++) {
       events.forEach((ev, c) => {
         const s = state[c];
@@ -346,6 +396,8 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
             limitations.add(`Effect ${fx[0]} is not simulated (pitch, volume or flow may differ).`);
           if (ev.vol && /^[efgh]/.test(ev.vol)) limitations.add(`Volume effect ${ev.vol[0]} is not simulated.`);
         }
+        if (tick === eventTick && im && isNote(ev.note) && !(fx.startsWith('G') || ev.vol?.startsWith('g')))
+          newNote(s, ev.instrument ?? s.pending ?? s.sample, pitch(ev.note));
         if (tick === eventTick) {
           // An instrument a never-playing delay left pending: an instrument that plays replaces it;
           // a note with none takes it, at the channel's volume, or at that sample's default on a
@@ -374,12 +426,39 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
           if (ev.instrument !== undefined && !ev.note && s.stopped && !s.voice) {
             const meta = samples[s.sample], semi = s.stopped.pitch + (meta.transpose ?? 0);
             s.voice = { semi, sample: s.sample, remaining: playSeconds(meta.seconds, meta.rateRatio, semi), volume: s.volume,
-              lastControl: totalTicks + tick, lastRow: totalRows, warned: false, frame: 0 };
+              lastControl: totalTicks + tick, lastRow: totalRows, warned: false, frame: 0,
+              ...(im ? { note: s.stopped.pitch, ...startState(insInfo[s.sample]) } : {}) };
             // a note stopped across a seam: the walk never had this voice, so it rings on as one that crossed
             if (seam && s.stopped === seam.stopped?.[c]) { s.voice.seamed = true; seam.voices[c] = s.voice; }
             s.stopped = null;
           }
-          if (ev.note === '^^') s.voice = null;
+          // In instrument mode an instrument number alone (the voice's own) starts again, envelope and
+          // fade from the top, a voice its envelope or fade silenced, unless a note off released it
+          // (as libopenmpt plays it); a sounding voice goes on as it was.
+          if (im && ev.instrument !== undefined && !ev.note) {
+            const v = s.voice ?? s.ended;
+            if (v && v.sample !== ev.instrument)
+              limitations.add('An instrument number without a note that changes a playing voice\'s instrument is not simulated (IT instrument mode).');
+            else if (!s.voice && v && !v.keyOff) {
+              s.voice = v;
+              s.ended = null;
+              resetInstrument(v);
+              Object.assign(v, { volume: s.volume, lastControl: totalTicks + tick, lastRow: totalRows, warned: false });
+            }
+          }
+          if (ev.note === '^^') { s.voice = null; if (im) s.ended = null; }
+          else if (im && ev.note === '==') {
+            // In instrument mode == releases the note (the envelope leaves its sustain, the fade may start).
+            const v = s.voice;
+            if (v) {
+              keyOff(v);
+              if (samples[v.sample].looped && !song.samples[v.sample].susloop && ringsOn(v, true))
+                warn(order, pattern, row, 'keyoff', v.info.custom
+                  ? `ch${c}: == releases this instrument's note but it keeps sounding: ${whyRingsOn(v.info)}; give it a fadeout or a volume envelope that ends at 0, or use ^^ for an intended rest`
+                  : `ch${c}: == does not stop this ordinary sample loop; use ^^ for an intended rest`);
+            }
+            if (s.ended) s.ended.keyOff = true;
+          }
           else if (ev.note === '==' && s.voice && samples[s.voice.sample].sid) s.voice = null;
           else if (ev.note === '==' && s.voice && samples[s.voice.sample].looped && !song.samples[s.voice.sample].susloop)
             warn(order, pattern, row, 'keyoff', `ch${c}: == does not stop this ordinary sample loop; use ^^ for an intended rest`);
@@ -397,7 +476,9 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
                   : meta.sid ? (ev.vol?.startsWith('v') ? sidSeconds(meta, Math.round(Number(ev.vol.slice(1)) * 15 / 64)) : meta.seconds)
                   : playSeconds(meta.seconds, meta.rateRatio, semi),
                 volume: s.volume,
-                lastControl: totalTicks + tick, lastRow: totalRows, warned: false, frame: 0 };
+                lastControl: totalTicks + tick, lastRow: totalRows, warned: false, frame: 0,
+                // (a portamento keeps the playing voice's envelope and fade; partial: G is not simulated)
+                ...(im ? { note: pitch(ev.note), ...(porta && s.voice ? instrumentOf(s.voice) : startState(insInfo[s.sample])) } : {}) };
               // the walk never had this voice (its sample came across the seam): it rings on as one that crossed
               if (seamed) { s.voice.seamed = true; seam.voices[c] = s.voice; }
             }
@@ -418,20 +499,44 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
         }
         if (v) v.volume = s.volume;
       });
+      // Instrument voices take this tick's fade step and level; a voice whose fade reached 0 is gone.
+      if (im) for (const s of state) {
+        if (s.voice && !tickStart(s.voice)) { s.ended = s.voice; s.voice = null; }
+        if (s.bg.length) keepIf(s.bg, tickStart);
+        voiceTicks += (s.voice ? 1 : 0) + s.bg.length;
+      }
+      const sounds = (v) => v.remaining > 1e-9 && v.volume > 0 && (!im || v.level > 0);
       const active = state.flatMap((s, c) => {
         const v = s.voice;
-        if (!v || v.remaining <= 1e-9 || v.volume <= 0 || !samples[v.sample].pitched) return [];
+        // (in instrument mode the channel's background voices follow its own, unmoved by its effects)
+        const bg = [];
+        if (im) for (const w of s.bg) if (sounds(w) && samples[w.sample].pitched) bg.push({ channel: c, semi: w.semi, bg: true });
+        if (rowSounding) rowSounding[c] = Math.max(rowSounding[c], (v && sounds(v) ? 1 : 0) + s.bg.filter(sounds).length);
+        if (!v || !sounds(v) || !samples[v.sample].pitched) return bg;
         const arp = events[c].fx?.startsWith('J') ? s.arp : 0;
         const offset = tick % 3 === 1 ? arp >> 4 : tick % 3 === 2 ? arp & 15 : 0;
         const meta = samples[v.sample];
-        return [{ channel: c, semi: v.semi + offset + (meta.sid ? wavetableOffset(meta, Math.floor(v.frame)) : 0) }];
+        const own = { channel: c, semi: v.semi + offset + (meta.sid ? wavetableOffset(meta, Math.floor(v.frame)) : 0) };
+        if (!bg.length) return [own];
+        bg.unshift(own);
+        return bg;
       });
       rowMax = Math.max(rowMax, active.length);
-      for (const { a: x, b: y, d, key } of clashPairs(active)) {
+      // (in instrument mode the pairs are worked out again only when the voices sounding change: up
+      // to MAX_BACKGROUND_VOICES more of them make the pairs the costly part)
+      let pairs;
+      if (im) {
+        if (!sameVoices(active, lastActive)) { lastActive = active; lastPairs = clashPairs(active); }
+        pairs = lastPairs;
+      } else pairs = clashPairs(active);
+      const label = (a) => `ch${a.channel}${a.bg ? ' (background)' : ''}`;
+      // (pairs already added this row can warn nothing new: every key is in rowClashes)
+      if (pairs !== rowPairs) for (const { a: x, b: y, d, key } of pairs) {
         if (!rowClashes.has(key) && !previousClashes.has(key))
-          warn(order, pattern, row, 'clash', `clash: ch${x.channel} and ch${y.channel}, ${d} semitones at tick ${tick}; check duration and harmonic intent`);
+          warn(order, pattern, row, 'clash', `clash: ${label(x)} and ${label(y)}, ${d} semitones at tick ${tick}; check duration and harmonic intent`);
         rowClashes.add(key);
       }
+      if (im) rowPairs = pairs;
       const dt = song.sid ? sidRowSeconds(song.sid, speed, bpm, row) / speed : 2.5 / bpm;
       clock += dt;
       for (const [c, s] of state.entries()) if (s.voice) {
@@ -441,6 +546,12 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
         s.voice.frame += song.sid ? dt * PAL_FPS : 0;
         if (s.voice.remaining <= 1e-9) s.voice = null;
       }
+      // Instrument voices: their envelopes move on a tick; one that ends at 0 ends its voice.
+      if (im) for (const s of state) {
+        if (s.voice && !tickEnd(s.voice)) { s.ended = s.voice; s.voice = null; }
+        if (s.bg.length) keepIf(s.bg, (w) => (w.remaining -= dt) > 1e-9 && tickEnd(w));
+        if (s.ended && (s.ended.remaining -= dt) <= 1e-9) s.ended = null;
+      }
     }
     previousClashes = rowClashes;
     maxPitched = Math.max(maxPitched, rowMax);
@@ -448,17 +559,28 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
       warn(order, pattern, row, 'density', `${rowMax} pitched voices (budget ${maxVoices}); review hierarchy, not just channel count`);
       crowded = true;
     }
+    // (an instrument voice only while it sounds and nothing ahead of it ends it: a sustain or loop
+    // its envelope holds, or a level its envelope ends at with no fadeout)
+    const unattended = (v) => samples[v.sample].looped && v.volume > 0 && !v.warned && totalRows - v.lastRow > maxRing && totalTicks - v.lastControl > ringTicks &&
+      (!im || (v.level > 0 && ringsOn(v, true)));
     state.forEach((s, c) => {
       const v = s.voice;
-      if (v && samples[v.sample].looped && v.volume > 0 && !v.warned && totalRows - v.lastRow > maxRing && totalTicks - v.lastControl > ringTicks) {
+      if (v && unattended(v)) {
         const what = samples[v.sample].sid ? 'held SID note' : 'looped sample', beats = speed < 6 ? ` (${maxRing / 4} beats at speed 6)` : '';
         if (seam?.voices.includes(v)) warn(order, pattern, row, 'seam', `ch${c}: ${what} rings across the seam from O${seam.from.order} r${seam.from.row} unattended for more than ${maxRing} rows${beats}`);
         else warn(order, pattern, row, 'sustain', `ch${c}: ${what} unattended for more than ${maxRing} rows${beats}`);
         v.warned = true;
       }
+      if (im) for (const w of s.bg) if (unattended(w)) {
+        const beats = speed < 6 ? ` (${maxRing / 4} beats at speed 6)` : '', what = `background voice (new note action ${w.info.nna}) of a looped sample`;
+        if (seam?.bg.has(w)) warn(order, pattern, row, 'seam', `ch${c}: ${what} rings across the seam from O${seam.from.order} r${seam.from.row} unattended for more than ${maxRing} rows${beats}`);
+        else warn(order, pattern, row, 'sustain', `ch${c}: ${what} unattended for more than ${maxRing} rows${beats}`);
+        w.warned = true;
+      }
     });
     if (trace) result.timeline.push({ order, pattern, row, seconds: clock, bpm, speed, pitched: rowMax, ...(seam ? { seam: true } : {}),
-      voices: state.map(s => s.voice ? { semi: s.voice.semi, volume: s.voice.volume, remaining: s.voice.remaining } : null) });
+      voices: state.map(s => s.voice ? { semi: s.voice.semi, volume: s.voice.volume, remaining: s.voice.remaining } : null),
+      ...(im ? { background: state.map((s) => s.bg.map((w) => ({ semi: w.semi, volume: w.volume, remaining: w.remaining, level: w.level }))), sounding: rowSounding } : {}) });
     totalRows++;
     totalTicks += speed;
   };
@@ -468,6 +590,7 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
   // from section starts until they catch up; all of these together at most as many rows as the
   // order list and one seam more.
   const at0 = (order) => ({ order, row: 0 }), key = ({ order, row }) => `${order}:${row}`;
+  const starts = [...Object.values(song.sid?.sections ?? {}), ...Object.values(song.adaptive?.sections ?? {}).map(r => r[0])];
   const visited = new Set(), reached = new Set();
   const seamRows = Math.max(maxRing, ringTicks) + 1;
   let seamBudget = orderRows + seamRows;
@@ -478,15 +601,25 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
   // (and in a SID song with a G, which voices have started a note)
   const settings = () => [speed, bpm, ...state.map(s => s.stopped || s.pending !== null
     ? [s.sample, s.volume, s.arp, s.slide, s.volSlide, s.stopped?.pitch, s.pending] : [s.sample, s.volume, s.arp, s.slide, s.volSlide]),
-  ...(legato ? [state.map(s => (s.started ? 1 : 0)).join('')] : [])].join(';');
-  const voiceAt = (v) => v && [v.semi, v.sample, v.remaining.toFixed(6), v.volume, totalRows - v.lastRow, totalTicks - v.lastControl, v.frame.toFixed(6), v.warned].join(',');
-  const snapshot = () => ({ settings: settings(), voices: state.map(s => voiceAt(s.voice)) });
+  ...(legato ? [state.map(s => (s.started ? 1 : 0)).join('')] : []),
+  // (in instrument mode, the voices an instrument number alone can start again)
+  ...(im ? [state.map(s => (s.ended ? voiceAt(s.ended) : '')).join('/')] : [])].join(';');
+  // (an instrument voice with its envelope and fade)
+  const voiceAt = (v) => v && [v.semi, v.sample, v.remaining.toFixed(6), v.volume, totalRows - v.lastRow, totalTicks - v.lastControl, v.frame.toFixed(6), v.warned,
+    ...(im ? [instrumentKey(v)] : [])].join(',');
+  // (every channel's background voices, as a digest: a row's entry state is kept for every row)
+  const backgroundAt = () => digest(state.map((s) => s.bg.map(voiceAt).join('/')).join('|'));
+  const snapshot = () => ({ settings: settings(), voices: state.map(s => voiceAt(s.voice)), ...(im ? { bg: backgroundAt() } : {}) });
   // A replay has caught up when its settings are the walk's and each of its voices is silent or
   // the walk's own: from there on it warns only what the walk warned.
-  const caughtUp = (was) => was && settings() === was.settings && state.every((s, c) => !s.voice || voiceAt(s.voice) === was.voices[c]);
+  const caughtUp = (was) => was && settings() === was.settings && state.every((s, c) => !s.voice || voiceAt(s.voice) === was.voices[c])
+    && (!im || backgroundAt() === was.bg);
+  // (an instrument voice only if nothing ahead of it ends it, background voices too)
   const ended = (last) => state.forEach((s, c) => {
-    if (s.voice && samples[s.voice.sample].looped && s.voice.volume > 0)
+    if (s.voice && samples[s.voice.sample].looped && s.voice.volume > 0 && (!im || ringsOn(s.voice, true)))
       warn(last.order, song.order[last.order], last.row, 'end', `ch${c}: ${samples[s.voice.sample].sid ? 'held SID note' : 'looped sample'} rings past song end; write a cut or document the intended loop seam`);
+    if (im) for (const w of s.bg) if (w.volume > 0 && ringsOn(w, samples[w.sample].looped))
+      warn(last.order, song.order[last.order], last.row, 'end', `ch${c}: background voice (new note action ${w.info.nna}) of a looped sample rings past song end; end it with a volume envelope that reaches 0 or a fadeout`);
   });
   const outOfBudget = () => limitations.add('Seam checks stopped: the rows after seams reached the order list\'s length.');
   const begin = () => {
@@ -507,16 +640,19 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
     while (at && !visited.has(key(at))) {
       visited.add(key(at));
       reached.add(at.order);
-      entered.set(key(at), snapshot());
+      if (!im || starts.length) entered.set(key(at), snapshot()); // (read only by replay: in instrument mode kept only for section starts)
       step();
     }
     if (!at) return ended(last);
     const since = totalRows;
     // (and the notes an SCx stopped, which an instrument alone starts again, and the instruments
     // a never-playing note delay left pending, which the next note takes)
-    seam = { from: last, voices: state.map(s => s.voice), stopped: state.map(s => s.stopped), pending: state.map(s => s.pending) };
+    // (and in instrument mode the background voices, which ring on across it until they end or warn)
+    seam = { from: last, voices: state.map(s => s.voice), stopped: state.map(s => s.stopped), pending: state.map(s => s.pending),
+      ...(im ? { bg: new Set(state.flatMap((s) => s.bg)) } : {}) };
     const crossing = () => seam.voices.some((v, c) => v && state[c].voice === v && !v.warned && (v.lastRow < since || v.seamed) && v.remaining > 1e-9 && v.volume > 0)
-      || state.some((s, c) => (s.stopped && s.stopped === seam.stopped[c]) || (s.pending !== null && s.pending === seam.pending[c]));
+      || state.some((s, c) => (s.stopped && s.stopped === seam.stopped[c]) || (s.pending !== null && s.pending === seam.pending[c]))
+      || (im && state.some((s) => s.bg.some((w) => seam.bg.has(w) && !w.warned && w.volume > 0)));
     // A row that comes round again in the same state plays as it did and can warn nothing new (a
     // silent loop that keeps a pending instrument or a stopped note): the replay stops there instead
     // of spending the shared budget. The state is all the next rows play from: the row and the one
@@ -525,7 +661,8 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
     // build it.)
     const states = new Set();
     const replayState = () => [key(at), key(last), settings(), crowded, [...previousClashes].join(','),
-      ...state.map((s, c) => `${voiceAt(s.voice)}${s.voice && s.voice === seam.voices[c] ? '*' : ''}${s.stopped && s.stopped === seam.stopped[c] ? '^' : ''}`)].join('|');
+      ...state.map((s, c) => `${voiceAt(s.voice)}${s.voice && s.voice === seam.voices[c] ? '*' : ''}${s.stopped && s.stopped === seam.stopped[c] ? '^' : ''}`),
+      ...(im ? state.map((s) => s.bg.map((w) => `${voiceAt(w)}${seam.bg.has(w) ? '*' : ''}`).join('/')) : [])].join('|');
     for (let n = 0; at && n < seamRows && crossing(); n++, seamBudget--) {
       if (!seamBudget) { outOfBudget(); break; }
       const now = replayState();
@@ -553,7 +690,7 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
     if (!at) ended(last);
   };
   walk(0);
-  for (const start of [...Object.values(song.sid?.sections ?? {}), ...Object.values(song.adaptive?.sections ?? {}).map(r => r[0])])
+  for (const start of starts)
     if (!visited.has(key(at0(start)))) walk(start);
     else if (start !== 0) replay(start);
   for (let order = 0; order < len; order++) if (!reached.has(order))
@@ -592,6 +729,8 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
   result.metrics = { seconds: +seconds.toFixed(3), rows: orderRows, orders: song.order.length,
     uniquePatterns: used.size, unusedPatterns: song.patterns.length - used.size,
     maxPitchedVoices: maxPitched, rowsPerBeat: 24 / (song.ticks ?? 6),
-    rowsPerBar4_4: 96 / (song.ticks ?? 6) };
+    rowsPerBar4_4: 96 / (song.ticks ?? 6),
+    // (instrument mode: the most background voices at once, and the voices simulated tick by tick)
+    ...(im ? { backgroundVoices: peakBackground, voiceTicks } : {}) };
   return result;
 }
