@@ -35,7 +35,8 @@
  * instances on the same row again.
  *
  * Order ends: the order changes, or the same order starts again (a song wrap, or a jump to the
- * pattern's own order). A pattern loop (IT SBx, MOD/XM E6x) going back to its start is not an
+ * pattern's own order; a row that jumps to itself starts again where it was, which only the row
+ * clock shows). A pattern loop (IT SBx, MOD/XM E6x) going back to its start is not an
  * order end: the loop is counted, and only the pass that falls out of the loop ends the order.
  * Loop counts restart whenever the module is moved (libopenmpt's do too).
  */
@@ -125,6 +126,22 @@ export function libopenmptRows(lib, mod) {
   }
 
   const rowInfo = (order, row) => facts(patternOf(order), row);
+  /**
+   * True when leaving order/row goes back to the same order and row: its own position jump and
+   * pattern break (B to its order, C to its row; a B alone goes to row 0), or the last row of a
+   * one-order song wrapping. Its position then never changes, so only the row clock sees it end.
+   */
+  rowInfo.restarts = (order, row) => {
+    const pattern = patternOf(order), rows = rowsOf(pattern);
+    let to = null, at = null;
+    for (let ch = 0; ch < channels; ch++) {
+      const fx = command(pattern, row, ch, COMMAND_EFFECT);
+      if (fx === CMD_POSITIONJUMP) to = command(pattern, row, ch, COMMAND_PARAMETER);
+      else if (fx === CMD_PATTERNBREAK) at = command(pattern, row, ch, COMMAND_PARAMETER);
+    }
+    if (to === null && at === null) return orders === 1 && rows === 1;
+    return (to ?? (order + 1) % orders) === order && (at ?? 0) === row;
+  };
   /** The S memory (channel -> param) libopenmpt has on arriving at order/row by a seek. */
   rowInfo.memoryAt = (order, row) => {
     const entry = entries.get(order), memory = new Map(entry?.memory);
@@ -203,15 +220,17 @@ export class SectionScheduler {
   /**
    * A new row is starting at { order, row }. Returns null, or { section, seek } when a section
    * starts here: `seek` is where to go instead, or null when the module goes there itself.
+   * `restart`: the row playing now starts again at its own position (a jump to itself), which
+   * the position alone cannot show.
    */
-  observe(order, row) {
+  observe(order, row, restart = false) {
     const prev = this.pos;
     this.pos = { order, row };
     if (!prev) {
       this._enter(order, row); // after a move the renderer could not follow
       return null;
     }
-    if (prev.order === order && prev.row === row) return null;
+    if (prev.order === order && prev.row === row && !restart) return null;
     const ended = this._orderEnded(prev, order, row); // with the S memory of the row that ended
     this._play(order, row);
     if (!this.section || !ended) return null;
@@ -401,13 +420,19 @@ export class SectionRenderer {
         }
         // The probe renders ahead, frame by frame, until a row starts: at the timed row end,
         // or anywhere up to the end of this buffer for a row the clock could not time.
-        const limit = this.rowEnd === this.now ? 1 : end - this.now;
-        let ahead = 0, next = null;
+        const timed = this.rowEnd === this.now;
+        const limit = timed ? 1 : end - this.now;
+        let ahead = 0, next = null, restart = false;
         while (ahead < limit && !next) {
           if (!readProbe(1)) break;
           ahead++;
           const p = position(lib, this.probe);
           if (!same(p, pos)) next = p;
+        }
+        // A row that jumps to itself starts again where it was: only the clock shows it ended.
+        if (timed && ahead === 1 && !next && scheduler.rowInfo.restarts?.(pos.order, pos.row)) {
+          next = pos;
+          restart = true;
         }
         const before = next ? ahead - 1 : ahead; // frames still in the playing row
         if (before && readMod(before) < before) break;
@@ -422,7 +447,7 @@ export class SectionRenderer {
           this.rowStart = this.rowEnd = null; // no row started where the clock said
           continue;
         }
-        const start = scheduler.observe(next.order, next.row);
+        const start = scheduler.observe(next.order, next.row, restart);
         if (start && this.onStart?.(start, true) === false) {
           this.stopped = true;
           continue;

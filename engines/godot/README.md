@@ -102,3 +102,11 @@ looks like an order end here. A queued request may then fire in the middle of
 an order, and a pattern loop on a section's last order is taken for the
 section's end: the wrapper seeks back to the section's first order instead of
 letting the loop play.)
+
+A row that jumps to itself is invisible to the poll: a one-row pattern whose
+`Bxx` jumps to its own order (or a `Bxx`+`Cxx` to its own row, or a one-row,
+one-order song) starts again at the same order and row, so the wrapper never
+sees its order end, and a transition queued there never starts. The web
+runtime times rows from the module's speed and tempo and sees it; this wrapper
+reads only the order and row, so give a self-looping section at least two
+rows, or call `transition_to(name, "", true)` to jump at once.
