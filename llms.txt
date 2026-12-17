@@ -6,9 +6,9 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 
 ## Pages
 
-- [Home](https://tracker.coze.org/): what Cozy Tracker is, the song format and a live demo
+- [Home](https://tracker.coze.org/): what Cozy Tracker is, the adaptive manifest and a live demo
 - [Listen](https://tracker.coze.org/listen/): a jukebox of example songs playing in the browser
-- [Player](https://tracker.coze.org/player/): a browser tracker that opens, plays and edits IT, MOD, XM, S3M, SID and JSON songs
+- [Player](https://tracker.coze.org/player/): a browser tracker that plays and inspects IT, MOD, XM, S3M and SID modules and edits JSON songs (binary modules are play-and-inspect only; `tools/it2json.js` turns an `.it` into an editable JSON song)
 
 ## Command-line tools
 
@@ -21,6 +21,7 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 - `cozy-render`: offline render to WAV, stems and level stats
 - `cozy-analyze`: decoded pattern grids
 - `cozy-sound-library`: instrument presets and auditions
+- `cozy-hosted-build`: a bounded build of an untrusted song, as the hosted studio builds it
 
 ## Source
 

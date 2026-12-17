@@ -4,19 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cozy Tracker — browser IT, MOD &amp; SID tracker</title>
-<meta name="description" content="A tracker in your browser: open, play and edit Impulse Tracker, ProTracker MOD, XM, S3M and C64 SID modules or Cozy Tracker JSON songs, with libopenmpt playback.">
+<meta name="description" content="A tracker in your browser: play and inspect Impulse Tracker, ProTracker MOD, XM, S3M and C64 SID modules with libopenmpt and cRSID, and edit Cozy Tracker JSON songs. tools/it2json.js turns an .it module into an editable JSON song.">
 <link rel="canonical" href="https://tracker.coze.org/player/">
 <meta property="og:site_name" content="Cozy Tracker">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://tracker.coze.org/player/">
 <meta property="og:title" content="Cozy Tracker — browser IT, MOD &amp; SID tracker">
-<meta property="og:description" content="Open, play and edit Impulse Tracker, MOD and SID modules or Cozy Tracker JSON songs in the browser.">
+<meta property="og:description" content="Play and inspect Impulse Tracker, MOD and SID modules, and edit Cozy Tracker JSON songs, in the browser.">
 <meta property="og:image" content="https://tracker.coze.org/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Cozy Tracker — browser IT, MOD &amp; SID tracker">
-<meta name="twitter:description" content="Open, play and edit Impulse Tracker, MOD and SID modules or Cozy Tracker JSON songs in the browser.">
+<meta name="twitter:description" content="Play and inspect Impulse Tracker, MOD and SID modules, and edit Cozy Tracker JSON songs, in the browser.">
 <meta name="twitter:image" content="https://tracker.coze.org/assets/og.png">
 <style>
   * { box-sizing: border-box; }
@@ -30,6 +30,9 @@
   #drop { position: fixed; inset: 1rem; display: none; align-items: center; justify-content: center;
     background: rgba(13,15,20,.85); border: 2px dashed #4fc1ff; border-radius: 8px;
     color: #4fc1ff; font-size: 1.1rem; pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
 </style>
 </head>
 <body>

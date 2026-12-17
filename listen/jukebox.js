@@ -90,6 +90,9 @@ const CSS = `
 .jb .jb-eq i:nth-child(3) { animation-delay:.5s; }
 .jb .jb-track.paused .jb-eq i { animation-play-state:paused; }
 @keyframes jbeq { 0%,100% { transform:scaleY(.3);} 50% { transform:scaleY(1);} }
+@media (prefers-reduced-motion: reduce) {
+  .jb .jb-eq i { animation:none; }
+}
 `;
 
 export function mountJukebox(container, opts = {}) {
@@ -104,11 +107,11 @@ export function mountJukebox(container, opts = {}) {
   container.innerHTML = `
     <div class="jb">
       <canvas class="jb-viz" title="click to cycle visualizer" aria-hidden="true"></canvas>
-      <div class="jb-vizbar">
-        <span style="color:var(--dim,#8b93a7); font-size:.72rem; margin-right:.3rem;">viz</span>
-        <button class="jb-vmode on" data-m="wave">~ wave</button>
-        <button class="jb-vmode" data-m="bars">|| bars</button>
-        <button class="jb-vmode" data-m="rings">◎ rings</button>
+      <div class="jb-vizbar" role="group" aria-label="visualizer">
+        <span style="color:var(--dim,#8b93a7); font-size:.72rem; margin-right:.3rem;" aria-hidden="true">viz</span>
+        <button class="jb-vmode on" data-m="wave" aria-pressed="true"><span aria-hidden="true">~</span> wave</button>
+        <button class="jb-vmode" data-m="bars" aria-pressed="false"><span aria-hidden="true">||</span> bars</button>
+        <button class="jb-vmode" data-m="rings" aria-pressed="false"><span aria-hidden="true">◎</span> rings</button>
       </div>
       <div class="jb-now">
         <div class="jb-title" aria-live="polite">pick a track</div>
@@ -116,7 +119,7 @@ export function mountJukebox(container, opts = {}) {
       </div>
       <div class="jb-controls">
         <button class="jb-btn jb-prev" title="previous" aria-label="previous track">⏮</button>
-        <button class="jb-btn main jb-play" title="play/pause" aria-label="play or pause">▶</button>
+        <button class="jb-btn main jb-play" title="play/pause" aria-label="play">▶</button>
         <button class="jb-btn jb-stop" title="stop" aria-label="stop">■</button>
         <button class="jb-btn jb-next" title="next" aria-label="next track">⏭</button>
         <div class="jb-volwrap">
@@ -176,7 +179,10 @@ export function mountJukebox(container, opts = {}) {
   const applyVolume = () => {
     const g = gainFromPos(volPos);
     if (player?.gain?.gain) player.gain.gain.value = g;
-    if (volInput) volInput.value = String(volPos);
+    if (volInput) {
+      volInput.value = String(volPos);
+      volInput.setAttribute('aria-valuetext', volPos <= 0 ? 'muted' : `${Math.round(volPos * 100)}%`);
+    }
     if (muteBtn) {
       muteBtn.textContent = volPos <= 0 ? '🔇' : volPos < 0.45 ? '🔉' : '🔊';
       muteBtn.setAttribute('aria-pressed', String(volPos <= 0));
@@ -202,6 +208,15 @@ export function mountJukebox(container, opts = {}) {
       row.classList.toggle('playing', i === cur && (state === 'playing' || state === 'paused'));
       row.classList.toggle('paused', i === cur && state === 'paused');
     });
+  };
+  // The main button's glyph and accessible name follow the state; a state change also wakes
+  // the visualizer, which runs only while a track plays.
+  let wakeViz = () => {}, stopViz = () => {};
+  const syncPlay = () => {
+    const b = q('.jb-play');
+    b.textContent = state === 'loading' ? '…' : state === 'playing' ? '⏸' : '▶';
+    b.setAttribute('aria-label', state === 'loading' ? 'stop loading' : state === 'playing' ? 'pause' : 'play');
+    wakeViz();
   };
 
   async function ensurePlayer() {
@@ -257,7 +272,7 @@ export function mountJukebox(container, opts = {}) {
     generation++;
     player?.stop();
     state = 'stopped'; pos = 0;
-    q('.jb-play').textContent = '▶';
+    syncPlay();
     q('.jb-title').textContent = `could not play ${TRACKS[cur].title} (${e?.type ?? 'error'})`;
     updateNow(); markRows();
   }
@@ -270,7 +285,7 @@ export function mountJukebox(container, opts = {}) {
     cur = i;
     state = 'loading';
     pos = 0; dur = 0;
-    q('.jb-play').textContent = '…';
+    syncPlay();
     q('.jb-title').textContent = `loading ${TRACKS[i].title}…`;
     updateNow(); markRows();
     try {
@@ -288,14 +303,14 @@ export function mountJukebox(container, opts = {}) {
       state = 'playing';
       player.play(buf);
       opts.onPlay?.();
-      q('.jb-play').textContent = '⏸';
+      syncPlay();
       q('.jb-title').textContent = TRACKS[i].title;
       q('.jb-hint').textContent = credit(TRACKS[i]);
       markRows();
     } catch (error) {
       if (!current()) return;
       state = 'stopped';
-      q('.jb-play').textContent = '▶';
+      syncPlay();
       if (!error.shown) q('.jb-title').textContent = `could not load ${TRACKS[i].title}: ${error.message}`;
       updateNow(); markRows();
     }
@@ -304,15 +319,15 @@ export function mountJukebox(container, opts = {}) {
     if (disposed) return;
     if (state === 'loading') { stopAll(); return; }
     if (state === 'stopped') { playTrack(cur < 0 ? 0 : cur); return; }
-    if (state === 'playing') { player.pause(); state = 'paused'; q('.jb-play').textContent = '▶'; }
-    else { player.unpause(); state = 'playing'; q('.jb-play').textContent = '⏸'; }
+    if (state === 'playing') { player.pause(); state = 'paused'; syncPlay(); }
+    else { player.unpause(); state = 'playing'; syncPlay(); }
     markRows();
   }
   function stopAll() {
     generation++; // pending initialization/download/decode can no longer start audio
     if (player) player.stop();
     state = 'stopped'; pos = 0;
-    q('.jb-play').textContent = '▶';
+    syncPlay();
     updateNow(); markRows();
   }
 
@@ -320,7 +335,7 @@ export function mountJukebox(container, opts = {}) {
     if (disposed) return;
     disposed = true;
     stopAll();
-    if (frame !== null) cancelAnimationFrame(frame);
+    stopViz();
     if (opts.keyboard) removeEventListener('keydown', onKeydown);
     analyser?.disconnect();
     player?.processNode?.disconnect();
@@ -352,7 +367,11 @@ export function mountJukebox(container, opts = {}) {
   const barPeaks = [];
   const setMode = (m) => {
     mode = m;
-    container.querySelectorAll('.jb-vmode').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+    container.querySelectorAll('.jb-vmode').forEach((b) => {
+      b.classList.toggle('on', b.dataset.m === m);
+      b.setAttribute('aria-pressed', String(b.dataset.m === m));
+    });
+    wakeViz();
   };
   container.querySelectorAll('.jb-vmode').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.m)));
   viz.addEventListener('click', () => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]));
@@ -370,20 +389,52 @@ export function mountJukebox(container, opts = {}) {
     return g;
   };
 
+  // The loop runs only while a track plays and the page is visible, and only while the canvas
+  // is on screen unless opts.onLevel still wants levels (the landing page's hero meter). When
+  // playback stops it draws one idle frame and ends. With prefers-reduced-motion it draws about
+  // four frames a second, without trails, peak decay or spin.
+  const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const reduced = () => Boolean(motion?.matches);
+  const REDUCED_INTERVAL_MS = 250;
+  let onScreen = true, timer = null;
+  const running = () => !disposed && state === 'playing' && Boolean(analyser)
+    && document.visibilityState !== 'hidden' && (onScreen || Boolean(opts.onLevel));
+  const schedule = (delay = 0) => {
+    if (disposed || frame !== null || timer !== null) return;
+    if (delay > 0) timer = setTimeout(() => { timer = null; schedule(); }, delay);
+    else frame = requestAnimationFrame(draw);
+  };
+  wakeViz = () => schedule();
+  const io = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver((entries) => { onScreen = entries[entries.length - 1].isIntersecting; wakeViz(); })
+    : null;
+  io?.observe(viz);
+  document.addEventListener?.('visibilitychange', wakeViz);
+  motion?.addEventListener?.('change', wakeViz);
+  addEventListener('resize', wakeViz);
+  stopViz = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    if (timer !== null) clearTimeout(timer);
+    frame = timer = null;
+    io?.disconnect();
+    document.removeEventListener?.('visibilitychange', wakeViz);
+    motion?.removeEventListener?.('change', wakeViz);
+    removeEventListener('resize', wakeViz);
+  };
+
   function draw() {
+    frame = null;
     if (disposed) return;
-    frame = requestAnimationFrame(draw);
-    const { w, h, dpr } = fit(viz);
-    const ctx = viz.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const live = state === 'playing' && analyser;
-
-    if (mode === 'bars') ctx.clearRect(0, 0, w, h);
-    else { ctx.fillStyle = 'rgba(10,12,16,.28)'; ctx.fillRect(0, 0, w, h); }
-
+    const live = state === 'playing' && Boolean(analyser);
+    const calm = reduced();
     if (live) { analyser.getFloatTimeDomainData(timeData); analyser.getByteFrequencyData(freqData); }
-    else { timeData && timeData.fill(0); freqData && freqData.fill(0); }
+    else { timeData && timeData.fill(0); freqData && freqData.fill(0); barPeaks.fill(0); }
+    reportLevel(live);
+    if (onScreen) paint(live, calm);
+    if (running()) schedule(calm ? REDUCED_INTERVAL_MS : 0);
+  }
 
+  function reportLevel(live) {
     if (opts.onLevel) {
       let rms = 0, peak = 0;
       if (live && timeData && timeData.length) {
@@ -398,6 +449,15 @@ export function mountJukebox(container, opts = {}) {
       }
       opts.onLevel(rms, peak, live ? timeData : null, live ? freqData : null, live ? { file: TRACKS[cur]?.file, title: TRACKS[cur]?.title, model: TRACKS[cur]?.model, pos, dur } : null);
     }
+  }
+
+  function paint(live, calm) {
+    const { w, h, dpr } = fit(viz);
+    const ctx = viz.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Trails need a stream of frames: an idle or reduced-motion frame starts from a clear canvas.
+    if (mode === 'bars' || !live || calm) ctx.clearRect(0, 0, w, h);
+    else { ctx.fillStyle = 'rgba(10,12,16,.28)'; ctx.fillRect(0, 0, w, h); }
 
     if (mode === 'wave') {
       ctx.strokeStyle = grad3(ctx, w);
@@ -427,12 +487,12 @@ export function mountJukebox(container, opts = {}) {
         const bh = v * (h - 16);
         ctx.fillStyle = `hsla(${190 + (i / N) * 130}, 80%, 60%, .9)`;
         ctx.fillRect(i * bw + 1, h - bh, bw - 2, bh);
-        barPeaks[i] = Math.max(bh, (barPeaks[i] || 0) - 1.6);
+        barPeaks[i] = calm ? bh : Math.max(bh, (barPeaks[i] || 0) - 1.6);
         ctx.fillStyle = 'rgba(230,233,239,.85)';
         ctx.fillRect(i * bw + 1, h - barPeaks[i] - 3, bw - 2, 2);
       }
     } else {
-      ringPhase += 0.0035;
+      if (live && !calm) ringPhase += 0.0035;
       const cx = w / 2, cy = h / 2;
       let bass = 0;
       if (freqData) { for (let i = 0; i < 24; i++) bass += freqData[i]; bass /= 24 * 255; }
@@ -461,7 +521,7 @@ export function mountJukebox(container, opts = {}) {
       ctx.shadowBlur = 0;
     }
   }
-  draw();
+  schedule(); // the idle frame
 
   return { playTrack, togglePlay, stopAll, dispose, setVolume, get volume() { return volPos; }, get state() { return state; }, get currentTrack() { return cur >= 0 ? TRACKS[cur] : null; } };
 }

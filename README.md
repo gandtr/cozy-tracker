@@ -4,8 +4,9 @@
 
 **Soundtrack as code in your repo.** A song is a JSON file. You, or the coding agent you already
 use, write it, diff it and review it like any other source. `cozy-tracker` compiles it to an
-Impulse Tracker module (a few kilobytes to a few hundred), lints it, renders it, and gives your
-game a small runtime that mutes layers and jumps between sections while the music plays.
+Impulse Tracker module (from a few kilobytes to about a megabyte), lints it, renders it, and
+gives your game a small runtime that mutes layers and jumps between sections while the music
+plays.
 
 - **Adaptive by construction.** Each instrument has its own channel. Intensity mutes layers;
   transitions jump between named sections on the exact frame a pattern ends. One file.
@@ -172,7 +173,9 @@ A song can declare an `adaptive` block: intensity-ordered layers and named secti
 }
 ```
 
-`json2it` then writes a `<name>.cozy.json` manifest next to the `.it`. The web runtime
+`json2it` then writes a `<name>.cozy.json` manifest next to the `.it`. A song without an
+`adaptive` block is not built next to an existing `<name>.cozy.json`: `json2it` refuses rather
+than leave a manifest beside the module that does not belong to it. The web runtime
 [player/cozy-adaptive.js](player/cozy-adaptive.js) pairs the two:
 
 ```js
@@ -308,10 +311,10 @@ bounded build from the command line.
 
 ## Demos
 
-`demos/` holds 31 prebuilt modules and three adaptive manifests, the ones the landing page and
-the jukebox play. Each was written as song JSON by a model (the pages credit which one, and
-when) and compiled with `json2it`. Their samples are synthesized, plus CC0 AKWF single-cycle
-waveforms in six of them. Open any of them in the tracker: `player/?song=../demos/night_bus.it`.
+`demos/` holds 34 prebuilt modules and four adaptive manifests, among them the 21 modules the
+landing page and the jukebox play. Each was written as song JSON by a model (for those 21 the
+pages credit which one, and when) and compiled with `json2it`. Their samples are synthesized,
+plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tracker: `player/?song=../demos/night_bus.it`.
 
 ## Layout
 
