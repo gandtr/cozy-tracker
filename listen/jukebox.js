@@ -396,7 +396,7 @@ export function mountJukebox(container, opts = {}) {
         }
         rms = Math.sqrt(sum / timeData.length);
       }
-      opts.onLevel(rms, peak, live ? timeData : null);
+      opts.onLevel(rms, peak, live ? timeData : null, live ? freqData : null, live ? { file: TRACKS[cur]?.file, title: TRACKS[cur]?.title, model: TRACKS[cur]?.model, pos, dur } : null);
     }
 
     if (mode === 'wave') {
@@ -463,5 +463,5 @@ export function mountJukebox(container, opts = {}) {
   }
   draw();
 
-  return { playTrack, togglePlay, stopAll, dispose, setVolume, get volume() { return volPos; }, get state() { return state; } };
+  return { playTrack, togglePlay, stopAll, dispose, setVolume, get volume() { return volPos; }, get state() { return state; }, get currentTrack() { return cur >= 0 ? TRACKS[cur] : null; } };
 }

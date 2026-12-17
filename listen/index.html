@@ -3,45 +3,104 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>cozy-tracker — listen</title>
+<title>Cozy Tracker — listen</title>
 <link rel="icon" href="../assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg:#0b0d12; --panel:#14171f; --panel2:#1b1f2b; --line:#2a3040;
-    --text:#e6e9ef; --dim:#8b93a7;
+    --bg:#0c0e13; --bar:#090b0f; --panel:#13161e; --panel2:#1a1e29; --line:#242938; --line-bar:#232833;
+    --text:#eef0f6; --dim:#8a93aa; --muted:#5f6880;
     --cyan:#4fc1ff; --magenta:#ff5ac0; --gold:#e0a458; --green:#7ee787;
+    --grad:linear-gradient(92deg,#4fc1ff 0%,#cf64e0 48%,#f2ab5e 100%);
+    --font-display:"Archivo",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+    --font-sans:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --font-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
   }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); min-height:100vh;
-    font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+    font:400 15px/1.55 var(--font-sans); -webkit-font-smoothing:antialiased; }
   a { color:var(--cyan); text-decoration:none; }
-  .wrap { max-width:760px; margin:0 auto; padding:1.5rem 1.25rem 3rem; }
-  header { display:flex; align-items:center; gap:.75rem; margin-bottom:1.2rem; }
-  header img { width:34px; height:34px; border-radius:8px; }
-  header h1 { font:600 .95rem/1 ui-monospace,monospace; letter-spacing:.18em; color:var(--cyan); margin:0; }
-  header h1 small { color:var(--dim); letter-spacing:.05em; }
-  header nav { margin-left:auto; font-size:.85rem; display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; }
-  header nav a { color:var(--dim); display:inline-flex; align-items:center; gap:.35rem; }
-  header nav a img { width:18px; height:18px; border-radius:4px; display:block; }
-  header nav a:hover { color:var(--cyan); }
+
+  /* Shared 48px Cozy Audio family switcher bar */
+  .fam-shell { background:var(--bar); border-bottom:1px solid var(--line-bar); min-height:48px; display:flex; align-items:stretch; }
+  .fam-inner { width:100%; max-width:1248px; margin:0 auto; padding:0 24px; display:flex; align-items:stretch; gap:20px; }
+  .fam-label { display:flex; align-items:center; font:600 10.5px/1 var(--font-mono); letter-spacing:.15em; color:var(--muted); text-transform:uppercase; white-space:nowrap; padding-right:6px; }
+  .fam-tabs { display:flex; align-items:stretch; gap:2px; overflow-x:auto; scrollbar-width:none; }
+  .fam-tabs::-webkit-scrollbar { display:none; }
+  .fam-tab { position:relative; display:inline-flex; align-items:center; gap:9px; padding:8px 14px; color:var(--dim); transition:background .15s, color .15s; white-space:nowrap; }
+  .fam-tab:hover { background:rgba(255,255,255,.03); color:var(--text); }
+  .fam-tab.on { background:rgba(255,255,255,.045); color:var(--text); }
+  .fam-tab.on::after { content:""; position:absolute; left:0; right:0; bottom:0; height:2px; background:var(--grad); }
+  .fam-tab img, .fam-tab svg.fam-ic { width:20px; height:20px; border-radius:5px; display:block; flex-shrink:0; }
+  .fam-tab .ft-txt { display:flex; flex-direction:column; gap:1px; line-height:1.1; }
+  .fam-tab .ft-name { font:600 12px/1.15 var(--font-sans); color:inherit; }
+  .fam-tab .ft-sub { font:400 10px/1.1 var(--font-mono); color:var(--muted); }
+  .fam-tab.on .ft-sub { color:var(--dim); }
+  .fam-tagline { margin-left:auto; display:flex; align-items:center; font:400 11px/1 var(--font-mono); color:var(--muted); white-space:nowrap; }
+
+  .wrap { max-width:820px; margin:0 auto; padding:28px 24px 56px; }
+  header.listen-head { display:flex; align-items:center; gap:12px; margin-bottom:20px; padding-bottom:16px; border-bottom:1px solid var(--line); }
+  header.listen-head img { width:32px; height:32px; border-radius:8px; display:block; }
+  header.listen-head h1 { font:700 17px/1 var(--font-display); color:var(--text); margin:0; letter-spacing:-.01em; }
+  header.listen-head h1 small { font:500 12px/1 var(--font-mono); color:var(--cyan); margin-left:6px; letter-spacing:.04em; }
+  header.listen-head nav { margin-left:auto; font-size:13.5px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header.listen-head nav a { color:var(--dim); font-weight:500; }
+  header.listen-head nav a:hover { color:var(--text); }
+
+  #jukebox .jb { border-radius:14px; border-color:var(--line); background:#10131b; font-family:var(--font-sans); }
+  #jukebox .jb .jb-btn.main { background:var(--grad); color:#0b0d12; }
+  #jukebox .jb .jb-title { font-family:var(--font-display); }
+
+  @media (max-width: 960px) { .fam-tagline { display:none; } }
+  @media (max-width: 640px) { .fam-label { display:none; } }
 </style>
 </head>
 <body>
+<div class="fam-shell">
+  <nav class="fam-inner" aria-label="Cozy Audio">
+    <span class="fam-label">Cozy Audio</span>
+    <div class="fam-tabs">
+      <a class="fam-tab" href="https://coze.org/">
+        <svg class="fam-ic" viewBox="0 0 20 20" aria-hidden="true">
+          <rect width="20" height="20" rx="4.5" fill="#5e4fd6"/>
+          <rect x="4" y="4" width="12" height="6.5" rx="1.2" fill="#e9e6ff"/>
+          <rect x="7" y="12.5" width="6" height="4" rx="1" fill="#2c2370"/>
+        </svg>
+        <span class="ft-txt"><span class="ft-name">coze.org</span><span class="ft-sub">home</span></span>
+      </a>
+      <a class="fam-tab" href="https://studio.tracker.coze.org/">
+        <img src="../assets/icon-studio.png" alt="">
+        <span class="ft-txt"><span class="ft-name">Cozy Studio</span><span class="ft-sub">hosted AI</span></span>
+      </a>
+      <a class="fam-tab on" href="../" aria-current="page">
+        <img src="../assets/icon-tracker.png" alt="">
+        <span class="ft-txt"><span class="ft-name">Cozy Tracker</span><span class="ft-sub">open source</span></span>
+      </a>
+      <a class="fam-tab" href="https://daw.coze.org/">
+        <img src="../assets/icon-daw.png" alt="">
+        <span class="ft-txt"><span class="ft-name">Cozy DAW</span><span class="ft-sub">Mac app</span></span>
+      </a>
+    </div>
+    <span class="fam-tagline">three tools for making music</span>
+  </nav>
+</div>
+
 <div class="wrap">
-  <header>
-    <img src="../assets/logo.png" alt="">
-    <h1>COZY_TRACKER <small>· listen</small></h1>
+  <header class="listen-head">
+    <img src="../assets/icon-tracker.png" alt="">
+    <h1>Cozy Tracker <small>· listen</small></h1>
     <nav>
-      <a href="../">home</a>
-      <a href="../player/">tracker</a>
-      <a href="https://studio.tracker.coze.org/"><img src="../assets/icon-studio.png" alt="">Studio</a>
-      <a href="https://daw.coze.org/"><img src="../assets/icon-daw.png" alt="">DAW</a>
+      <a href="../">Home</a>
+      <a href="../player/">Open tracker</a>
+      <a href="https://github.com/gandtr/cozy-tracker">GitHub</a>
     </nav>
   </header>
   <div id="jukebox"></div>
 </div>
 <script type="module">
-  import { mountJukebox } from './jukebox.js?v=20261217b';
+  import { mountJukebox } from './jukebox.js?v=20261217d';
   mountJukebox(document.getElementById('jukebox'), { base: '../demos/', keyboard: true });
 </script>
 </body>
