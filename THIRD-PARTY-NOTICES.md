@@ -72,7 +72,15 @@ their own licenses. Their license texts stay with them in the tree.
 
 ## Fonts and images
 
-- No fonts are bundled: the pages use system font stacks.
+- `assets/fonts/` holds Latin-subset WOFF2 files of three typefaces, used by the project's own
+  pages (`index.html`, `listen/`). All three are licensed under the SIL Open Font License 1.1;
+  the subsets were taken unchanged from the Fontsource packages (https://fontsource.org).
+  - **Archivo** 700, 800. Copyright 2020 The Archivo Project Authors
+    (https://github.com/Omnibus-Type/Archivo). Text: [assets/fonts/OFL-Archivo.txt](assets/fonts/OFL-Archivo.txt)
+  - **IBM Plex Sans** 400, 500, 600. Copyright 2019 IBM Corp. (https://github.com/IBM/plex).
+    Text: [assets/fonts/OFL-IBMPlexSans.txt](assets/fonts/OFL-IBMPlexSans.txt)
+  - **IBM Plex Mono** 400, 500, 600. Copyright 2017 IBM Corp. (https://github.com/IBM/plex).
+    Text: [assets/fonts/OFL-IBMPlexMono.txt](assets/fonts/OFL-IBMPlexMono.txt)
 - `assets/logo.png` and `assets/banner.png` are Cozy brand images by Gand. They are not licensed
   under the MIT License (see the trademark note in [LICENSE](LICENSE)); they are here so the
   project's own pages render.

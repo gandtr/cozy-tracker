@@ -8,9 +8,21 @@
 <link rel="icon" href="assets/logo.png">
 <meta property="og:title" content="Cozy Tracker — soundtrack as code">
 <meta property="og:description" content="Soundtrack as code in your repo: adaptive game music as JSON, compiled to tracker modules that react to your game.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="preload" href="assets/fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/ibm-plex-sans-latin-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/archivo-latin-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/ibm-plex-mono-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  /* Self-hosted Latin subsets (SIL OFL 1.1, see THIRD-PARTY-NOTICES.md). */
+  @font-face { font-family:"Archivo"; font-style:normal; font-weight:700; font-display:swap; src:url("assets/fonts/archivo-latin-700.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"Archivo"; font-style:normal; font-weight:800; font-display:swap; src:url("assets/fonts/archivo-latin-800.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Sans"; font-style:normal; font-weight:400; font-display:swap; src:url("assets/fonts/ibm-plex-sans-latin-400.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Sans"; font-style:normal; font-weight:500; font-display:swap; src:url("assets/fonts/ibm-plex-sans-latin-500.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Sans"; font-style:normal; font-weight:600; font-display:swap; src:url("assets/fonts/ibm-plex-sans-latin-600.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Mono"; font-style:normal; font-weight:400; font-display:swap; src:url("assets/fonts/ibm-plex-mono-latin-400.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Mono"; font-style:normal; font-weight:500; font-display:swap; src:url("assets/fonts/ibm-plex-mono-latin-500.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Mono"; font-style:normal; font-weight:600; font-display:swap; src:url("assets/fonts/ibm-plex-mono-latin-600.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+</style>
 <style>
   :root {
     --bg:#0c0e13;
@@ -1056,6 +1068,7 @@
   .ff-site {
     display:flex;
     align-items:center;
+    min-width:0;
     gap:10px;
     padding:9px 12px;
     border-radius:10px;
@@ -1069,7 +1082,7 @@
   .ff-site img, .ff-site svg.fam-ic { width:22px; height:22px; border-radius:5px; display:block; flex-shrink:0; }
   .ff-site span { display:flex; flex-direction:column; gap:1px; min-width:0; }
   .ff-site strong { font:600 12.5px/1.15 var(--font-sans); color:var(--text); }
-  .ff-site small { font:400 10.5px/1.2 var(--font-mono); color:var(--muted); }
+  .ff-site small { font:400 10.5px/1.2 var(--font-mono); color:var(--muted); overflow-wrap:anywhere; }
   .ff-bot {
     padding-top:20px;
     display:flex;
@@ -1593,7 +1606,7 @@
         </a>
         <a class="ff-site" href="https://studio.tracker.coze.org/">
           <img src="assets/icon-studio.png" alt="">
-          <span><strong>Cozy Studio</strong><small>studio.tracker.coze.org</small></span>
+          <span><strong>Cozy Studio</strong><small>studio.tracker.<wbr>coze.org</small></span>
         </a>
         <a class="ff-site on" href="https://tracker.coze.org/">
           <img src="assets/icon-tracker.png" alt="">
