@@ -64,19 +64,21 @@ async function fetchOk(url) {
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   return res;
 }
+// Unsaved edits are confirmed away when a load begins, and again when it is ready if the song
+// was edited meanwhile (the tracker calls confirmDiscard then).
+const confirmDiscard = () => !tracker.doc?.dirty || confirm('Discard unsaved edits?');
 function loadUrl(url) {
   if (!url) return;
   const res = fetchOk(url);
-  if (/\.json$/i.test(url)) return tracker.load(res.then((r) => readSongJson(r)), { name: url.split('/').pop() });
-  return tracker.loadModule(res.then((r) => readBounded(r, MAX_MODULE_BYTES, 'module')).then((b) => b.buffer), url);
+  if (/\.json$/i.test(url)) return tracker.load(res.then((r) => readSongJson(r)), { name: url.split('/').pop(), confirmDiscard });
+  return tracker.loadModule(res.then((r) => readBounded(r, MAX_MODULE_BYTES, 'module')).then((b) => b.buffer), url, { confirmDiscard });
 }
 function loadFile(f) {
   const json = /\.json$/i.test(f.name), limit = json ? MAX_SONG_JSON_BYTES : MAX_MODULE_BYTES;
   const buf = f.size > limit ? Promise.reject(tooLarge(f.name, limit)) : f.arrayBuffer();
-  if (json) return tracker.load(buf.then((b) => JSON.parse(new TextDecoder().decode(b))), { name: f.name });
-  return tracker.loadModule(buf, f.name);
+  if (json) return tracker.load(buf.then((b) => JSON.parse(new TextDecoder().decode(b))), { name: f.name, confirmDiscard });
+  return tracker.loadModule(buf, f.name, { confirmDiscard });
 }
-const confirmDiscard = () => !tracker.doc?.dirty || confirm('Discard unsaved edits?');
 $('loadUrl').onclick = () => { if (confirmDiscard()) loadUrl($('url').value); };
 $('file').onchange = (e) => { const f = e.target.files[0]; if (f && confirmDiscard()) loadFile(f); };
 addEventListener('beforeunload', (e) => { if (tracker.doc?.dirty) e.preventDefault(); });

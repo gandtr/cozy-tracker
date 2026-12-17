@@ -1382,11 +1382,22 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   // report errors.
   let loadGen = 0, playGen = 0;
   let pendingLoad = null; // the newest load while it is in flight: resolves true when it loaded
-  function loadRequest(task) {
+  // The song a load replaces may be edited while the load downloads and compiles: the load
+  // captures the document and its version when it begins, and keeps(confirmDiscard) asks again
+  // (no confirmDiscard: refuses) before replacing a document that changed since and has unsaved
+  // edits. Edits already there when the load began were the caller's to confirm.
+  function loadRequest(task, confirmDiscard) {
     const id = ++loadGen;
     playGen++;
     const current = () => id === loadGen && !destroyed;
-    const p = guard(task(current), current);
+    const before = { doc, version: doc?.version };
+    const replaces = () => {
+      if (!doc?.dirty || (doc === before.doc && doc.version === before.version)) return true;
+      if (confirmDiscard?.()) return true;
+      $('meta').textContent = 'load cancelled: the song was edited while the new one loaded';
+      return false;
+    };
+    const p = guard(task(current, replaces), current);
     pendingLoad = p;
     p.then(() => { if (pendingLoad === p) pendingLoad = null; });
     return p;
@@ -1398,13 +1409,14 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   }
 
   // ---------- loading ----------
-  // load(json | Promise<json>, { name, assets }): compile (no audio), then show the song for editing.
+  // load(json | Promise<json>, { name, assets, confirmDiscard }): compile (no audio), then show the song for editing.
   // Resolves true when the song was loaded; false when it failed (the error is shown and the
   // previous song stays) or a newer request superseded it. Hosted, a song that fails admission
   // but is song JSON loads for repair, with no module; `assets` (hosted only) replaces the asset
-  // entries for this song and what follows, once it loads.
-  function load(input, { name, assets: songAssets } = {}) {
-    return loadRequest(async (current) => {
+  // entries for this song and what follows, once it loads. If the open song was edited while
+  // this one loaded, confirmDiscard() decides whether to replace it (see loadRequest).
+  function load(input, { name, assets: songAssets, confirmDiscard } = {}) {
+    return loadRequest(async (current, replaces) => {
       const json = await input;
       if (!current()) return false;
       const useAssets = hosted && songAssets !== undefined ? songAssets : assets;
@@ -1415,7 +1427,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
         if (!(hosted && e.admission && !e.admission.ok && e.admission.showable)) throw e;
         refusal = { ok: false, errors: e.admission.errors };
       }
-      if (!current()) return false;
+      if (!current() || !replaces()) return false;
       quiet();
       loadId++;
       assets = useAssets;
@@ -1448,14 +1460,14 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       notifyDirty();
       resetAdmission(hosted ? refusal ?? { ok: true, errors: [] } : null);
       return true;
-    });
+    }, confirmDiscard);
   }
-  // loadModule(buf | Promise<buf>, name): a module file (.it/.mod/.xm/.s3m/.sid). Its pattern
+  // loadModule(buf | Promise<buf>, name, { confirmDiscard }): a module file (.it/.mod/.xm/.s3m/.sid). Its pattern
   // view comes from the worklet, so it appears once ▶ plays it.
-  function loadModule(input, name = 'module') {
-    return loadRequest(async (current) => {
+  function loadModule(input, name = 'module', { confirmDiscard } = {}) {
+    return loadRequest(async (current, replaces) => {
       const buf = await input;
-      if (!current()) return false;
+      if (!current() || !replaces()) return false;
       const head = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
       const sid = /\.sid$/i.test(name) || /^[PR]SID/.test(latin1(head));
       quiet();
@@ -1481,7 +1493,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       notifyDirty();
       resetAdmission(null);
       return true;
-    });
+    }, confirmDiscard);
   }
 
   // ---------- transport ----------

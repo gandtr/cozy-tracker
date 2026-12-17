@@ -68,7 +68,26 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     contains(node) { return node === this || [...(this.parts?.values() ?? [])].some((part) => part.contains(node)) || this.children.includes(node); }
     appendChild(child) { this.children.push(child); }
     append(child) { this.children.push(child); }
-    addEventListener() {}
+    // Listeners are recorded (dispatch() runs them); focus() and blur() follow a browser's order:
+    // a text input whose value changed since it gained focus gets `change` before `blur`.
+    addEventListener(type, fn) { (this.listeners ??= []).push([type, fn]); }
+    dispatch(type, ev = {}) {
+      const event = { type, target: this, preventDefault() {}, ...ev };
+      this['on' + type]?.(event);
+      for (const [t, fn] of this.listeners ?? []) if (t === type) fn(event);
+    }
+    focus() {
+      if (doc.activeElement === this) return;
+      doc.activeElement?.blur?.();
+      doc.activeElement = this; this.focusValue = this.value;
+      this.dispatch('focus');
+    }
+    blur() {
+      if (doc.activeElement !== this) return;
+      if (this.focusValue !== undefined && this.value !== this.focusValue) this.dispatch('change');
+      doc.activeElement = body; this.focusValue = undefined;
+      this.dispatch('blur');
+    }
     setAttribute(name, v) { (this.attrs ??= {})[name] = String(v); }
     getAttribute(name) { return this.attrs?.[name] ?? null; }
     matches(sel) { return sel === ':focus-visible' && !!this.focusVisible; }
@@ -78,6 +97,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   }
   const pageEl = (id) => { if (!elements.has(id)) elements.set(id, new Node()); return elements.get(id); };
   const body = new Node('body');
+  const doc = { getElementById: pageEl, createElement: (tag) => new Node(tag), body, documentElement: new Node('html'), activeElement: body };
   pageEl('url').value = '../songs/lantern_walk.json'; // the song box's value in the markup
   const $ = (id) => pageEl('tracker').parts?.get(id) ?? pageEl(id); // tracker parts, else the page's own
   class Engine {
@@ -158,7 +178,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     gainFromPos, posFromGain, VOLUME_DEFAULT_POS,
     readBounded, readSongJson: (r) => readSongJson(r, jsonLimit), tooLarge, MAX_SONG_JSON_BYTES: jsonLimit, MAX_MODULE_BYTES: moduleLimit,
     window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } } },
-    document: { getElementById: pageEl, createElement: (tag) => new Node(tag), body, documentElement: new Node('html') },
+    document: doc,
     location: { origin: 'http://localhost', search, host: 'localhost', pathname: '/player/' },
     addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); },
     removeEventListener(type, fn) { listeners.set(type, (listeners.get(type) ?? []).filter((f) => f !== fn)); },
@@ -191,6 +211,11 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   const state = () => page.tracker.state;
   const mount = (options) => { const el = new Node(); return { tracker: page.mountTracker(el, options), $: (name) => el.parts.get(name) }; };
   const runTimers = async () => { const due = [...timers.values()]; timers.clear(); for (const fn of due) fn(); await settled(); };
-  return { tracker: page.tracker, state, $, key, engines, serve, load, play, settled, confirms, downloads, mount, fetched,
+  // A mouse press on `node` as a browser runs it: mousedown listeners first, then the press moves
+  // focus to `node`, which blurs (and so commits) the input that had it.
+  const mousedown = (node, ev = {}) => { node.dispatch('mousedown', ev); node.focus(); };
+  // An event on the window (drop, dragover...): runs the page's listeners for `type`.
+  const windowEvent = async (type, ev = {}) => Promise.all((listeners.get(type) ?? []).map((fn) => fn({ type, preventDefault() {}, ...ev })));
+  return { tracker: page.tracker, state, $, key, document: doc, mousedown, windowEvent, engines, serve, load, play, settled, confirms, downloads, mount, fetched,
     runTimers, sources, sampleRequests, stringified, holdSamples: (on) => { holdSamples = on; } };
 }
