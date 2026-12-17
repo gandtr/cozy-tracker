@@ -42,6 +42,7 @@ import path from 'path';
 import { validateSong, isNote } from './validate-song.js';
 import { describeSynth } from './synth.js';
 import { PRESETS } from './synth-presets.js';
+import { DRIVER_NOTE_OFFSET, PAL_CLOCK, frequencyTable } from './sid-data.js';
 import { describeSample, playSeconds, itVolumeSlide, itVolumeColumnSlide, sidRowSeconds, sidSeconds } from './analysis-core.js';
 import { fileSampleMeta } from './song-analysis.js';
 import { ROOT } from './resolve-sample.js';
@@ -190,18 +191,11 @@ function describeInstruments(song, sampleMeta, say) {
       if (natural) cents += 1200 * Math.log2(s.c5speed / natural);
     }
     out.transpose = (info.transpose ?? 0) + Math.round(cents / 100);
-    // A SID wavetable sounds its step's pitch, not the row's note: the pitch the analysis gives the note (info.cycle[0],
-    // sid/FORMAT.md Wavetable). A table that does not loop holds its last step; a looping one starts its cycle on the
-    // loop step, or on the first tonal step after it when that is noise. A step a number of semitones from the note
-    // moves every key by them. A step at a fixed note sounds that note (plus sid.transpose, as the driver adds it)
-    // whatever the row's note, so a pitched instrument whose sounding step is one is written on it.
-    if (info.sid) {
-      const wave = s.sid.wave, noisy = (step) => { const w = Array.isArray(step) ? step[0] : step; return typeof w === 'string' ? w.includes('noise') : (w & 0x80) !== 0; };
-      const looped = s.sid.loop === undefined ? [wave.at(-1)] : wave.slice(s.sid.loop);
-      const step = noisy(looped[0]) ? looped.find((x) => !noisy(x)) ?? looped[0] : looped[0];
-      if (Array.isArray(step) && typeof step[1] === 'string') out.fixedKey = pitch(step[1]) + out.transpose;
-      else out.transpose += info.cycle[0];
-    }
+    // A SID wavetable sounds its steps' pitches, not the row's note: each note's key is decided when it ends (sidKey).
+    if (info.sid) out.steps = s.sid.wave.map((step) => {
+      const [w, note = 0] = Array.isArray(step) ? step : [step];
+      return { noise: typeof w === 'string' ? w.includes('noise') : (w & 0x80) !== 0, fixed: typeof note === 'string' ? pitch(note) : null, rel: typeof note === 'number' ? note : 0 };
+    });
     // A tuning that moves notes by more than MIDI's whole key range has no key to land on (and octave folding would be meaningless).
     if (!(Math.abs(out.transpose) <= 127))
       throw new Error(`samples[${i}] (${name}): its tuning (detune, c5speed) moves notes by ${out.transpose} semitones, more than MIDI's whole 0..127 key range`);
@@ -212,10 +206,36 @@ function describeInstruments(song, sampleMeta, say) {
     if (s.instrument != null) say('dropped', 'it-instrument', 'IT instrument settings (envelopes, NNA, fadeout): notes last as the plain sample does', at);
     if (info.sid) {
       say('dropped', 'sid-instrument', 'SID instruments (ADSR, pulse width, filter, wavetable): only the notes are written', at);
-      if (new Set(info.cycle).size > 1) say('approximated', 'sid-wavetable', 'SID wavetable arpeggios (a looping table of several pitches): notes are written at the pitch the cycle starts on', at);
+      if (new Set(info.cycle).size > 1) say('approximated', 'sid-wavetable', 'SID wavetable arpeggios (a looping table of several pitches): each note is written at the pitch it sounds longest', at);
     }
     return out;
   });
+}
+
+// The driver's notes (sid/voice.s): its frequency table, C-1..B-8. The SID compiler clamps a row's note (transpose
+// added) into it, and voice.s clamps the pitch after a wavetable step (the note plus the step's semitones) again.
+const SID_LOW = DRIVER_NOTE_OFFSET, SID_HIGH = DRIVER_NOTE_OFFSET + frequencyTable().lo.length - 1;
+const PAL_FRAME_SECONDS = 19656 / PAL_CLOCK;   // 312 lines x 63 cycles (vic-ii.txt, 6569)
+
+/**
+ * The key of a SID note `semi` that lasts `seconds`: the pitch its wavetable sounds on the most of its frames, ties to
+ * the earliest (sid/FORMAT.md, Wavetable: one step a frame from the note's start, then back to `loop`, or the last step
+ * held). A step a number of semitones from the note moves it; a step at a fixed note sounds that note, without the
+ * instrument's transpose. Noise steps count only in a note that sounds no other step.
+ */
+function sidKey(t, semi, seconds, loop) {
+  const note = clamp(semi + t.transpose, SID_LOW, SID_HIGH), steps = t.steps, n = steps.length;
+  const frames = Math.max(1, Math.round(seconds / PAL_FRAME_SECONDS)), rest = frames - n;
+  const count = steps.map((_, i) => (i < frames ? 1 : 0));
+  if (rest > 0 && loop === undefined) count[n - 1] += rest;
+  else if (rest > 0) for (let i = loop, p = n - loop; i < n; i++) count[i] += Math.floor(rest / p) + (i - loop < rest % p ? 1 : 0);
+  const tonal = steps.some((x, i) => count[i] && !x.noise), byKey = new Map();
+  steps.forEach((x, i) => {
+    if (!count[i] || (tonal && x.noise)) return;
+    const key = x.fixed ?? clamp(note + x.rel, SID_LOW, SID_HIGH);
+    byKey.set(key, (byKey.get(key) ?? 0) + count[i]);
+  });
+  return [...byKey].reduce((best, kv) => (kv[1] > best[1] ? kv : best))[0];
 }
 
 // --------------------------------------------------------------------------- the walk
@@ -284,8 +304,17 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
   const end = (c, mt) => {
     const a = chs[c].active;
     if (!a) return;
+    const t = tracks[a.sample];
+    if (t.steps) {
+      // A SID note's key, now that its length is known.
+      const key = sidKey(t, a.semi, a.age, song.samples[a.sample].sid.loop);
+      t.keys.set(a.key, t.keys.get(a.key) - 1);
+      if (!t.keys.get(a.key)) t.keys.delete(a.key);
+      t.keys.set(key, (t.keys.get(key) ?? 0) + 1);
+      a.key = a.event.key = key;
+    }
     counted();
-    tracks[a.sample].events.push({ tick: Math.max(mt, a.on + 1), on: false, key: a.key, seq: a.seq });
+    t.events.push({ tick: Math.max(mt, a.on + 1), on: false, key: a.key, seq: a.seq });
     chs[c].active = null;
   };
   let seq = 0;
@@ -294,14 +323,15 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
     end(c, mt);
     const volume = sidVol ?? s.volume;
     if (volume <= 0) { say('dropped', 'silent-note', 'notes that start at volume 0: not written', at); return; }
-    let key = t.drums ? t.drum.key ?? TOMS.find(([below]) => semi < below)[1] : t.fixedKey ?? semi + t.transpose;
+    let key = t.drums ? t.drum.key ?? TOMS.find(([below]) => semi < below)[1] : t.steps ? sidKey(t, semi, 0, song.samples[s.sample].sid.loop) : semi + t.transpose;
     if (key < 0 || key > 127) { say('approximated', 'range', 'notes outside MIDI\'s 0..127: moved by octaves into range', at); key = key < 0 ? ((key % 12) + 12) % 12 : 116 + ((key - 116) % 12); }
     const info = t.info;
     const remaining = info.sid ? (sidVol !== undefined ? sidSeconds(info, Math.round(sidVol * 15 / 64)) : info.seconds)
       : info.looped ? Infinity : playSeconds(info.seconds, info.rateRatio, semi);
-    s.active = { sample: s.sample, key, on: mt, remaining, life: remaining, velocity: clamp(Math.round(volume * 127 / 64), 1, 127), seq: seq++ };
+    s.active = { sample: s.sample, semi, key, on: mt, age: 0, remaining, life: remaining, velocity: clamp(Math.round(volume * 127 / 64), 1, 127), seq: seq++ };
     counted();
-    t.events.push({ tick: mt, on: true, key, velocity: s.active.velocity, seq: s.active.seq });
+    s.active.event = { tick: mt, on: true, key, velocity: s.active.velocity, seq: s.active.seq };
+    t.events.push(s.active.event);
     t.notes++;
     t.keys.set(key, (t.keys.get(key) ?? 0) + 1);
   };
@@ -458,9 +488,10 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
           else volumeMoved(c);
         }
       });
-      // One-shot samples run out.
+      // Notes age (a SID note's key hangs on its length), and one-shot samples run out.
       const next = mtAt(t + 1);
       chs.forEach((s, c) => {
+        if (s.active) s.active.age += dts[t];
         if (!s.active || s.active.remaining === Infinity) return;
         s.active.remaining -= dts[t];
         if (s.active.remaining <= 1e-9) end(c, next);
