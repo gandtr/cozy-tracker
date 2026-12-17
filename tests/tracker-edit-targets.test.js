@@ -196,3 +196,83 @@ test('a pattern name typed while playback moves on renames the pattern shown whe
   assert.equal(t.$('patRows').value, '8');
   assert.equal(t.$('patName').value, '');
 });
+
+// ---------- typed values never reach another song, or a moved pattern or channel ----------
+
+test('a value typed but not committed when another song opens is dropped, not applied to the new song', async () => {
+  const pending = deferred();
+  const t = trackerPage({ routes: { 'b.json': { pending } } });
+  t.serve('a.json', pageSong('A'));
+  await t.load('a.json');
+  t.$('edit').onclick();
+  await t.load('b.json');
+  const rows = t.$('patRows'), bpm = t.$('songBpm');
+  rows.focus();
+  rows.value = '4';
+  rows.dispatch('input');
+  const b = pageSong('B');
+  b.patterns[0].channels[0][6] = { note: 'C-5', instrument: 0 };
+  pending.resolve(b);
+  await t.settled();
+  // An uncommitted value is not an unsaved edit: the load does not ask about it.
+  assert.equal(t.confirms.length, 0);
+  assert.equal(t.tracker.doc.json.title, 'B');
+  assert.equal(rows.value, '8', 'the focused input shows the new song');
+  rows.onkeydown({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual(plain(t.tracker.doc.json.patterns[0]), plain(b.patterns[0]), 'B keeps its rows and its row-6 note');
+  assert.equal(t.tracker.doc.dirty, false);
+  // the same holds for a song-wide input
+  bpm.focus();
+  bpm.value = '90'; // typed, not committed, when the next song opens
+  t.$('url').value = 'c.json';
+  t.serve('c.json', pageSong('C'));
+  await t.load('c.json');
+  bpm.blur();
+  assert.deepEqual([t.tracker.doc.json.title, t.tracker.doc.json.bpm, t.tracker.doc.dirty], ['C', undefined, false]);
+});
+
+// A song whose order plays patterns 1 and 2; pattern 0 is not used.
+function threePatterns() {
+  const song = pageSong('H', [8, 8, 8]);
+  song.order = [1, 2];
+  song.patterns[2].channels[0][6] = { note: 'C-5', instrument: 0 };
+  return song;
+}
+
+test('a row count typed while the host removes an earlier pattern resizes the pattern it was typed for', async () => {
+  const t = await editing(threePatterns());
+  const rows = t.$('patRows');
+  rows.focus(); // order 0: pattern 1
+  rows.value = '4';
+  t.tracker.doc.removePattern(0); // the host's edit: pattern 1 is now pattern 0
+  rows.onkeydown({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual(t.tracker.doc.json.patterns.map((p) => p.rows), [4, 8]);
+  assert.deepEqual(plain(t.tracker.doc.json.patterns[1].channels[0]), { 6: { note: 'C-5', instrument: 0 } }, 'the next pattern keeps its notes');
+});
+
+test('a value typed for a pattern the host removed meanwhile is not applied anywhere', async () => {
+  const t = await editing(threePatterns());
+  const name = t.$('patName');
+  name.focus(); // pattern 1
+  name.value = 'gone';
+  t.tracker.doc.removePattern(1, { removeOrders: true });
+  const before = plain(t.tracker.doc.json);
+  name.onkeydown({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual(plain(t.tracker.doc.json), before);
+  assert.match(t.$('meta').textContent, /changed/);
+});
+
+test('a track name typed while the host removes an earlier channel names the channel it was typed for', async () => {
+  const song = twoChannels();
+  song.patterns[0].channels.push({});
+  song.channelnames = { 0: 'lead', 1: 'bass', 2: 'pad' };
+  const t = await editing(song);
+  t.mousedown(t.$('pat'), { clientX: 34 + 2 * 252 + 10, clientY: 34 + 183 });
+  assert.equal(t.state().cursor.ch, 2);
+  const name = t.$('chName');
+  name.focus();
+  name.value = 'strings';
+  t.tracker.doc.removeChannel(0); // channel 2 is now channel 1
+  name.onkeydown({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual(plain(t.tracker.doc.json.channelnames), { 0: 'bass', 1: 'strings' });
+});

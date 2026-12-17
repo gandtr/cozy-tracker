@@ -968,8 +968,9 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     syncCellInputs();
   }
 
+  let refreshFocused = false; // a new document: even the focused input shows it (see dropTyped)
   const setInputVal = (el, val) => {
-    if (!el || (typeof document !== 'undefined' && document.activeElement === el)) return;
+    if (!el || (!refreshFocused && typeof document !== 'undefined' && document.activeElement === el)) return;
     el.value = val;
   };
   function syncCellInputs() {
@@ -1046,7 +1047,9 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   // when typing began: the input captures its target (pattern, row, channel) when it gains focus,
   // or on its first input, and drops it when it loses focus. While one of them (or the order's
   // pattern select) has focus, playback does not move the edit selection, and a click on the
-  // pattern view commits the input before it moves the cursor.
+  // pattern view commits the input before it moves the cursor. The target keeps the pattern and
+  // channel objects too: if the song changed meanwhile (a host's edit), the commit finds them at
+  // their new indexes, or is refused when they are gone.
   const typedInputs = new Set([$('ordPat')]), typedTargets = new Map();
   const activeInput = () => {
     const el = typeof document !== 'undefined' ? document.activeElement : null;
@@ -1054,7 +1057,17 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   };
   const editTarget = () => {
     if (doc) clampCursor();
-    return { doc, pattern: viewPattern(), row: cursor.row, ch: cursor.ch };
+    const pattern = viewPattern(), jpat = doc?.json.patterns?.[pattern];
+    return { doc, version: doc?.version, pattern, row: cursor.row, ch: cursor.ch, jpat, jch: jpat?.channels?.[cursor.ch] };
+  };
+  const STALE = {}; // a refused target: the change that follows Enter (on blur) is refused too
+  const resolveTarget = (t) => {
+    if (!t) return editTarget();
+    if (t === STALE || t.doc !== doc) return null;
+    if (doc.version === t.version) return t;
+    const pattern = doc.json.patterns.indexOf(t.jpat);
+    const ch = t.jch ? doc.json.patterns[pattern]?.channels?.indexOf(t.jch) ?? -1 : -1;
+    return pattern < 0 || ch < 0 ? null : { ...t, pattern, ch };
   };
   const typedInput = (el, apply) => {
     typedInputs.add(el);
@@ -1062,10 +1075,20 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     el.addEventListener('input', () => { if (!typedTargets.has(el)) typedTargets.set(el, editTarget()); });
     el.addEventListener('blur', () => typedTargets.delete(el));
     commitOnEnter(el, () => {
-      const t = typedTargets.get(el);
-      apply(t && t.doc === doc ? t : editTarget());
+      const t = resolveTarget(typedTargets.get(el));
+      if (t) return apply(t);
+      typedTargets.set(el, STALE);
+      $('meta').textContent = 'edit not applied: the song changed while the value was typed';
+      refreshInputs();
     });
   };
+  // A load replaced the document: values typed but not committed are dropped (they are not unsaved
+  // edits, and must never commit to the new song), and every input shows the new song.
+  const refreshInputs = () => {
+    refreshFocused = true;
+    try { syncStructureControls(); syncCellInputs(); } finally { refreshFocused = false; }
+  };
+  const dropTyped = () => { typedTargets.clear(); refreshInputs(); };
 
   $('ordPat').onchange = (e) => {
     if (!doc) return;
@@ -1483,8 +1506,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       showSidStats(module);
       buildOrderStrip();
       refreshInstruments();
-      syncStructureControls();
-      syncCellInputs();
+      dropTyped();
       updateEditState();
       updateSidBar();
       notifyDirty();
@@ -1516,8 +1538,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       $('meta').textContent = `${file} loaded — press ▶ to play`;
       buildOrderStrip();
       refreshInstruments();
-      syncStructureControls();
-      syncCellInputs();
+      dropTyped();
       updateEditState();
       updateSidBar();
       notifyDirty();
