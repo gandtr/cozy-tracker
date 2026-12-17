@@ -142,6 +142,12 @@ once a note off or the end of the volume envelope releases the note). A `continu
 gets a note off: end it with a volume envelope that reaches 0. Lint and the MOD export do not
 model instruments: check them in a render.
 
+**Schemas.** [schema/song.schema.json](schema/song.schema.json) and
+[schema/manifest.schema.json](schema/manifest.schema.json) describe the song format and the
+adaptive manifest for editors and tools (a song may carry `"$schema"`; the compilers ignore it).
+They are generated from the code and never refuse a song the validator accepts; the rules only
+the validator checks are listed in [docs/schema.md](docs/schema.md).
+
 ## Checking the output
 
 `node tools/render.js build/song.it` renders to `build/song.wav` through the same libopenmpt
@@ -198,6 +204,16 @@ godot-openmpt extension. It schedules from frame-polled positions, so its transi
 sample-accurate. There is no Unity wrapper yet.
 
 The landing page ([index.html](index.html)) runs both demos live.
+
+`node tools/adaptive-check.js songs/song.json` plays an adaptive song the way a game does: every
+section at every intensity level, the longest wait for a section change, and transitions direct
+and through bridges. It reports level, clipping and silence for each pass and the level change
+and clicks at each seam, and it lists every path it did not check. A plain render never reaches
+the sections a game jumps to: [docs/adaptive-check.md](docs/adaptive-check.md).
+
+[examples/adaptive-starter/](examples/adaptive-starter/) is a small browser scene whose music
+follows what the player does, with the cue's generator beside it: change a note or a layer
+threshold, rebuild, and the scene plays the new music.
 
 ### Bridging two songs into one module
 
@@ -322,8 +338,10 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
   `lib.js`, helpers for generator scripts
 - `tools/` — `json2it.js` (compiler), `it2json.js` (IT back to JSON), `json2mod.js` and
   `mod-check.js` (Amiga), `json2sid.js` (C64), `json2midi.js`, `lint.js`, `render.js`,
-  `analyze.js`, `merge.js`, `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
+  `analyze.js`, `adaptive-check.js`, `merge.js`, `schema.js`, `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
   library), `hosted/` (bounded builds), `serve.py` (dev server)
+- `schema/` — JSON Schemas for songs and adaptive manifests
+- `examples/` — the adaptive starter: a playable scene with its cue's source
 - `sid/` — the C64 SID driver (6502) and its format
 - `player/` — the browser tracker, the adaptive and score runtimes, vendored chiptune3 +
   libopenmpt and the cRSID build
@@ -332,7 +350,9 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
 - `demos/` — prebuilt modules and manifests
 - `docs/` — [composing.md](docs/composing.md) (the starter composing guide),
   [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),
-  [sound-library.md](docs/sound-library.md) (the preset catalog)
+  [sound-library.md](docs/sound-library.md) (the preset catalog),
+  [adaptive-check.md](docs/adaptive-check.md) (checking an adaptive song),
+  [schema.md](docs/schema.md) (the schemas)
 - `vendor/` — itwriter and the cRSID source
 - `tests/` — `npm test` (Node's test runner; nothing is played aloud)
 - `build/` — generated files (not in git)

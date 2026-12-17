@@ -33,6 +33,7 @@ node tools/it2json.js build/<name>.it songs/<name>_edited.json   # a tracker edi
 node tools/json2mod.js songs/<name>.json build/<name>.mod && node tools/mod-check.js build/<name>.mod   # Amiga, 4 channels
 node tools/json2sid.js songs/<name>.json build/<name>.sid --measure 60   # C64, a song with a `sid` object
 node tools/json2midi.js songs/<name>.json build/<name>.mid   # MIDI for a DAW
+node tools/adaptive-check.js songs/<name>.json   # an adaptive song: every section and level, waits, transitions
 node tools/sound-library.js --audition <preset>  # → build/audition/<preset>.it
 python3 tools/serve.py 8123                      # local pages: /, /listen/, /player/
 ```
@@ -123,6 +124,12 @@ Add an `adaptive` block and `json2it` writes `<name>.cozy.json` next to the modu
 Runtime calls, for reference: `CozyAdaptive.create(it, manifest)`, `setIntensity(0..1)`,
 `transitionTo(section, { via })` in `player/cozy-adaptive.js`; `create`, `set_intensity`,
 `transition_to` in `engines/godot/cozy_adaptive.gd`.
+
+Check an adaptive song with `node tools/adaptive-check.js songs/<name>.json`
+([docs/adaptive-check.md](docs/adaptive-check.md)): a plain render never plays the sections a
+game jumps to. `examples/adaptive-starter/` is a complete adaptive song with its generator and a
+page that drives it. The format is also described by `schema/song.schema.json`
+([docs/schema.md](docs/schema.md)).
 
 ## Other targets
 

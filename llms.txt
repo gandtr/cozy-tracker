@@ -20,6 +20,7 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 - `cozy-lint`: source checks for held-note clashes and density
 - `cozy-render`: offline render to WAV, stems and level stats
 - `cozy-analyze`: decoded pattern grids
+- `cozy-adaptive-check`: plays an adaptive song as a game would: every section and intensity level, the wait for a section change, transitions
 - `cozy-sound-library`: instrument presets and auditions
 - `cozy-hosted-build`: a bounded build of an untrusted song, as the hosted studio builds it
 

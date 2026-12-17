@@ -41,7 +41,8 @@
     "cozy-analyze": "tools/analyze.js",
     "cozy-mod-check": "tools/mod-check.js",
     "cozy-sound-library": "tools/sound-library.js",
-    "cozy-hosted-build": "tools/hosted-build-cli.js"
+    "cozy-hosted-build": "tools/hosted-build-cli.js",
+    "cozy-adaptive-check": "tools/adaptive-check.js"
   },
   "exports": {
     "./adaptive": "./player/cozy-adaptive.js",
@@ -51,6 +52,7 @@
     "./jukebox": "./listen/jukebox.js",
     "./player/*": "./player/*",
     "./tools/*": "./tools/*",
+    "./schema/*": "./schema/*",
     "./songs/lib.js": "./songs/lib.js",
     "./package.json": "./package.json"
   },
