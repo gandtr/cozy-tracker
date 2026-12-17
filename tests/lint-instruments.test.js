@@ -137,6 +137,8 @@ const CASES = [
   ['== with NNA cut: nothing in the background', [sine({ nna: 'cut', fadeout: 256 })], { 0: { note: 'C-5', instrument: 0 }, 4: { note: 'G-5', instrument: 0 }, 6: { note: '==' } }, [[0, 6]]],
   // the envelope silences the note on tick 12; an instrument number alone starts it again on tick 48
   ['an instrument number alone starts a silenced voice again', [sine({ volenv: { points: [[0, 64], [12, 0]] } })], { 0: { note: 'C-5', instrument: 0 }, 8: { instrument: 0 } }, [[0, 1], [8, 9]]],
+  // SCx (tick 13) stops the note; an instrument number alone (tick 24) starts it again from the envelope's top: 0 at tick 72
+  ['an instrument number alone after SCx restarts the envelope', [sine({ volenv: { points: [[0, 64], [48, 0]] } })], { 0: { note: 'C-5', instrument: 0 }, 2: { fx: 'SC1' }, 4: { instrument: 0 } }, [[0, 2], [4, 11]]],
   // ... but not one a note off released
   ['an instrument number alone after == starts nothing', [sine({ fadeout: 256 })], { 0: { note: 'C-5', instrument: 0 }, 1: { note: '==' }, 4: { instrument: 0 } }, [[0, 1]]],
   // README's pad: the envelope rises from 0 and holds 40 at its sustain (tick 30); == on tick 48 runs
