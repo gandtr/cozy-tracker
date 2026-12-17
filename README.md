@@ -47,6 +47,30 @@ module by hand, open `build/*.it` in Schism Tracker or OpenMPT; `tools/it2json.j
 edit back as JSON. The browser tracker can also convert an open `.it` module into an editable
 song.
 
+### Install without cloning
+
+The commands install straight from GitHub (the npm registry name is not published yet):
+
+```sh
+npm install -g github:gandtr/cozy-tracker   # cozy-json2it, cozy-lint, cozy-render, ... on your PATH
+npm install github:gandtr/cozy-tracker      # or into one project; run them with npx cozy-json2it
+```
+
+Each `node tools/<tool>.js` in this README is also a command named `cozy-<tool>`:
+`cozy-json2it`, `cozy-it2json`, `cozy-json2mod`, `cozy-mod-check`, `cozy-json2sid`,
+`cozy-json2midi`, `cozy-lint`, `cozy-render`, `cozy-analyze`, `cozy-adaptive-check`,
+`cozy-loudness`, `cozy-sound-library`, plus `cozy-diff` (`tools/song-diff.js`) and
+`cozy-hosted-build` (`tools/hosted-build-cli.js`). The browser and Godot runtimes are in the
+package too (`import { CozyAdaptive } from 'cozy-tracker/adaptive'`). The prebuilt demos are not:
+a page that embeds `cozy-tracker/jukebox` passes its own playlist,
+`mountJukebox(el, { base: 'music/', tracks: [{ file: 'theme.it', title: 'Theme' }] })`.
+
+The commands work on the directory you run them in. Relative paths, including a song's `file`
+samples, resolve against the working directory, and default outputs go under `./build/` there.
+The package's own files (the SID driver, the players, the presets) are read from wherever it is
+installed, and nothing is ever written into it. Run from the repository root, as everywhere else
+in this README, the working directory is the repository.
+
 ## The workflow
 
 ```

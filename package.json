@@ -19,17 +19,33 @@
   "homepage": "https://tracker.coze.org/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/gandtr/cozy-tracker.git"
+    "url": "git+https://github.com/gandtr/cozy-tracker.git"
   },
   "bugs": {
     "url": "https://github.com/gandtr/cozy-tracker/issues"
   },
   "author": "Gand (Arda Karaduman, Tokyo, Japan)",
-  "license": "MIT",
+  "license": "MIT AND MIT-0",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
+  "files": [
+    "tools/",
+    "player/",
+    "listen/jukebox.js",
+    "engines/",
+    "sid/",
+    "vendor/",
+    "schema/",
+    "songs/",
+    "examples/",
+    "docs/",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "LICENSE-MIT-0",
+    "THIRD-PARTY-NOTICES.md"
+  ],
   "bin": {
     "cozy-json2it": "tools/json2it.js",
     "cozy-it2json": "tools/it2json.js",

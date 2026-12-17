@@ -636,7 +636,7 @@ if (isMain(import.meta.url)) {
     const song = JSON.parse(fs.readFileSync(inFile, 'utf8'));
     const clash = outputClash([inFile, ...songSampleFiles(song, ROOT)], [outFile, values.report]);
     if (clash) throw new Error(clash);
-    const midi = songToMidi(song, { sampleMeta: fileSampleMeta(), ppq, rowsPerBeat, meter });
+    const midi = songToMidi(song, { sampleMeta: fileSampleMeta(ROOT), ppq, rowsPerBeat, meter });
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     fs.writeFileSync(outFile, midi.bytes);
     if (values.report) fs.writeFileSync(values.report, `${JSON.stringify(midi.report, null, 1)}\n`);

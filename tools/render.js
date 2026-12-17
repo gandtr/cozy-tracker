@@ -31,7 +31,6 @@
 
 import fs from "fs";
 import path from "path";
-import { fileURLToPath } from "url";
 import { parseArgs } from "node:util";
 import { renderModule, RenderError } from "./render-core.js";
 import { outputClash } from "./cli.js";
@@ -93,7 +92,7 @@ const channelList = (text, flag) => {
 };
 const solo = options.solo === undefined ? null : channelList(options.solo, "--solo");
 const muted = options.mute === undefined ? null : channelList(options.mute, "--mute");
-const outFile = outArg || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "build", path.basename(inFile, path.extname(inFile)) + ".wav");
+const outFile = outArg || path.resolve("build", path.basename(inFile, path.extname(inFile)) + ".wav");
 const clash = statsOnly ? null : outputClash([inFile], [outFile]);
 if (clash) {
   console.error(clash);
