@@ -39,7 +39,8 @@ export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } =
   // A SID song plays sid instruments only; an IT song plays synth specs and stored assets.
   const sid = object(song) && song.sid !== undefined;
   errors.push(...validateSong(song, { sid }));
-  if (object(song) && Array.isArray(song.samples)) song.samples.forEach((s, i) => {
+  // validateSong reports a sample list over its limit and looks no further; so does this.
+  if (object(song) && Array.isArray(song.samples) && song.samples.length <= 255) song.samples.forEach((s, i) => {
     const at = `samples[${i}]`;
     if (!object(s)) return;
     if (sid) { if (s.sid === undefined) errors.push(`${at}: SID songs use sid instruments`); }
@@ -52,7 +53,7 @@ export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } =
   });
   if (errors.length) return done();
 
-  const width = Math.max(...song.patterns.map((p) => p.channels.length));
+  const width = song.patterns.reduce((w, p) => Math.max(w, p.channels.length), 0);
   const maxChannels = sid ? Math.min(3, policy.maxChannels) : policy.maxChannels;
   if (over(song.patterns.length, policy.maxPatterns)) errors.push(`patterns: ${song.patterns.length} patterns (limit ${policy.maxPatterns})`);
   if (over(width, maxChannels)) errors.push(`channels: ${width} channels (limit ${maxChannels})`);
@@ -166,7 +167,7 @@ export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } =
   };
   report = analyzeSongCore(song, { sampleMeta, maxTicks: policy.maxAnalysisTicks,
     maxSeconds: policy.maxAudioSeconds, maxWarnings: policy.maxAnalysisWarnings });
-  if (report.errors.length) { errors.push(...report.errors); return done(); }
+  if (report.errors.length) { for (const e of report.errors) errors.push(e); return done(); }
   if (song.samples.some((s) => s.instrument))
     report.limitations.push('IT instrument envelopes, fadeout and new note actions are not simulated: levels and note lengths are the samples\'.');
   seconds = report.metrics.seconds;

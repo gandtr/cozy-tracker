@@ -59,14 +59,20 @@ export async function buildHosted(song, { assets = {}, policy = POLICY, render =
   }
   if (sid) {
     const sidModel = song.sid !== null && typeof song.sid === 'object' && !Array.isArray(song.sid) ? song.sid.model : undefined;
+    const where = model == null ? 'sid.model' : 'model';
     model ??= sidModel ?? '6581';
+    // Only a string or a number is converted: an object's toString may not be callable.
+    if (typeof model !== 'string' && typeof model !== 'number') {
+      errors.push(`${where}: expected "6581" or "8580", not ${Array.isArray(model) ? 'an array' : typeof model}`);
+      return done();
+    }
     if (!MODELS.includes(String(model))) { errors.push(`SID model ${model} is not 6581 or 8580`); return done(); }
   }
 
   const admission = admitSong(song, { assets, policy, rate });
   out.admission = admission;
   if (admission.report) out.lint = { warnings: admission.report.warnings, limitations: admission.report.limitations };
-  if (!admission.ok) { errors.push(...admission.errors); return done(); }
+  if (!admission.ok) { for (const e of admission.errors) errors.push(e); return done(); }
 
   if (!sid) out.manifest = manifestOf(song);
   let tail = null; // ringOutCheck for a route that ends with a tail
