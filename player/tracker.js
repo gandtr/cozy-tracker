@@ -1039,7 +1039,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     $('sidSpeedWrap').hidden = !sid;
     if (sid) setInputVal($('sidSpeed'), String(doc.json.sid.speed ?? 6));
     else {
-      setInputVal($('songBpm'), String(doc.json.bpm ?? 125));
+      setInputVal($('songBpm'), String(doc.json.bpm ?? 120)); // the compiler's default (IT's, and the SID driver's)
       setInputVal($('songTicks'), String(doc.json.ticks ?? 6));
     }
   }

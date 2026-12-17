@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { trackerPage, pageSong, plain } from './tracker-page-harness.js';
+import { compileSong } from '../player/compile.js';
 
 const threeTracks = (title = 'K') => ({ ...pageSong(title), channelnames: { 0: 'a', 1: 'b', 2: 'c' },
   patterns: [{ rows: 8, channels: [{}, {}, {}] }] });
@@ -22,6 +23,15 @@ async function taken(t, key, code, target, mods = {}) {
   await t.key(key, code, { target, preventDefault() { prevented = true; }, ...mods });
   return prevented;
 }
+
+test('the BPM shown for a song without one is the tempo it compiles at', async () => {
+  const song = pageSong('no bpm');
+  assert.equal(song.bpm, undefined);
+  const compiledBpm = (await compileSong(structuredClone(song))).it[51];
+  const t = await editing(song);
+  assert.equal(t.$('songBpm').value, String(compiledBpm));
+  assert.equal(compiledBpm, 120);
+});
 
 // A .sid file of PSID v2 whose header asks for the 6581.
 function psidFile() {
