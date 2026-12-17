@@ -53,6 +53,7 @@
     min-height:48px;
     display:flex;
     align-items:stretch;
+    overflow-x:clip;
   }
   .fam-inner {
     width:100%;
@@ -62,6 +63,7 @@
     display:flex;
     align-items:stretch;
     gap:20px;
+    min-width:0;
   }
   .fam-label {
     display:flex;
@@ -1081,28 +1083,35 @@
 
   /* ---------- Responsive ---------- */
   @media (max-width: 1020px) {
-    .hero-grid, .why-grid, .drop-grid, .feel-grid { grid-template-columns:1fr; gap:32px; }
-    .metrics-grid { grid-template-columns:repeat(3, 1fr); }
+    .hero-grid, .why-grid, .drop-grid, .feel-grid { grid-template-columns:minmax(0, 1fr); gap:32px; }
+    .hero-grid > *, .why-grid > *, .drop-grid > *, .feel-grid > * { min-width:0; }
+    .metrics-grid { grid-template-columns:repeat(3, minmax(0, 1fr)); }
     .metric:nth-child(3) { border-right:none; }
     .metric:nth-child(4), .metric:nth-child(5) { border-top:1px solid var(--line); }
     .bcard.s6, .bcard.s3 { grid-column:span 6; }
     .catalog { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-    .ff-top { grid-template-columns:1fr; }
+    .ff-top { grid-template-columns:minmax(0, 1fr); }
     .ff-sites { grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .fam-tagline { display:none; }
   }
   @media (max-width: 720px) {
+    .wrap, .fam-inner { padding:0 16px; }
+    .pnav { padding:0 14px; gap:10px; }
+    .pnav-brand span { font-size:14px; }
+    .pnav-actions { gap:6px; }
+    .pnav-actions .btn { padding:7px 10px; font-size:12px; }
     .pnav-links { display:none; }
     .fam-label { display:none; }
-    .metrics-grid { grid-template-columns:repeat(2, 1fr); }
+    .metrics-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .metric { padding:18px 14px; }
     .metric:first-child { padding-left:14px; }
     .bcard.s6, .bcard.s3 { grid-column:span 12; }
-    .bcard-split { grid-template-columns:1fr; }
-    .catalog { grid-template-columns:1fr; }
-    .closing-grid { grid-template-columns:1fr; }
+    .bcard-split { grid-template-columns:minmax(0, 1fr); }
+    .catalog { grid-template-columns:minmax(0, 1fr); }
+    .closing-grid { grid-template-columns:minmax(0, 1fr); }
     .closing-logo { width:84px; height:84px; border-radius:20px; }
     .lrow { grid-template-columns:10px 46px 58px 1fr 56px; gap:7px; }
+    .hc-head { flex-wrap:wrap; }
   }
 </style>
 </head>
