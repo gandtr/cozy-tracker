@@ -361,6 +361,43 @@ export async function renderLoop(bytes, manifest, { rate = 48000, maxFrames, dea
   return { left: r.left, right: r.right, frames: r.frames, truncated: r.truncated, timedOut: r.timedOut, loop, stats: { exact, peak, rms, clipped } };
 }
 
+/**
+ * The audible module and the muted probe, as the worklet's play() and prepareSections() make them,
+ * with a SectionScheduler (no plan yet) and the SectionRenderer over both, at `rate` Hz. Every
+ * module extension it creates is pushed to `exts` (the caller destroys them, also after a throw);
+ * the caller disposes the renderer. Throws RenderError 'load' or 'channels'.
+ * Returns { audible: { ext, mod }, probe: { ext, mod }, setMute, channels, orders, scheduler, renderer }.
+ */
+export function openSections(lib, bytes, rate, exts) {
+  const open = () => {
+    const filePtr = lib._malloc(bytes.length);
+    lib.HEAPU8.set(bytes, filePtr);
+    const ext = lib._openmpt_module_ext_create_from_memory(filePtr, bytes.length, 0, 0, 0, 0, 0, 0, 0);
+    lib._free(filePtr);
+    if (ext) exts.push(ext); // destroyed by the caller
+    const mod = ext ? lib._openmpt_module_ext_get_module(ext) : 0;
+    if (!mod) throw new RenderError('load', 'libopenmpt could not load the module');
+    return { ext, mod };
+  };
+  const audible = open();
+  const setMute = interactive(lib, audible.ext, SET_CHANNEL_MUTE);
+  setCtl(lib, audible.mod, 'render.resampler.emulate_amiga', '1', 'load');
+  setCtl(lib, audible.mod, 'render.resampler.emulate_amiga_type', 'a1200', 'load');
+  const channels = lib._openmpt_module_get_num_channels(audible.mod);
+  lib._openmpt_module_set_repeat_count(audible.mod, -1);
+  lib._openmpt_module_set_render_param(audible.mod, 2, 100); // stereo separation, percent
+  lib._openmpt_module_set_render_param(audible.mod, 3, 0); // interpolation filter: the default
+  const probe = open();
+  const probeMute = interactive(lib, probe.ext, SET_CHANNEL_MUTE);
+  if (!setMute || !probeMute) throw new RenderError('channels', 'this libopenmpt build has no channel mute');
+  for (let c = 0; c < channels; c++) probeMute(probe.ext, c, 1);
+  lib._openmpt_module_set_repeat_count(probe.mod, -1);
+  const orders = lib._openmpt_module_get_num_orders(audible.mod);
+  const scheduler = new SectionScheduler(libopenmptRows(lib, audible.mod), orders);
+  const renderer = new SectionRenderer(lib, audible.mod, probe.mod, scheduler, rate);
+  return { audible, probe, setMute, channels, orders, scheduler, renderer };
+}
+
 // Plays `passes` ({ section: a key of `sections`, intensity }) through SectionRenderer and ends
 // as `ending` says (see renderRoute).
 async function play(bytes, { layers, sections, passes, rate, maxFrames, deadline, ending, tailSeconds = 0, emptyRowsFrom = null, seam = null }) {
@@ -374,34 +411,10 @@ async function play(bytes, { layers, sections, passes, rate, maxFrames, deadline
   const left = new Float32Array(maxFrames), right = new Float32Array(maxFrames);
   const lib = await loadLib();
   let exts = [], leftPtr = 0, rightPtr = 0, renderer = null;
-  const open = () => {
-    const filePtr = lib._malloc(bytes.length);
-    lib.HEAPU8.set(bytes, filePtr);
-    const ext = lib._openmpt_module_ext_create_from_memory(filePtr, bytes.length, 0, 0, 0, 0, 0, 0, 0);
-    lib._free(filePtr);
-    if (ext) exts.push(ext); // destroyed in `finally`
-    const mod = ext ? lib._openmpt_module_ext_get_module(ext) : 0;
-    if (!mod) throw new RenderError('load', 'libopenmpt could not load the module');
-    return { ext, mod };
-  };
   try {
-    // The audible module and the muted probe, as the worklet's play() and prepareSections() make them.
-    const audible = open();
-    const setMute = interactive(lib, audible.ext, SET_CHANNEL_MUTE);
-    setCtl(lib, audible.mod, 'render.resampler.emulate_amiga', '1', 'load');
-    setCtl(lib, audible.mod, 'render.resampler.emulate_amiga_type', 'a1200', 'load');
-    const channels = lib._openmpt_module_get_num_channels(audible.mod);
-    lib._openmpt_module_set_repeat_count(audible.mod, -1);
-    lib._openmpt_module_set_render_param(audible.mod, 2, 100); // stereo separation, percent
-    lib._openmpt_module_set_render_param(audible.mod, 3, 0); // interpolation filter: the default
-    const probe = open();
-    const probeMute = interactive(lib, probe.ext, SET_CHANNEL_MUTE);
-    if (!setMute || !probeMute) throw new RenderError('channels', 'this libopenmpt build has no channel mute');
-    for (let c = 0; c < channels; c++) probeMute(probe.ext, c, 1);
-    lib._openmpt_module_set_repeat_count(probe.mod, -1);
-    const orders = lib._openmpt_module_get_num_orders(audible.mod);
-    const scheduler = new SectionScheduler(libopenmptRows(lib, audible.mod), orders);
-    renderer = new SectionRenderer(lib, audible.mod, probe.mod, scheduler, rate);
+    const opened = openSections(lib, bytes, rate, exts);
+    const { audible, setMute, channels, orders, scheduler } = opened;
+    renderer = opened.renderer;
 
     // Layers as CozyAdaptive#setIntensity sets them: in manifest order, active at intensity >= above.
     const muted = new Array(channels).fill(false);

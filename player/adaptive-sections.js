@@ -173,6 +173,7 @@ export class SectionScheduler {
     this.queue = [];     // sections to play next, in order
     this.next = false;   // start queue[0] at the next order end instead of the section's end
     this.pos = null;     // { order, row } of the row playing now
+    this.ended = null;   // the order the last observe ended, or null
     this._loops = new Map(); // pattern-loop row -> jumps back taken on this pass
     this._memory = new Map(); // channel -> last non-zero S param, for S00 (see libopenmptRows)
   }
@@ -231,12 +232,14 @@ export class SectionScheduler {
   observe(order, row, restart = false) {
     const prev = this.pos;
     this.pos = { order, row };
+    this.ended = null;
     if (!prev) {
       this._enter(order, row); // after a move the renderer could not follow
       return null;
     }
     if (prev.order === order && prev.row === row && !restart) return null;
     const ended = this._orderEnded(prev, order, row); // with the S memory of the row that ended
+    if (ended) this.ended = prev.order;
     this._play(order, row);
     if (!this.section || !ended) return null;
     let target = null;
@@ -307,6 +310,10 @@ const SCRATCH = 1024; // probe output frames per read; the probe's audio is thro
  * start is called late, after the chunk it was found in). It can
  * change the audible module there (channel mutes); returning false ends rendering on that frame:
  * render returns at once with `stopped: true`, the section not started, and is not called again.
+ * `onOrderEnd` (null in the worklet) is also for offline renders (tools/adaptive-check.js): it is
+ * called with each order that ends (a pattern loop going back does not end one), the frame the
+ * next row starts on (`now`), and whether that frame is exact (false: found after a chunk), before
+ * any onStart for the same row.
  */
 export class SectionRenderer {
   constructor(lib, mod, probe, scheduler, rate) {
@@ -317,6 +324,7 @@ export class SectionRenderer {
     this.rowEnd = null;    // frame the next row starts on, when known
     this.diverged = false; // the probe stopped following the module; it is not used until a seek
     this.onStart = null;   // offline renders only: see above
+    this.onOrderEnd = null; // offline renders only: see above
     this.stopped = false;  // onStart returned false
     this.scratchL = lib._malloc(4 * SCRATCH);
     this.scratchR = lib._malloc(4 * SCRATCH);
@@ -452,7 +460,7 @@ export class SectionRenderer {
           this.rowStart = this.rowEnd = null; // no row started where the clock said
           continue;
         }
-        const start = scheduler.observe(next.order, next.row, restart);
+        const start = this._observe(next.order, next.row, restart, true);
         if (start && this.onStart?.(start, true) === false) {
           this.stopped = true;
           continue;
@@ -518,11 +526,18 @@ export class SectionRenderer {
     return this.rowStart + speed * Math.floor(this.rate * 2.5 / tempo);
   }
 
+  // The scheduler observes a new row; an order it ends is reported to onOrderEnd.
+  _observe(order, row, restart, exact) {
+    const start = this.scheduler.observe(order, row, restart);
+    if (this.scheduler.ended !== null) this.onOrderEnd?.(this.scheduler.ended, this.now, exact);
+    return start;
+  }
+
   // A row started inside a chunk: its first frame is unknown, and a section start is late.
   _late(base, started) {
     this.rowStart = this.rowEnd = null;
     const { order, row } = position(this.lib, this.mod);
-    const start = this.scheduler.observe(order, row);
+    const start = this._observe(order, row, false, false);
     if (!start) return;
     if (this.onStart?.(start, false) === false) {
       this.stopped = true;

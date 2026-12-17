@@ -21,22 +21,23 @@ export function isMain(metaUrl) {
   }
 }
 
-/** Print a message and the usage line to stderr, and exit 1. */
-export function usageError(usage, message) {
+/** Print a message and the usage line to stderr, and exit with `code` (1 unless a tool says otherwise). */
+export function usageError(usage, message, code = 1) {
   console.error(message ? `${message}\n${usage}` : usage);
-  process.exit(1);
+  process.exit(code);
 }
 
 /**
  * util.parseArgs in strict mode with positionals: an unknown option, an option without its
  * value (or followed by another option) is an error with the usage line, never a file name.
- * `--` still ends the options, for a file whose name starts with a dash.
+ * `--` still ends the options, for a file whose name starts with a dash. `code` is the exit
+ * status of a usage error (usageError).
  */
-export function parseCli(usage, options = {}, args = process.argv.slice(2)) {
+export function parseCli(usage, options = {}, args = process.argv.slice(2), code = 1) {
   try {
     return parseArgs({ args, options, allowPositionals: true, strict: true });
   } catch (e) {
-    return usageError(usage, e.message);
+    return usageError(usage, e.message, code);
   }
 }
 
