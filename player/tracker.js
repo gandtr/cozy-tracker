@@ -171,7 +171,7 @@ const CSS = `
 .ct [data-ct=scope] { width: 100%; height: 48px; display: block; border-radius: 8px; background: var(--panel); }
 .ct [data-ct=patwrap] { flex: 1; min-height: 0; position: relative; }
 .ct [data-ct=pat] { width: 100%; height: 100%; display: block; border-radius: 8px; background: var(--panel); outline: none; }
-.ct [data-ct=pat]:focus-visible { box-shadow: 0 0 0 1px var(--accent); }
+.ct [data-ct=pat]:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .ct [data-ct=meta] { color: var(--dim); font-size: 11px; white-space: pre-wrap; max-height: 44px; overflow-y: auto; }
 .ct [data-ct=admission] { color: #f2b8b5; font-size: 11px; white-space: pre-wrap; max-height: 88px; overflow-y: auto;
   border-left: 3px solid #e06c75; }
@@ -250,7 +250,8 @@ const TEMPLATE = `<style>${CSS}</style>
 </div>
 <div class="panel" data-ct="keyHelp">keys: z s x d c v g b h n j m = C..B · q 2 w 3 e … = octave up · i 9 o 0 p = two up ·
   a = note off (===) · 1 = note cut (^^^) · Delete = remove · ; / ' = edit vol / fx ·
-  arrows/Tab/PgUp/PgDn = cursor · [ ] = octave · - = = prev/next order · Space = play ·
+  arrows/PgUp/PgDn = cursor · Tab / Shift+Tab = next / previous track (past the last / first leaves the grid) ·
+  [ ] = octave · - = = prev/next order · Space = play ·
   Ctrl/Cmd+Z = undo · Shift+Ctrl/Cmd+Z = redo · Ctrl/Cmd+S = save</div>
 <div class="panel row" data-ct="sidBar">
   <label>SID <select data-ct="sidModel" aria-label="SID model"><option value="6581">6581</option><option value="8580">8580</option></select></label>
@@ -1771,8 +1772,9 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       return;
     }
 
-    // Space on a ↺ reached from the keyboard presses it; after a mouse click it stays play/pause.
-    if (e.code === 'Space' && e.target?.classList?.contains('reset') && e.target.matches?.(':focus-visible')) return;
+    // Space on a button or link reached from the keyboard presses it (the browser's own); after a
+    // mouse click it stays play/pause.
+    if (e.code === 'Space' && (tag === 'button' || tag === 'a') && e.target.matches?.(':focus-visible')) return;
     if (e.code === 'Space') {
       e.preventDefault();
       if (!started) { await play(); return; }
@@ -1790,7 +1792,11 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       case 'ArrowDown': e.preventDefault(); cursor.row = (cursor.row + 1) % pat.rows.length; syncCellInputs(); return;
       case 'ArrowLeft': e.preventDefault(); cursor.ch = (cursor.ch - 1 + nCh) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
       case 'ArrowRight': e.preventDefault(); cursor.ch = (cursor.ch + 1) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
-      case 'Tab': e.preventDefault(); cursor.ch = (cursor.ch + (e.shiftKey ? nCh - 1 : 1)) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
+      case 'Tab': { // only in the pattern view itself; past the last (Shift: first) track it leaves the grid
+        const ch = cursor.ch + (e.shiftKey ? -1 : 1);
+        if (e.target !== patC || ch < 0 || ch >= nCh) return; // the browser moves focus
+        e.preventDefault(); cursor.ch = ch; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
+      }
       case 'PageUp': e.preventDefault(); cursor.row = Math.max(0, cursor.row - 16); syncCellInputs(); return;
       case 'PageDown': e.preventDefault(); cursor.row = Math.min(pat.rows.length - 1, cursor.row + 16); syncCellInputs(); return;
       case 'Home': e.preventDefault(); cursor.row = 0; syncCellInputs(); return;

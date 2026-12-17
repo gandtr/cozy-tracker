@@ -24,6 +24,71 @@ async function taken(t, key, code, target, mods = {}) {
   return prevented;
 }
 
+test('in edit mode Tab and Shift+Tab on a button or the page body are the browser\'s', async () => {
+  const t = await editing();
+  for (const [label, target] of [['▶', t.$('play')], ['+ slot', t.$('ordAdd')], ['body', t.document.body]]) {
+    for (const shiftKey of [false, true]) {
+      const before = t.state().cursor.ch;
+      assert.equal(await taken(t, 'Tab', 'Tab', target, { shiftKey }), false, `${label}, shift ${shiftKey}`);
+      assert.equal(t.state().cursor.ch, before, `${label}: the cursor stays`);
+    }
+  }
+});
+
+test('Tab in the focused pattern view moves between tracks and leaves the grid past the last or first track', async () => {
+  const t = await editing();
+  const pat = t.$('pat');
+  assert.equal(t.state().cursor.ch, 0);
+  assert.equal(await taken(t, 'Tab', 'Tab', pat), true);
+  assert.equal(t.state().cursor.ch, 1);
+  assert.equal(await taken(t, 'Tab', 'Tab', pat), true);
+  assert.equal(t.state().cursor.ch, 2);
+  assert.equal(await taken(t, 'Tab', 'Tab', pat), false, 'Tab at the last track leaves the grid');
+  assert.equal(t.state().cursor.ch, 2);
+  assert.equal(await taken(t, 'Tab', 'Tab', pat, { shiftKey: true }), true);
+  assert.equal(await taken(t, 'Tab', 'Tab', pat, { shiftKey: true }), true);
+  assert.equal(t.state().cursor.ch, 0);
+  assert.equal(await taken(t, 'Tab', 'Tab', pat, { shiftKey: true }), false, 'Shift+Tab at the first track leaves the grid');
+  assert.equal(t.state().cursor.ch, 0);
+  // a one-track song: Tab always leaves
+  const one = await editing(pageSong('one'));
+  assert.equal(await taken(one, 'Tab', 'Tab', one.$('pat')), false);
+  assert.equal(await taken(one, 'Tab', 'Tab', one.$('pat'), { shiftKey: true }), false);
+});
+
+test('Space on a keyboard-focused button presses the button, not play', async () => {
+  const t = await editing();
+  const slot = t.$('ordAdd');
+  slot.focusVisible = true; // focus reached from the keyboard
+  assert.equal(await taken(t, ' ', 'Space', slot), false, 'left to the button');
+  assert.equal(t.state().started, false, 'playback did not start');
+  assert.deepEqual(plain(t.tracker.doc.json.order), [0]);
+  slot.onclick(); // what the browser does with the Space it was left
+  assert.deepEqual(plain(t.tracker.doc.json.order), [0, 0]);
+  // focused by a mouse click, Space stays play/pause (as for the ↺ buttons)
+  slot.focusVisible = false;
+  assert.equal(await taken(t, ' ', 'Space', slot), true);
+  assert.equal(t.state().started, true);
+});
+
+test('note keys still enter notes with focus on the pattern view or the page body', async () => {
+  const t = await editing();
+  await t.key('z', 'KeyZ', { target: t.$('pat') });
+  assert.equal(t.tracker.doc.json.patterns[0].channels[0][0]?.note, 'C-5');
+  await t.key('x', 'KeyX'); // the body
+  assert.equal(t.tracker.doc.json.patterns[0].channels[0][1]?.note, 'D-5');
+});
+
+test('the pattern view is focusable, shows its focus, and the key help names the way out', () => {
+  const t = trackerPage();
+  const html = t.document.getElementById('tracker').html;
+  assert.match(html, /<canvas data-ct="pat" tabindex="0"/);
+  assert.match(html, /\[data-ct=pat\]:focus-visible \{[^}]*(outline|box-shadow): [^;}]*[1-9]px/);
+  const help = /data-ct="keyHelp">([^<]*)</.exec(html)[1];
+  assert.match(help, /Tab/);
+  assert.match(help, /leaves/);
+});
+
 test('the BPM shown for a song without one is the tempo it compiles at', async () => {
   const song = pageSong('no bpm');
   assert.equal(song.bpm, undefined);
