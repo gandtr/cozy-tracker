@@ -42,6 +42,15 @@ globalThis.Array = guard(Array, ${ARRAY_LIMIT});
 for (const name of ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array'])
   globalThis[name] = guard(globalThis[name], ${TYPED_LIMIT});
 `;
+// Kills the process (SIGKILL: no handler, no cleanup) as it starts writing song.mid.
+const KILL_ON_MID = `import fs from 'node:fs';
+const write = fs.writeFileSync;
+fs.writeFileSync = function (file, ...rest) {
+  if (String(file).endsWith('song.mid')) process.kill(process.pid, 'SIGKILL');
+  return write.call(this, file, ...rest);
+};
+`;
+
 /** Runs the CLI with the guard (and any other preloads): { status, signal, stdout, stderr, files, report }. */
 function run(dir, songFile, out, args = [], preloads = []) {
   const imports = [];
@@ -170,4 +179,23 @@ test('a run leaves only its own files in --out: a failed build removes the previ
   assert.match(stopped.stderr, /assets\.json/);
   assert.deepEqual(stopped.files, ['notes.txt']);
   assert.equal(fs.readFileSync(path.join(out, 'notes.txt'), 'utf8'), 'mine');
+});
+
+test('report.json is written before the exports run, so a killed export still leaves a report', (t) => {
+  const dir = tmpDir(t), out = path.join(dir, 'out');
+  const r = run(dir, writeJson(path.join(dir, 'song.json'), synthSong()), out, ['--emit', 'mid'], [['kill.mjs', KILL_ON_MID]]);
+  assert.equal(r.signal, 'SIGKILL', r.stderr);
+  assert.deepEqual(r.files, ['lint.json', 'report.json', 'song.it', 'song.wav']);
+  assert.equal(r.report.ok, true);
+  assert.equal(r.report.admission.ok, true);
+  assert.ok(r.report.stats.peak > 0);
+  assert.equal(r.report.exports.mid.ok, false);
+  assert.match(r.report.exports.mid.reasons.join('\n'), /did not finish/);
+
+  // without the kill, the report carries the export's outcome
+  const done = run(dir, path.join(dir, 'song.json'), out, ['--emit', 'mid']);
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(done.report.exports.mid.ok, true);
+  assert.equal(done.report.exports.mid.file, 'song.mid');
+  assert.deepEqual(done.files, ['lint.json', 'report.json', 'song.it', 'song.mid', 'song.wav']);
 });

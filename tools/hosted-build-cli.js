@@ -26,7 +26,8 @@
  * `stats`, the route's switches, end and tail (or the loop's points).
  *
  * --emit adds exports of a song that built, each reported under `exports` in report.json; neither
- * changes the exit status:
+ * changes the exit status. report.json is written before the exports run, with each export as
+ * { ok: false, reasons: [...did not finish] }, and rewritten with each export's outcome:
  * - `mod`: song.mod, a 4-channel ProTracker module (tools/json2mod.js, from the hosted samples),
  *   written only when the song is eligible: an IT song of at most 4 channels that json2mod
  *   converts and tools/mod-check.js passes (tuning and images as ptplayer plays it). Otherwise
@@ -84,7 +85,8 @@ if (values.emit !== undefined && (!emit.length || emit.some((e) => !EXPORTS.incl
 const outDir = values.out ?? path.join(ROOT, 'build', 'hosted', path.basename(songFile, path.extname(songFile)));
 // Every file this CLI writes in outDir. A run removes them all before anything else, so no earlier
 // run's module, render, export or report can pass for this run's.
-const OUTPUTS = ['song.it', 'song.sid', 'song.wav', ...EXPORTS.map((kind) => `song.${kind}`), 'lint.json', 'report.json'];
+const REPORT_TMP = '.report.json.tmp';
+const OUTPUTS = ['song.it', 'song.sid', 'song.wav', ...EXPORTS.map((kind) => `song.${kind}`), 'lint.json', 'report.json', REPORT_TMP];
 for (const name of OUTPUTS) {
   try { fs.rmSync(path.join(outDir, name), { force: true }); } catch (e) { fail(`${outDir}: ${e.message}`); }
 }
@@ -207,27 +209,37 @@ const write = (name, bytes) => { fs.writeFileSync(path.join(outDir, name), bytes
 if (result.it) write('song.it', result.it);
 if (result.sid) write('song.sid', result.sid);
 if (result.render) write('song.wav', wavFile(result.render));
+// The reports go next to the build's files before any export runs, so a consumer always finds one;
+// report.json is then rewritten (whole, by a rename) with each export's outcome.
+const exportsOut = Object.fromEntries(emit.map((kind) => [kind, { ok: false,
+  reasons: [result.ok ? 'the export did not finish' : 'the build failed, so nothing was exported'] }]));
+const writeReport = () => {
+  fs.writeFileSync(path.join(outDir, REPORT_TMP), JSON.stringify({
+    ok: result.ok, errors: result.errors, ...(recipe ? { recipe } : {}),
+    admission: result.admission ? { ...admission, metrics: report?.metrics ?? null } : null,
+    stats: result.render ? stats : null,
+    ...(emit.length ? { exports: exportsOut } : {}),
+  }, null, 1));
+  fs.renameSync(path.join(outDir, REPORT_TMP), path.join(outDir, 'report.json'));
+  if (!written.includes('report.json')) written.push('report.json');
+};
+write('lint.json', JSON.stringify(result.lint, null, 1));
+writeReport();
 // The exports asked for: only of a song that built, and never a reason for the build to fail.
-const exportsOut = {}, exportLines = [];
+const exportLines = [];
 for (const kind of emit) {
   const file = `song.${kind}`;
-  const made = !result.ok ? { ok: false, reasons: ['the build failed, so nothing was exported'] }
-    : kind === 'mod' ? await exportMod(song, assets) : exportMidi(song, assets);
+  if (!result.ok) { exportLines.push(`${kind}: not written: ${exportsOut[kind].reasons.join('; ')}`); continue; }
+  const made = kind === 'mod' ? await exportMod(song, assets) : exportMidi(song, assets);
   const { buffer, ...rest } = made;
   if (made.ok) write(file, buffer);
   exportsOut[kind] = { ...rest, ...(made.ok ? { file } : {}) };
+  writeReport();
   exportLines.push(!made.ok ? `${kind}: not written: ${made.reasons.join('; ')}`
     : kind === 'mod' ? `mod: ${file} (${made.bytes} bytes, ${made.patterns} patterns, ${made.warnings.length} conversion notes, mod-check ok)`
       : `mid: ${file} (${made.bytes} bytes, ${made.report.tracks.length} instrument tracks, ${made.report.markers.length} markers, ` +
         `${made.report.dropped.length} dropped and ${made.report.approximated.length} approximated features)`);
 }
-write('lint.json', JSON.stringify(result.lint, null, 1));
-write('report.json', JSON.stringify({
-  ok: result.ok, errors: result.errors, ...(recipe ? { recipe } : {}),
-  admission: result.admission ? { ...admission, metrics: report?.metrics ?? null } : null,
-  stats: result.render ? stats : null,
-  ...(emit.length ? { exports: exportsOut } : {}),
-}, null, 1));
 
 console.log(`${outDir}: ${written.join(', ')}`);
 for (const line of exportLines) console.log(line);
