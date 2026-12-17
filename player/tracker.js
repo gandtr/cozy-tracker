@@ -1633,10 +1633,14 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       $('convertCancel').focus?.();
       return;
     }
+    const limit = moduleLimits().jsonLimit;
     showConvert(`${file} plays as it is. Convert it to a song you can edit? Its patterns, samples and instruments ` +
-      `become song JSON in this page (about ${mibText(plan.estimate)} MiB; nothing is uploaded), and what the song ` +
-      'format cannot hold is listed before you edit. Playback stops and mute and solo reset. ⬇ json or ⬇ .it then ' +
-      'saves the song; the module file itself is not changed.', { go: true });
+      `become song JSON in this page (an estimated ${mibText(plan.estimate)} MiB; nothing is uploaded), and what the song ` +
+      'format cannot hold is listed before you edit. ' +
+      (plan.estimate > limit ? `The estimate is over the ${mibText(limit)} MiB a song file can have here: the conversion ` +
+        'measures the song and, if it is over, says so and leaves the module as it is. ' : '') +
+      'Playback stops and mute and solo reset when the song opens. ⬇ json or ⬇ .it then saves the song; the module ' +
+      'file itself is not changed.', { go: true });
     $('convertGo').focus?.();
   }
   // Convert the open .it module and open the song for editing. Resolves true when it opened.
@@ -1646,13 +1650,23 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     const file = b.name.split('/').pop();
     showConvert(`converting ${file}…`);
     return loadRequest(async (current, replaces) => {
-      const job = (converter ??= createModuleConverter()).convert(b.buf, moduleLimits());
-      conversion = job;
-      let r;
-      try { r = await job.promise; } finally { if (conversion === job) conversion = null; }
-      if (!current()) return false;
+      // Cancellable (Cancel, or a newer load) until the song is the open document: the worker's
+      // job while it converts, then the compile before openSong commits. Until then nothing of
+      // the module, its playback or its mute and solo state has changed.
+      const handle = { job: null, cancelled: false, cancel() { this.cancelled = true; this.job?.cancel(); } };
+      conversion = handle;
+      try {
+        return await convertTask(handle, () => current() && !handle.cancelled, replaces);
+      } finally {
+        if (conversion === handle) conversion = null;
+        if (current() && handle.cancelled) $('meta').textContent = `conversion of ${file} cancelled`;
+      }
+    });
+    async function convertTask(handle, live, replaces) {
+      handle.job = (converter ??= createModuleConverter()).convert(b.buf, moduleLimits());
+      const r = await handle.job.promise;
+      if (!live()) return false;
       if (!r.ok) {
-        if (r.cancelled) { $('meta').textContent = `conversion of ${file} cancelled`; return false; }
         const why = `${file} ${r.errors.join(' ')}`;
         showConvert(why, { closeLabel: 'close' });
         $('convertCancel').focus?.();
@@ -1661,22 +1675,23 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       }
       let opened;
       try {
-        opened = await openSong(r.song, { name: file.replace(/\.it$/i, '') + '.json', current, replaces });
+        opened = await openSong(r.song, { name: file.replace(/\.it$/i, '') + '.json', current: live, replaces });
       } catch (e) { // converted, but the song did not compile: say so where the offer was
-        if (current()) showConvert(`${file} converted, but the song did not compile: ${e?.message ?? e}`, { closeLabel: 'close' });
+        if (live()) showConvert(`${file} converted, but the song did not compile: ${e?.message ?? e}`, { closeLabel: 'close' });
         throw e;
       }
       if (!opened) {
-        if (current()) $('convert').hidden = true; // replaces() refused it and said why
+        if (live()) $('convert').hidden = true; // replaces() refused it and said why
         return false;
       }
+      conversion = null; // committed: the song is open and the convert panel (Cancel with it) is gone
       editMode = true;
       syncStructureControls();
       syncCellInputs();
       updateEditState();
       showReport(file, r.report);
       return true;
-    });
+    }
   }
   function showReport(file, items) {
     $('reportHead').textContent = items.length
