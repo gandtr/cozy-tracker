@@ -20,16 +20,14 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { parseArgs } from 'util';
 import itwriter from '../vendor/itwriter/index.js';
-import { SectionScheduler, SectionRenderer, libopenmptRows } from '../player/adaptive-sections.js';
-import { RenderError, loadLib, dropLib, interactive, setCtl, SET_CHANNEL_MUTE } from './render-core.js';
-import { renderRoute } from './hosted/route.js';
+import { RenderError, loadLib, dropLib } from './render-core.js';
+import { renderRoute, openSections } from './hosted/route.js';
 import { manifestOf, adaptiveNotes } from './hosted/adaptive.js';
 import { resolveSample, ROOT } from './resolve-sample.js';
 import { assertSong } from './validate-song.js';
 import { itToSong } from './it2json.js';
-import { isMain, outputClash, songSampleFiles } from './cli.js';
+import { isMain, outputClash, songSampleFiles, parseCli, usageError } from './cli.js';
 
 const QUANTUM = 128; // the AudioWorklet render quantum, as the worklet and renderRoute render
 
@@ -76,14 +74,7 @@ function prepare(input) {
     const bytes = input.bytes instanceof Uint8Array ? input.bytes : null;
     if (!bytes || !bytes.length) throw new InputError('the module is empty');
     const manifest = input.manifest;
-    if (!object(manifest) || !object(manifest.sections)) throw new InputError('the manifest has no sections object');
-    if (manifest.layers !== undefined && !Array.isArray(manifest.layers)) throw new InputError('the manifest\'s layers is not an array');
-    for (const [name, r] of Object.entries(manifest.sections))
-      if (!Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1]) || r[0] < 0 || r[0] > r[1])
-        throw new InputError(`the manifest's section ${JSON.stringify(name)} is not [first, last] order positions`);
-    for (const [i, l] of (manifest.layers ?? []).entries())
-      if (!object(l) || !Array.isArray(l.channels) || !l.channels.every(Number.isInteger) || typeof (l.above ?? 0) !== 'number')
-        throw new InputError(`the manifest's layer ${i} is not { name, channels, above }`);
+    manifestErrors(manifest);
     let song = null;
     try { song = itToSong(bytes).song; } catch { /* not an IT module itwriter's reader takes: no song data */ }
     return { bytes, manifest, song, title: song?.title ?? null };
@@ -100,6 +91,39 @@ function prepare(input) {
     assertSong(compiled);
   } catch (e) { throw new InputError(`the song does not compile: ${e.message}`); }
   return { bytes: new Uint8Array(itwriter(compiled)), manifest, song, title: song.title ?? null };
+}
+
+/**
+ * Throws InputError for a manifest the web runtime refuses (CozyAdaptive.create's validateManifest in
+ * player/cozy-adaptive.js), with its wording: no sections, a section that is not
+ * [firstOrder, lastOrder] (integers, 0 <= first <= last), a loop naming no section, a layer without
+ * integer channels. Also refused: layers that are not a list, a layer that is not an object or
+ * whose `above` is not a number. With `orders` (the module's order count), a section reaching past
+ * the order list, as create refuses it once the module has loaded (checkOrders). Nothing loops over
+ * a range before this has passed.
+ */
+function manifestErrors(m, orders = null) {
+  if (!object(m)) throw new InputError('the manifest is not an object');
+  const names = object(m.sections) ? Object.keys(m.sections) : [];
+  if (!names.length) throw new InputError('manifest has no sections');
+  for (const name of names) {
+    const r = m.sections[name];
+    if (!Array.isArray(r) || r.length !== 2 || !r.every(Number.isInteger) || r[0] < 0 || r[1] < r[0])
+      throw new InputError(`manifest section ${name} must be [firstOrder, lastOrder]`);
+  }
+  if (m.loop != null && !Object.hasOwn(m.sections, m.loop)) throw new InputError(`manifest loop names unknown section: ${m.loop}`);
+  if (m.layers != null && !Array.isArray(m.layers)) throw new InputError('manifest layers must be a list');
+  for (const [i, layer] of (m.layers ?? []).entries()) {
+    if (!object(layer)) throw new InputError(`manifest layer ${i} must be { name, channels, above }`);
+    if (!Array.isArray(layer.channels) || !layer.channels.every((c) => Number.isInteger(c) && c >= 0))
+      throw new InputError(`manifest layer ${layer.name} needs integer channels`);
+    if (layer.above != null && typeof layer.above !== 'number') throw new InputError(`manifest layer ${layer.name} needs a number above`);
+  }
+  if (orders !== null) {
+    const past = names.filter((n) => m.sections[n][1] >= orders);
+    if (past.length) throw new InputError(`the module has ${orders} orders; manifest sections reach past them: ` +
+      past.map((n) => `${n} [${m.sections[n][0]}, ${m.sections[n][1]}]`).join(', '));
+  }
 }
 
 // The channels that can sound in the section [first, last] (null without song data): a channel with
@@ -167,14 +191,10 @@ async function moduleShape(bytes) {
 /**
  * One pass of section `name`, started the way a game starts it (a jump: a seek to its first row),
  * with `muted` channels muted, then `tailFrames` more after it wraps to its own start (the seek the
- * runtime makes when a section loops). The audible module and the muted probe are set up as
- * tools/hosted/route.js sets them up (the worklet's settings), and rendered in the worklet's
- * 128-frame quanta through SectionRenderer.
- *
- * The order ends come from the scheduler itself: SectionScheduler#_orderEnded is wrapped on this
- * instance (it decides whether a new row ends the playing order, counting pattern loops), and
- * SectionRenderer#_late marks the ends found after a chunk rather than on their frame. Both are
- * internal to player/adaptive-sections.js; the tests fail if they change.
+ * runtime makes when a section loops). The audible module and the muted probe are the ones
+ * renderRoute plays (openSections in tools/hosted/route.js, the worklet's settings), rendered in the
+ * worklet's 128-frame quanta through SectionRenderer. The order ends are the scheduler's own
+ * (SectionRenderer#onOrderEnd): a pattern loop going back does not end an order.
  *
  * Returns { audio, endFrame (the wrap's frame; null when the pass did not end within maxFrames),
  * wrapExact, ends: [{ order, frame, exact }] (each order end of the pass, the wrap's included),
@@ -184,50 +204,14 @@ async function renderPass(bytes, sections, name, muted, { rate, maxFrames, tailF
   const begun = performance.now();
   const lib = await loadLib();
   let exts = [], leftPtr = 0, rightPtr = 0, renderer = null;
-  const open = () => {
-    const filePtr = lib._malloc(bytes.length);
-    lib.HEAPU8.set(bytes, filePtr);
-    const ext = lib._openmpt_module_ext_create_from_memory(filePtr, bytes.length, 0, 0, 0, 0, 0, 0, 0);
-    lib._free(filePtr);
-    if (ext) exts.push(ext);
-    const mod = ext ? lib._openmpt_module_ext_get_module(ext) : 0;
-    if (!mod) throw new RenderError('load', 'libopenmpt could not load the module');
-    return { ext, mod };
-  };
   try {
-    const audible = open();
-    const setMute = interactive(lib, audible.ext, SET_CHANNEL_MUTE);
-    setCtl(lib, audible.mod, 'render.resampler.emulate_amiga', '1', 'load');
-    setCtl(lib, audible.mod, 'render.resampler.emulate_amiga_type', 'a1200', 'load');
-    const channels = lib._openmpt_module_get_num_channels(audible.mod);
-    lib._openmpt_module_set_repeat_count(audible.mod, -1);
-    lib._openmpt_module_set_render_param(audible.mod, 2, 100);
-    lib._openmpt_module_set_render_param(audible.mod, 3, 0);
-    const probe = open();
-    const probeMute = interactive(lib, probe.ext, SET_CHANNEL_MUTE);
-    if (!setMute || !probeMute) throw new RenderError('channels', 'this libopenmpt build has no channel mute');
-    for (let c = 0; c < channels; c++) probeMute(probe.ext, c, 1);
-    lib._openmpt_module_set_repeat_count(probe.mod, -1);
+    const opened = openSections(lib, bytes, rate, exts);
+    const { audible, setMute, channels, orders, scheduler } = opened;
+    renderer = opened.renderer;
     for (const c of muted) if (c < channels) setMute(audible.ext, c, 1);
-    const orders = lib._openmpt_module_get_num_orders(audible.mod);
-    const scheduler = new SectionScheduler(libopenmptRows(lib, audible.mod), orders);
-    renderer = new SectionRenderer(lib, audible.mod, probe.mod, scheduler, rate);
-
-    if (typeof scheduler._orderEnded !== 'function' || typeof renderer._late !== 'function')
-      throw new RenderError('internal', 'player/adaptive-sections.js no longer has SectionScheduler#_orderEnded and SectionRenderer#_late, which adaptive-check times orders with');
     const ends = [];
-    let late = false, endFrame = null, wrapExact = null, stopAt = Infinity;
-    const orderEnded = scheduler._orderEnded;
-    scheduler._orderEnded = function (prev, order, row) {
-      const ended = orderEnded.call(this, prev, order, row);
-      if (ended && endFrame === null) ends.push({ order: prev.order, frame: renderer.now, exact: !late });
-      return ended;
-    };
-    const lateStart = renderer._late;
-    renderer._late = function (...args) {
-      late = true;
-      try { return lateStart.apply(this, args); } finally { late = false; }
-    };
+    let endFrame = null, wrapExact = null, stopAt = Infinity;
+    renderer.onOrderEnd = (order, frame, exact) => { if (endFrame === null) ends.push({ order, frame, exact }); };
     renderer.onStart = (_start, onTime) => {
       if (endFrame !== null) return false;
       endFrame = renderer.now;
@@ -322,6 +306,7 @@ export async function checkAdaptive(input, options = {}) {
   if (t.maxWait !== null && !(typeof t.maxWait === 'number' && t.maxWait >= 0)) throw new InputError('maxWait must be a number of seconds');
   const { bytes, manifest, song, title } = prepare(input);
   const shape = await moduleShape(bytes);
+  manifestErrors(manifest, shape.orders); // before anything loops over a section's range
   const rate = t.rate;
   const elapsed = () => (performance.now() - begun) / 1000;
   const wallLeft = () => Math.max(0, t.maxWallSeconds * 1000 - (performance.now() - begun));
@@ -332,15 +317,10 @@ export async function checkAdaptive(input, options = {}) {
   // Song data only where it describes this module's order list.
   const songData = song && Array.isArray(song.order) && song.order.length === shape.orders ? song : null;
 
-  // ---- structure
-  const playable = names.filter((n) => manifest.sections[n][1] < shape.orders);
-  for (const n of names.filter((x) => !playable.includes(x)))
-    find('fail', 'structure', `section "${n}" [${manifest.sections[n].join(', ')}] reaches past the module's ${shape.orders} orders: the runtime ignores it, and a transition to it leaves silence`, { section: n });
-  const loopNamed = typeof manifest.loop === 'string';
-  const loopOk = loopNamed && Object.hasOwn(manifest.sections, manifest.loop);
-  if (manifest.loop !== undefined && !loopOk)
-    find('fail', 'structure', `loop ${JSON.stringify(manifest.loop)} names no section`);
-  const start = loopOk && playable.includes(manifest.loop) ? manifest.loop : playable[0] ?? null;
+  // ---- structure (manifestErrors refused sections past the order list and a loop naming no section)
+  const playable = names;
+  // Where CozyAdaptive.create starts: manifest.loop || the first section.
+  const start = manifest.loop || names[0];
   const inSection = new Set();
   for (const n of names) { const [a, b] = manifest.sections[n]; for (let o = a; o <= b; o++) inSection.add(o); }
   const orphans = [];
@@ -407,26 +387,35 @@ export async function checkAdaptive(input, options = {}) {
       if (pass.timedOut) find('warn', 'coverage', `section "${name}" at intensity ${level}: the wall clock ran out ${round(end / rate, 1)} s into the pass; its numbers cover that part`, { section: name, level });
       if (clipped) find('fail', 'coverage', `section "${name}" at intensity ${level}: ${clipped} clipped samples (peak ${round(peak, 3)})`, { section: name, level });
       if (silent) find('warn', 'coverage', `section "${name}" at intensity ${level} is effectively silent (RMS ${fmtDb(round(dB(rms), 1))} dBFS, below ${t.silenceDb})`, { section: name, level });
-      if (!timing.some((x) => x.section === name) && !pass.timedOut) {
-        // The order ends of the pass (or of the first maxPassSeconds of a pass that never wraps:
-        // a game's request still changes the section at the next order end).
+      if (!timing.some((x) => x.section === name)) {
+        // The order ends of the pass. A pass that did not wrap (a jump keeps the section inside
+        // itself, or the render stopped first) still has an order playing when it stopped: that
+        // order has lasted at least until then, so the wait is a lower bound, never a pass.
         const ended = pass.endFrame !== null;
+        const stoppedAt = round(pass.audio.frames / rate, 1);
         if (ended) passFrames.set(name, pass.endFrame);
-        else find('warn', 'wait', `section "${name}" did not come back to its start within ${t.maxPassSeconds} s (a jump keeps it inside itself): ` +
-          'transitions out of it were not rendered, and its order times cover that much of it', { section: name });
-        if (!pass.ends.length) {
-          timing.push({ section: name, ended, orders: 0 });
-          find('fail', 'wait', `section "${name}": no order ended within ${t.maxPassSeconds} s, so a game's request for a change would wait at least that long`, { section: name });
-        } else {
-          const marks = [0, ...pass.ends.map((e) => e.frame)];
-          const secs = pass.ends.map((e, i) => (e.frame - marks[i]) / rate);
-          const longest = Math.max(...secs), exact = pass.ends.every((e) => e.exact);
-          timing.push({ section: name, ended, orders: secs.length, distinctOrders: new Set(pass.ends.map((e) => e.order)).size,
-            shortest: round(Math.min(...secs)), mean: round(secs.reduce((a, b) => a + b, 0) / secs.length), longest: round(longest),
-            passSeconds: ended ? round(pass.endFrame / rate) : null, exact, orderSeconds: secs.map((x) => round(x)) });
-          if (!exact) find('warn', 'wait', `section "${name}": some order ends were found late (the probe could not follow the module), so its order times are approximate`, { section: name });
-          if (t.maxWait !== null && longest > t.maxWait)
-            find('fail', 'wait', `section "${name}": the longest order lasts ${round(longest, 2)} s, over --max-wait ${t.maxWait} s: a game can wait that long for a change`, { section: name });
+        const marks = [0, ...pass.ends.map((e) => e.frame)];
+        const secs = pass.ends.map((e, i) => (e.frame - marks[i]) / rate);
+        const done = secs.length ? Math.max(...secs) : 0;
+        const open = ended ? null : (pass.audio.frames - marks.at(-1)) / rate;
+        const worst = ended ? done : Math.max(done, open);
+        const exact = pass.ends.every((e) => e.exact);
+        timing.push({ section: name, ended, measured: ended, orders: secs.length, distinctOrders: new Set(pass.ends.map((e) => e.order)).size,
+          shortest: secs.length ? round(Math.min(...secs)) : null, mean: secs.length ? round(secs.reduce((a, b) => a + b, 0) / secs.length) : null,
+          longest: ended ? round(done) : null, atLeast: ended ? null : round(worst), openSeconds: ended ? null : round(open),
+          passSeconds: ended ? round(pass.endFrame / rate) : null, stoppedSeconds: ended ? null : stoppedAt, exact, orderSeconds: secs.map((x) => round(x)) });
+        if (!exact) find('warn', 'wait', `section "${name}": some order ends were found late (the probe could not follow the module), so its order times are approximate`, { section: name });
+        const why = pass.timedOut ? 'the wall clock ran out' : `it did not come back to its start within ${t.maxPassSeconds} s (a jump keeps it inside itself)`;
+        if (t.maxWait !== null && worst > t.maxWait) {
+          find('fail', 'wait', ended
+            ? `section "${name}": the longest order lasts ${round(done, 2)} s, over --max-wait ${t.maxWait} s: a game can wait that long for a change`
+            : `section "${name}": an order has lasted at least ${round(worst, 2)} s, over --max-wait ${t.maxWait} s (${why} ${stoppedAt} s into the pass, ` +
+              'with an order still playing): a game can wait at least that long for a change', { section: name });
+        } else if (!ended && !secs.length) {
+          find('fail', 'wait', `section "${name}": no order ended within ${stoppedAt} s (${why}), so a game's request for a change would wait at least that long`, { section: name });
+        } else if (!ended) {
+          find('warn', 'wait', `section "${name}": its wait was not measured, at least ${round(worst, 2)} s: ${why} ${stoppedAt} s into the pass, ` +
+            'with an order still playing; transitions out of it were not rendered', { section: name });
         }
       }
       if (level === top && pass.endFrame !== null && pass.audio.frames > pass.endFrame) {
@@ -452,33 +441,47 @@ export async function checkAdaptive(input, options = {}) {
     const known = lead.every((n) => passFrames.has(n));
     if (!known) { transitions.push({ ...row, status: 'skipped', reason: 'a section before the seam has no measured pass' }); continue; }
     const leadFrames = lead.reduce((n, s) => n + passFrames.get(s), 0);
-    // The via pass may start without a seek, so its length can differ from the measured one: leave room.
-    // The render stops a seam window after the measured passes; a via pass that started without a
-    // seek can run longer than its measured pass, so a route that falls short is rendered again
-    // with room to spare.
+    // The route is rendered to a seam window past the measured passes. A pass in a route can run
+    // longer than measured after a seek (a bridge that inherits the speed `from` set, say), so a
+    // route that falls short is rendered again with twice the frames, up to maxPassSeconds for each
+    // pass before the seam, within the audio budget.
     const tight = leadFrames + window + 2 * QUANTUM;
+    const cap = lead.length * Math.round(t.maxPassSeconds * rate) + window + 2 * QUANTUM;
     if (!stopped && transitionSeconds + tight / rate > t.maxSeconds) stopped = `audio budget (--max-seconds ${t.maxSeconds})`;
     if (stopped) { transitions.push({ ...row, status: 'skipped', reason: stopped }); continue; }
     const steps = [...lead, p.to].map((section) => ({ section, repeats: 1, intensity: 1 }));
-    let r;
+    let r, outcome, maxFrames = Math.min(tight, cap);
     try {
-      for (const maxFrames of [tight, tight + Math.ceil(leadFrames / 2) + rate]) {
+      for (;;) {
         r = await renderRoute(bytes, manifest, { steps, ending: 'ring-out', tailSeconds: 0 }, { rate, maxFrames, deadline: wallLeft() });
         transitionSeconds += r.frames / rate;
         const last = r.stats.switches[steps.length - 1];
-        if (r.timedOut || (last && r.frames >= Math.min(last.frame + window, r.stats.endFrame ?? Infinity))) break;
+        if (r.timedOut) outcome = 'wall clock';
+        else if (last && r.frames >= Math.min(last.frame + window, r.stats.endFrame ?? Infinity)) outcome = 'arrived';
+        else if (!r.truncated) outcome = 'never'; // the route ended without reaching it
+        else if (maxFrames >= cap) outcome = 'limit';
+        else if (transitionSeconds + Math.min(cap, 2 * maxFrames) / rate > t.maxSeconds) outcome = 'budget';
+        else { maxFrames = Math.min(cap, 2 * maxFrames); continue; }
+        break;
       }
     } catch (e) {
       transitions.push({ ...row, status: 'error', error: e.message });
       find('fail', 'transition', `${pathName(p)}: the render failed: ${e.message}`, row);
       continue;
     }
-    const switches = r.stats.switches;
-    if (switches.length < steps.length) {
-      transitions.push({ ...row, status: r.timedOut ? 'skipped' : 'error', reason: r.timedOut ? 'wall clock' : undefined, error: r.timedOut ? undefined : 'the target section never started' });
-      if (!r.timedOut) find('fail', 'transition', `${pathName(p)}: ${p.to} never started within ${round(r.frames / rate, 1)} s`, row);
+    if (outcome === 'budget') stopped = `audio budget (--max-seconds ${t.maxSeconds})`;
+    if (outcome !== 'arrived' && outcome !== 'never') {
+      const reason = outcome === 'limit' ? `did not arrive within ${round(cap / rate, 1)} s (${t.maxPassSeconds} s for each pass before it)` : outcome === 'budget' ? stopped : 'wall clock';
+      transitions.push({ ...row, status: 'skipped', reason });
+      if (outcome === 'limit') find('warn', 'transition', `${pathName(p)}: ${p.to} did not start within ${round(cap / rate, 1)} s, the limit for ${lead.length} pass${lead.length > 1 ? 'es' : ''} before it; not checked`, row);
       continue;
     }
+    if (outcome === 'never') {
+      transitions.push({ ...row, status: 'error', error: `the route ended after ${round(r.frames / rate, 1)} s without starting ${p.to}` });
+      find('fail', 'transition', `${pathName(p)}: ${p.to} never starts: the module stopped after ${round(r.frames / rate, 1)} s without reaching it`, row);
+      continue;
+    }
+    const switches = r.stats.switches;
     // A seam's level change is judged against the one the `from` section makes at its own wrap: a
     // section that ends quietly before a loud downbeat makes that jump every time it loops.
     const seams = switches.slice(1, steps.length).map((s, i) => {
@@ -512,10 +515,11 @@ export async function checkAdaptive(input, options = {}) {
   if (skipped.length) find('warn', 'transition', `${skipped.length} of ${transitions.length} transition paths were not checked (${[...new Set(skipped.map((x) => x.reason))].join('; ')}); they are listed under "not checked"`);
   if (skippedCoverage) find('warn', 'coverage', `${skippedCoverage} section passes were not rendered (wall clock); they are listed under "not checked"`);
 
+  const checked = coverage.filter((c) => c.status === 'checked' || c.status === 'partial').length + timing.filter((x) => x.measured).length + wraps.length +
+    transitions.filter((x) => x.status === 'checked').length;
+  if (!checked) find('fail', 'summary', 'no check ran: nothing was rendered, so nothing about this song is known');
   const failed = findings.filter((f) => f.severity === 'fail').length;
   const warnings = findings.filter((f) => f.severity === 'warn').length;
-  const checked = coverage.filter((c) => c.status === 'checked' || c.status === 'partial').length + timing.filter((x) => x.orders).length + wraps.length +
-    transitions.filter((x) => x.status === 'checked').length;
   return {
     title, rate, thresholds: { silenceDb: t.silenceDb, jumpDb: t.jumpDb, seamMs: t.seamMs, clickMin: t.clickMin, clickRatio: t.clickRatio,
       maxWait: t.maxWait, maxSeconds: t.maxSeconds, maxWallSeconds: t.maxWallSeconds, maxPassSeconds: t.maxPassSeconds },
@@ -523,7 +527,7 @@ export async function checkAdaptive(input, options = {}) {
     manifest: { sections: manifest.sections, layers: layers.map((l) => ({ name: l.name, channels: l.channels, above: l.above ?? 0 })), loop: manifest.loop ?? null },
     start, levels: levelsList, bridges, bridgeRule: BRIDGE_RULE,
     coverage, timing, wraps, transitions,
-    structure: { orphanOrders: orphans, unreachable, firstRowNotes, loop: loopOk || manifest.loop === undefined ? null : `${JSON.stringify(manifest.loop)} names no section` },
+    structure: { orphanOrders: orphans, unreachable, firstRowNotes },
     findings,
     summary: { checked, failed, warnings, notes: findings.filter((f) => f.severity === 'note').length,
       skipped: skipped.length + skippedCoverage, renderedSeconds: round(coverageSeconds + transitionSeconds, 1),
@@ -589,10 +593,14 @@ export function formatReport(r, { source } = {}) {
   lines.push('');
   lines.push('wait: the change happens when the playing order ends, so the longest order is the worst wait');
   for (const x of r.timing) {
-    if (!x.orders) { lines.push(`  ${pad(x.section, width)} no order ended: not measured`); continue; }
+    if (!x.measured) {
+      lines.push(`  ${pad(x.section, width)} ${String(x.orders).padStart(3)} order${x.orders === 1 ? ' ' : 's'} ended  wait not measured, at least ${x.atLeast.toFixed(2)} s ` +
+        `(an order still playing when the render stopped at ${x.stoppedSeconds} s)${r.thresholds.maxWait !== null && x.atLeast > r.thresholds.maxWait ? '  OVER --max-wait' : ''}`);
+      continue;
+    }
     lines.push(`  ${pad(x.section, width)} ${String(x.orders).padStart(3)} order${x.orders === 1 ? ' ' : 's'}  shortest ${x.shortest.toFixed(2)} s  ` +
       `mean ${x.mean.toFixed(2)} s  longest ${x.longest.toFixed(2)} s${r.thresholds.maxWait !== null && x.longest > r.thresholds.maxWait ? '  OVER --max-wait' : ''}` +
-      `${x.exact ? '' : '  (approximate)'}${x.ended ? '' : '  (never wraps)'}`);
+      `${x.exact ? '' : '  (approximate)'}`);
   }
   lines.push('');
   lines.push(`seams, every layer sounding: level over ${r.thresholds.seamMs} ms each side (a transition's change is judged beyond the one its`);
@@ -637,12 +645,8 @@ const USAGE = `Usage: node tools/adaptive-check.js <song.json | module.it [manif
   --json [file|-]     the structured result to a file, or to stdout (- or no value)
   --strict            warnings fail too`;
 
-// Usage and input errors exit 2 (1 means a check failed), so the CLI parses its own arguments
-// the way parseCli does (util.parseArgs, strict) but with that exit code.
-function usage(message) {
-  console.error(message ? `${message}\n${USAGE}` : USAGE);
-  process.exit(2);
-}
+// Usage and input errors exit 2: 1 means a check failed.
+const usage = (message) => usageError(USAGE, message, 2);
 
 const number = (v, name) => {
   if (v === undefined) return undefined;
@@ -653,14 +657,10 @@ const number = (v, name) => {
 
 async function main() {
   const args = process.argv.slice(2).map((a, i, all) => (a === '--json' && (i === all.length - 1 || all[i + 1].startsWith('--')) ? '--json=-' : a));
-  let parsed;
-  try {
-    parsed = parseArgs({ args, allowPositionals: true, strict: true, options: {
-      'max-wait': { type: 'string' }, via: { type: 'string', multiple: true }, 'max-seconds': { type: 'string' }, 'max-wall': { type: 'string' },
-      'silence-db': { type: 'string' }, 'jump-db': { type: 'string' }, click: { type: 'string' }, json: { type: 'string' }, strict: { type: 'boolean' },
-      help: { type: 'boolean', short: 'h' } } });
-  } catch (e) { return usage(e.message); }
-  const { values: v, positionals } = parsed;
+  const { values: v, positionals } = parseCli(USAGE, {
+    'max-wait': { type: 'string' }, via: { type: 'string', multiple: true }, 'max-seconds': { type: 'string' }, 'max-wall': { type: 'string' },
+    'silence-db': { type: 'string' }, 'jump-db': { type: 'string' }, click: { type: 'string' }, json: { type: 'string' }, strict: { type: 'boolean' },
+    help: { type: 'boolean', short: 'h' } }, args, 2);
   if (v.help) { console.log(USAGE); return; }
   if (!positionals.length) usage();
   if (positionals.length > 2) usage('expected one song, or one module and at most one manifest');
@@ -711,6 +711,8 @@ async function main() {
       console.log(`${jsonOut} (the full result)`);
     }
   }
+  // Set the status and let the process end: process.exit() right after a large write to a pipe
+  // can cut the output short.
   process.exitCode = result.summary.failed || (v.strict && result.summary.warnings) ? 1 : 0;
 }
 

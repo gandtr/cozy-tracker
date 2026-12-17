@@ -37,19 +37,33 @@ starts on the frame the runtime starts it, and with the runtime's audio.
    scheduler itself while it renders the pass: tempo and speed changes, row delays and pattern
    loops are counted as they play (a pattern loop going back does not end an order). For each
    section the report gives the number of orders played in one pass and the shortest, mean and
-   longest order in seconds. With `--max-wait` a longer worst case fails the check.
+   longest order in seconds. With `--max-wait` a longer worst case fails the check. A pass that
+   stops before it wraps (a jump keeps the section inside itself, past 300 s, or the wall clock
+   ran out) stops with an order still playing. That order has lasted at least until then: it
+   fails `--max-wait` once that is over the limit, and otherwise the wait is reported as not
+   measured, at least so many seconds (a warning, never a pass).
 3. **Seams.** Each section's own wrap (its last order back to its first, as it loops), and
    transitions between sections, are rendered with every layer sounding (intensity 1). A
    transition plays one whole pass of `from` (and of a bridge, when it goes through one) and the
-   start of `to`, as `{ jump: from, queue: [via, to] }`. At each seam the report gives the frame
+   start of `to`, as `{ jump: from, queue: [via, to] }`. The render is first limited to the
+   passes as measured plus a seam window. A pass can run longer inside a route than after a seek:
+   a bridge the module reaches by its own jump keeps the speed the section before it set. So a
+   route that falls short is rendered again with twice the frames, up to 300 s for each pass
+   before the seam and within the audio budget. A route that still has not arrived is listed as
+   not checked (did not arrive within the limit). One whose module stops without arriving fails
+   (never arrives). At each seam the report gives the frame
    and time of the switch, whether the scheduler made it on its boundary frame (`exact`), the
    level on each side, and the discontinuity at the seam sample.
-4. **Structure.** Orders that belong to no section (the runtime never plays them). Sections that
-   reach past the module's order list (the runtime ignores them, and a transition to one leaves
-   silence). A `loop` that names no section (module and manifest input; a song with one does not
-   compile). Sections no transition reached, when every path into them was rendered and failed.
+4. **Structure.** Orders that belong to no section (the runtime never plays them). Sections no transition reached, when every path into them was rendered and failed.
    First rows that leave a sounding channel without a note or cut (the `json2it` manifest note,
    from `adaptiveNotes` in [tools/hosted/adaptive.js](../tools/hosted/adaptive.js)).
+
+A manifest that `CozyAdaptive.create` refuses is an input error (exit 2), refused in the
+runtime's words before anything is rendered: no sections, a section that is not
+`[firstOrder, lastOrder]` (integers, first at most last), a section reaching past the module's
+order list, a `loop` that names no section, a layer without integer channels. A song with any of
+these does not compile in the first place. A check in which nothing ran (every pass skipped)
+fails.
 
 ### Which transitions, and in what order
 
@@ -143,19 +157,22 @@ Measured from renders only: nothing was listened to, and these numbers do not ju
   paths that crossed it.
 - Exit status: 0 when nothing failed, 1 when a check failed (or a warning, with `--strict`), 2 on a
   usage or input error (an unknown option, a file that cannot be read, a song without an adaptive
-  block, a song that does not compile, a module without its manifest).
+  block, a song that does not compile, a module without its manifest, a manifest the runtime
+  refuses).
 
 What fails: clipped samples in a pass, a pass or transition that could not be rendered, a
-transition whose target never started, a longest order over `--max-wait`, a section in which no
-order ends within 300 s, a section past the order list, a `loop` that names no section, and a
-section no rendered path reached. What warns: a silent pass, a level jump or click at a seam, a
-switch that was not exact, orders in no section, a section that never comes back to its start,
-and paths or passes left unchecked.
+transition whose target never starts, an order over `--max-wait` (finished, or still playing
+when the render stopped), a section in which no order ends before the render stops, a section no
+rendered path reached, and a check in which nothing ran. What warns: a silent pass, a level jump
+or click at a seam, a switch that was not exact, orders in no section, a wait that was not
+measured, and paths or passes left unchecked (a route that did not arrive within its limit
+included).
 
 ### The JSON result
 
 `--json` writes everything the report shows, and more: `coverage` (one entry per section and
-level, with the muted channels), `timing` (with each order's seconds in `orderSeconds`), `wraps`,
+level, with the muted channels), `timing` (each order's seconds in `orderSeconds`; `measured` false, `longest` null and
+`atLeast` the lower bound for a pass that stopped with an order playing), `wraps`,
 `transitions` (each with its `seams` and `status`: `checked`, `skipped` with a `reason`, or `error`),
 `structure`, `findings` (`severity`, `check`, `message` and the sections concerned), `summary`,
 `thresholds`, and `listened: false`. Levels of digital silence (minus infinity dBFS) are `null`
@@ -181,8 +198,8 @@ in JSON. `checkAdaptive(songOrModule, options)` in the same file returns the sam
   loop export ([tools/hosted/route.js](../tools/hosted/route.js) `renderLoop`) checks that case
   for the loop section.
 - **Transitions out of a section that never wraps.** A section that a jump keeps inside itself
-  never ends its pass, so `renderRoute` cannot leave it. Its order times are measured, but paths
-  out of it are listed as not checked.
+  never ends its pass, so `renderRoute` cannot leave it. Its finished orders are timed and its
+  wait is a lower bound, and paths out of it are listed as not checked.
 - **The Godot wrapper.** It polls the position once per frame and does not count pattern loops
   ([adaptive-sections.md](adaptive-sections.md), Limits), so its switches can land later than
   the ones measured here.

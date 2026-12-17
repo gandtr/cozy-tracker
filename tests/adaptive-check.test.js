@@ -127,11 +127,55 @@ test('a section a jump keeps inside itself: its order times are measured, transi
   const r = await checkAdaptive(s, { maxPassSeconds: 5 });
   const loop = r.timing.find((x) => x.section === 'loop');
   assert.equal(loop.ended, false);
-  assert.equal(loop.longest, 0.96);
-  assert.ok(loop.orders >= 5);
-  assert.ok(findings(r, 'warn', 'wait').some((f) => f.section === 'loop' && /did not come back to its start within 5 s/.test(f.message)));
+  assert.equal(loop.measured, false);
+  assert.equal(loop.longest, null, 'an order was still playing: the longest is not known');
+  assert.ok(loop.atLeast >= 0.96 - 1e-9 && loop.atLeast <= 0.961, `${loop.atLeast}`);
+  assert.ok(loop.orders >= 4);
+  assert.ok(findings(r, 'warn', 'wait').some((f) => f.section === 'loop' && /wait was not measured, at least 0\.96 s: it did not come back to its start within 5 s/.test(f.message)));
   assert.deepEqual(r.transitions.map((x) => [x.from, x.to, x.status]), [['a', 'loop', 'checked'], ['loop', 'a', 'skipped']]);
   assert.equal(r.summary.failed, 0);
+});
+
+test('--max-wait fails an order still playing when the render stopped, once it has lasted longer', async () => {
+  // b's second order is 64 rows (7.68 s); passes stop after 5 s, inside it
+  const s = song([held(8, chord), held(8, chord), held(64, chord)], { layers: [], sections: { a: [0, 0], b: [1, 2] }, loop: 'a' });
+  const over = await checkAdaptive(s, { maxWait: 3, maxPassSeconds: 5 });
+  const b = over.timing.find((x) => x.section === 'b');
+  // the render stops a little past 5 s (the top level renders a seam window more): about 4.04 s into the 7.68 s order
+  assert.deepEqual([b.measured, b.orders, b.longest], [false, 1, null]);
+  assert.ok(b.atLeast >= 4.04 && b.atLeast < 4.1 && b.openSeconds === b.atLeast, JSON.stringify(b));
+  assert.deepEqual(findings(over, 'fail').map((f) => [f.check, f.section]), [['wait', 'b']]);
+  assert.match(findings(over, 'fail')[0].message, /an order has lasted at least 4\.0\d+ s, over --max-wait 3 s/);
+  // under the limit so far: not a pass either, a wait that was not measured
+  const under = await checkAdaptive(s, { maxWait: 5, maxPassSeconds: 5 });
+  assert.equal(under.summary.failed, 0);
+  assert.ok(findings(under, 'warn', 'wait').some((f) => f.section === 'b' && /wait was not measured, at least 4\.0\d+ s/.test(f.message)));
+  assert.match(formatReport(under), /b +1 order  ended  wait not measured, at least 4\.0\d+ s/);
+});
+
+test('a bridge the module reaches by its own jump inherits the speed: the route is rendered until it arrives', async () => {
+  // explore (order 2) sets speed 48 and jumps to order 0, bridge's first row: the runtime adopts that
+  // arrival without a seek, so bridge plays at speed 48 (7.68 s), though after a seek it lasts 0.96 s.
+  const fade = { 7: { vol: 'v00' } };
+  const s = song([
+    { rows: 8, channels: [{ 0: { note: 'C-4', instrument: 0, vol: 'v32' }, ...fade }] },
+    { rows: 8, channels: [{ 0: { note: 'C-4', instrument: 0, vol: 'v32', fx: 'A06' }, ...fade }] },
+    { rows: 8, channels: [{ 0: { note: 'C-4', instrument: 0, vol: 'v32', fx: 'A30' }, 7: { vol: 'v00', fx: 'B00' } }] },
+  ], { layers: [], sections: { bridge: [0, 0], combat: [1, 1], explore: [2, 2] }, loop: 'explore' });
+  const r = await checkAdaptive(s);
+  assert.equal(r.timing.find((x) => x.section === 'bridge').passSeconds, 0.96);
+  const ebc = r.transitions.find((x) => x.from === 'explore' && x.via === 'bridge' && x.to === 'combat');
+  assert.equal(ebc.status, 'checked');
+  assert.deepEqual(ebc.seams.map((x) => [x.to, x.seconds]), [['bridge', 7.68], ['combat', 15.36]]);
+  assert.equal(r.summary.failed, 0, JSON.stringify(findings(r, 'fail')));
+});
+
+test('a check in which nothing ran fails', async () => {
+  const s = song([held(8, chord), held(8, chord)], { layers: [], sections: { a: [0, 0], b: [1, 1] }, loop: 'a' });
+  const r = await checkAdaptive(s, { maxWallSeconds: 0 });
+  assert.equal(r.summary.checked, 0);
+  assert.ok(findings(r, 'fail', 'summary').some((f) => /no check ran/.test(f.message)));
+  assert.ok(r.coverage.every((c) => c.status === 'skipped'));
 });
 
 test('an order in no section is found', async () => {
@@ -142,14 +186,25 @@ test('an order in no section is found', async () => {
   assert.equal(findings(r, 'warn').length, 1, JSON.stringify(r.findings));
 });
 
-test('a module and manifest: a loop that names no section and a section past the order list fail; first rows are noted', async () => {
+test('a module and manifest: a manifest the runtime refuses is an input error; first rows are noted', async () => {
   const s = song([held(8, chord), held(8, [null, 'G-4', null])], { layers: [], sections: { a: [0, 0], b: [1, 1] } });
   const bytes = new Uint8Array(itwriter({ ...s, samples: s.samples.map(resolveSample) }));
-  const r = await checkAdaptive({ bytes, manifest: { layers: [], sections: { a: [0, 0], b: [1, 1], far: [5, 6] }, loop: 'nope' } });
-  assert.deepEqual(findings(r, 'fail', 'structure').map((f) => f.message.slice(0, 40)).sort(),
-    ['loop "nope" names no section', 'section "far" [5, 6] reaches past the mo']);
+  // CozyAdaptive.create's own refusals, in its words, before anything loops over a range
+  const refused = async (manifest, message) => {
+    const begun = performance.now();
+    await assert.rejects(checkAdaptive({ bytes, manifest }), (e) => e instanceof InputError && message.test(e.message));
+    assert.ok(performance.now() - begun < 2000, 'refused at once');
+  };
+  await refused({ sections: {} }, /^manifest has no sections$/);
+  await refused({ layers: [] }, /^manifest has no sections$/);
+  await refused({ sections: { a: [0, 4294967295] } }, /the module has 2 orders; manifest sections reach past them: a \[0, 4294967295\]/);
+  await refused({ sections: { a: [0, 0], far: [5, 6] } }, /reach past them: far \[5, 6\]/);
+  await refused({ sections: { a: [1, 0] } }, /manifest section a must be \[firstOrder, lastOrder\]/);
+  await refused({ sections: { a: [0, 0.5] } }, /manifest section a must be/);
+  await refused({ sections: { a: [0, 0] }, loop: 'nope' }, /manifest loop names unknown section: nope/);
+  await refused({ sections: { a: [0, 0] }, layers: [{ name: 'x', channels: [-1] }] }, /manifest layer x needs integer channels/);
+  const r = await checkAdaptive({ bytes, manifest: { layers: [], sections: { a: [0, 0], b: [1, 1] }, loop: null } });
   assert.equal(r.start, 'a', 'with no loop section the runtime starts at the first section');
-  assert.ok(r.coverage.every((c) => c.section !== 'far'));
   // b's first row leaves channels 0 and 2 ringing on from a
   assert.equal(r.structure.firstRowNotes.length, 1);
   assert.match(r.structure.firstRowNotes[0].message, /section "b" starts at O1: its first row has no note or cut on channels 0, 2/);
@@ -214,11 +269,37 @@ test('the CLI: text report, --json, --strict and exit codes', async () => {
     assert.equal(run().status, 2);
     assert.equal(run(path.join(dir, 'missing.json')).status, 2);
     assert.equal(run(clean, '--via', 'nowhere').status, 2);
+    // a sidecar the runtime refuses (no sections) is an input error, not a pass with zero checks
+    const empty = path.join(dir, 'empty.cozy.json');
+    fs.writeFileSync(empty, '{"sections":{}}');
+    p = run(fileURLToPath(new URL('../demos/iron_lantern.it', import.meta.url)), empty);
+    assert.equal(p.status, 2);
+    assert.match(p.stderr, /manifest has no sections/);
     const plain = path.join(dir, 'plain.json');
     fs.writeFileSync(plain, JSON.stringify(song([held(8, chord)], undefined)));
     p = run(plain);
     assert.equal(p.status, 2);
     assert.match(p.stderr, /no adaptive block/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--json through a pipe arrives whole, past 64 KiB', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'adaptive-check-'));
+  try {
+    const names = ['bridge', ...Array.from({ length: 11 }, (_, i) => `s${i}`)];
+    const file = path.join(dir, 'many.json');
+    fs.writeFileSync(file, JSON.stringify(song(names.map(() => held(2, chord)), { layers: [],
+      sections: Object.fromEntries(names.map((n, i) => [n, [i, i]])), loop: 's0' })));
+    const reader = 'let n=0,t="";process.stdin.setEncoding("utf8");process.stdin.on("data",(d)=>{t+=d;n+=Buffer.byteLength(d)});' +
+      'process.stdin.on("end",()=>{const r=JSON.parse(t);console.log(n,r.transitions.length)})';
+    const q = (x) => `'${x.replace(/'/g, `'\\''`)}'`;
+    const p = spawnSync('/bin/sh', ['-c', `${q(process.execPath)} ${q(TOOL)} ${q(file)} --json | ${q(process.execPath)} -e ${q(reader)}`], { encoding: 'utf8' });
+    assert.equal(p.status, 0, p.stderr);
+    const [bytes, paths] = p.stdout.trim().split(' ').map(Number);
+    assert.ok(bytes > 65536, `${bytes} bytes`);
+    assert.equal(paths, 11 * 12 + 11 * 10);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
