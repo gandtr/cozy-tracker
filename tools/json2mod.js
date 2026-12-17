@@ -20,7 +20,7 @@ import fs from 'fs';
 import path from 'path';
 import { resolveSample, ROOT } from './resolve-sample.js';
 import { assertSong } from './validate-song.js';
-import { planSample, renderSample, forwardLoops, singleCycle, PERIODS, PAL_CLOCK, TOP_NOTE, LOOP_TOL, LOOP_MAX } from './mod-samples.js';
+import { planSample, renderSample, forwardLoops, singleCycle, PERIODS, PAL_CLOCK, TOP_NOTE, LOOP_TOL, LOOP_MAX, RESYNTH_WORK } from './mod-samples.js';
 import { noteUsage, convertPattern, splitPattern, chunkStarts, playbackPath, mergeStates, usesFlow, loopPlan, compareFlow, flowLoops } from './mod-patterns.js';
 import { splitLoops, worstImage, waveLoop, LIMIT_DB, SPAN, KEPT, TOL_CENTS, MAX_TOL } from './mod-copies.js';
 import { parseMod, soundingPeriods, imageDb, modPath } from './mod-check.js';
@@ -99,6 +99,7 @@ export function songToMod(json, { samples: given } = {}) {
   if (whole.size && modWaves === 'copies')
     warn(`multi-cycle waves kept in one retuned copy to stay within 31 samples: ${[...whole].map((i) => resolved.samples[i].name).join(', ')}`);
   let song, splits, sel, use, samples;
+  const budget = { left: RESYNTH_WORK };     // every render below spends from it (renderSample)
   for (;;) {
     ({ song, splits, sel } = splitLoops(resolved, spans, tol, usage, loopTol, whole, !!modWaves));
     const origin = sel?.origin ?? song.samples.map((_, i) => i);
@@ -114,7 +115,8 @@ export function songToMod(json, { samples: given } = {}) {
       plan.loopMax = loopMax;
       plan.itVolume = s.volume ?? 64;
       plan.volume = common ? common[0] : plan.itVolume;
-      const out = { name: s.name, used, lo: use.lo[i], hi: use.hi[i], top, plan, ...renderSample(s, plan) };
+      // an unnamed sample is named by its index in errors
+      const out = { name: s.name, used, lo: use.lo[i], hi: use.hi[i], top, plan, ...renderSample(s.name ? s : { ...s, name: `samples[${origin[i]}]` }, plan, budget) };
       if (singleCycle(s)) out.image = worstImage(out, [...use.notes[i]]);
       return out;
     });
@@ -304,7 +306,7 @@ export function songToMod(json, { samples: given } = {}) {
     const per = Math.max(0, ...(all.get(i + 1) ?? []));
     if (!s.used || !s.plan.lowRate || !per || PAL_CLOCK / per >= s.plan.lowRate) return;
     s.plan.lowRate = PAL_CLOCK / per;
-    Object.assign(s, renderSample(song.samples[i], s.plan));
+    Object.assign(s, renderSample(song.samples[i], s.plan, budget));
     s.image = worstImage(s, [...use.notes[i]]);
     capped = true;
     // under 16 kHz plus f0 even the fundamental alone images
