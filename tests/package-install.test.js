@@ -216,6 +216,17 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
     run('cozy-adaptive-check', ['adaptive.json']);
   });
 
+  test('cozy-adaptive-check --runtime godot', () => {
+    assert.match(run('cozy-adaptive-check', ['adaptive.json', '--runtime', 'godot']), /godot runtime/);
+  });
+
+  test('cozy-listen: status and a review folder under ./build, with the ledger in the working directory', () => {
+    // No ledger yet and nothing heard: status reports the song as never heard and still exits 0 without --require.
+    assert.match(run('cozy-listen', ['status', 'adaptive.json']), /never heard/);
+    run('cozy-listen', ['review', 'adaptive.json', '--max-seconds', '40']);
+    assert.ok(fs.existsSync(path.join(project, 'build', 'review', 'adaptive', 'index.html')));
+  });
+
   test('cozy-loudness', () => {
     // Two unrelated cues differ by more than the default ±2 LU, which loudness reports as outliers (exit 1).
     assert.match(run('cozy-loudness', ['build/song.it', 'build/tone.it', '--tolerance', '20']), /LUFS/);

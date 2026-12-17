@@ -25,6 +25,20 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
   `cozy-tracker/schema/*`. See [docs/schema.md](docs/schema.md).
 - `examples/adaptive-starter/`: a small browser scene with its adaptive cue, the cue's generator
   and the built files.
+- `cozy-listen` (`tools/listen.js`): `review` prepares short excerpts for a person to hear (what
+  changed, the loop seam, sections and transitions) on a static page, `record` appends their
+  verdicts to `listening.jsonl` against the build they heard, and `status` says which songs are
+  unheard or changed since. See [docs/listening.md](docs/listening.md).
+- `cozy-adaptive-check --runtime godot [--fps n]`: what the frame-polled Godot wrapper cannot
+  schedule reliably in a song (rows shorter than a frame, order ends it cannot see, pattern
+  loops, rows that jump to themselves). The rules come from the wrapper's source and were not
+  run in Godot.
+- The browser tracker converts an open Impulse Tracker module into an editable song (in a worker,
+  with a size check and a list of what does not carry over). `tools/it2json-core.js` is the
+  converter without Node built-ins; the `cozy-it2json` command is unchanged.
+- The lint simulates IT instruments: volume envelopes, fadeout, note off, new note actions and
+  duplicate checks, with background voices counted in clashes, the voice budget and ringing
+  warnings. See [docs/lint-instruments.md](docs/lint-instruments.md).
 - `mountJukebox(el, { tracks })` (`cozy-tracker/jukebox`) takes a page's own playlist. The
   built-in playlist plays the repository's `demos/`, which the package leaves out; without them a
   track fails with a message that says to pass `tracks` and `base`.
@@ -58,6 +72,10 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 - An adaptive block with layers and no sections builds one section, `song`, over the whole order
   list, instead of a manifest the runtimes reject.
 - `mergeSongs` keeps or reports manifest data it used to drop.
+- Lint and hosted admission results change for songs whose samples carry `instrument` settings:
+  such notes now last as their envelopes and new note actions make them last, and admission no
+  longer adds the note that instruments are not simulated (a pitch or filter envelope still gets
+  one). Songs without instrument settings get exactly the output they got before.
 - The `license` field reads `MIT AND MIT-0`, which is what the licence files say: the project is
   MIT and the runtime code that ships inside games is MIT-0.
 
