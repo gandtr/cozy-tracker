@@ -401,7 +401,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       vu = d.vu || [];
       $('pos').textContent = `${fmt(d.pos)} · ord ${d.order}/${orders.length - 1} · row ${String(d.row).padStart(2, '0')}`;
       if (!seeking) $('seek').value = d.pos;
-      if (editMode && selOrder !== d.order) {
+      if (editMode && selOrder !== d.order && !activeInput()) {
         selOrder = d.order;
         syncStructureControls();
         syncCellInputs();
@@ -924,10 +924,16 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     updateEditState();
   }
 
-  // Set or clear one optional field (`vol` or `fx`) on the cursor cell. Clearing the last field deletes the empty event.
-  function setCellField(field, raw) {
+  // Set or clear one optional field (`vol` or `fx`) on the cursor cell, or on `target` (the cell
+  // the input captured, see typedInput). Clearing the last field deletes the empty event.
+  function setCellField(field, raw, target) {
     if (!doc || !clampCursor()) return;
-    const p = viewPattern(), { row, ch } = cursor;
+    const { pattern: p, row, ch } = target ?? { pattern: viewPattern(), ...cursor };
+    if (!(row < doc.json.patterns[p]?.rows && ch < grid.channels.length)) {
+      $('meta').textContent = 'cell error: the cell this value was typed for is gone';
+      syncCellInputs();
+      return;
+    }
     const v = raw.trim();
     const curEv = doc.json.patterns[p].channels?.[ch]?.[row];
     let normalized = '';
@@ -962,8 +968,9 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     syncCellInputs();
   }
 
+  let refreshFocused = false; // a new document: even the focused input shows it (see dropTyped)
   const setInputVal = (el, val) => {
-    if (!el || (typeof document !== 'undefined' && document.activeElement === el)) return;
+    if (!el || (!refreshFocused && typeof document !== 'undefined' && document.activeElement === el)) return;
     el.value = val;
   };
   function syncCellInputs() {
@@ -1036,6 +1043,52 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       if (e.key === 'Enter') { e.preventDefault(); apply(); patC.focus?.(); }
     };
   };
+  // A value typed into the vol, fx, track name or pattern inputs commits to what was selected
+  // when typing began: the input captures its target (pattern, row, channel) when it gains focus,
+  // or on its first input, and drops it when it loses focus. While one of them (or the order's
+  // pattern select) has focus, playback does not move the edit selection, and a click on the
+  // pattern view commits the input before it moves the cursor. The target keeps the pattern and
+  // channel objects too: if the song changed meanwhile (a host's edit), the commit finds them at
+  // their new indexes, or is refused when they are gone.
+  const typedInputs = new Set([$('ordPat')]), typedTargets = new Map();
+  const activeInput = () => {
+    const el = typeof document !== 'undefined' ? document.activeElement : null;
+    return typedInputs.has(el) ? el : null;
+  };
+  const editTarget = () => {
+    if (doc) clampCursor();
+    const pattern = viewPattern(), jpat = doc?.json.patterns?.[pattern];
+    return { doc, version: doc?.version, pattern, row: cursor.row, ch: cursor.ch, jpat, jch: jpat?.channels?.[cursor.ch] };
+  };
+  const STALE = {}; // a refused target: the change that follows Enter (on blur) is refused too
+  const resolveTarget = (t) => {
+    if (!t) return editTarget();
+    if (t === STALE || t.doc !== doc) return null;
+    if (doc.version === t.version) return t;
+    const pattern = doc.json.patterns.indexOf(t.jpat);
+    const ch = t.jch ? doc.json.patterns[pattern]?.channels?.indexOf(t.jch) ?? -1 : -1;
+    return pattern < 0 || ch < 0 ? null : { ...t, pattern, ch };
+  };
+  const typedInput = (el, apply) => {
+    typedInputs.add(el);
+    el.addEventListener('focus', () => typedTargets.set(el, editTarget()));
+    el.addEventListener('input', () => { if (!typedTargets.has(el)) typedTargets.set(el, editTarget()); });
+    el.addEventListener('blur', () => typedTargets.delete(el));
+    commitOnEnter(el, () => {
+      const t = resolveTarget(typedTargets.get(el));
+      if (t) return apply(t);
+      typedTargets.set(el, STALE);
+      $('meta').textContent = 'edit not applied: the song changed while the value was typed';
+      refreshInputs();
+    });
+  };
+  // A load replaced the document: values typed but not committed are dropped (they are not unsaved
+  // edits, and must never commit to the new song), and every input shows the new song.
+  const refreshInputs = () => {
+    refreshFocused = true;
+    try { syncStructureControls(); syncCellInputs(); } finally { refreshFocused = false; }
+  };
+  const dropTyped = () => { typedTargets.clear(); refreshInputs(); };
 
   $('ordPat').onchange = (e) => {
     if (!doc) return;
@@ -1117,7 +1170,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     const removeOrders = usedCount === 1 && doc.json.order.length > 1;
     runDocEdit('pattern error', () => doc.removePattern(p, { removeOrders }));
   };
-  commitOnEnter($('patRows'), () => {
+  typedInput($('patRows'), (target) => {
     if (!doc) return;
     const rows = parseInt($('patRows').value, 10);
     const maxRows = hosted ? HOSTED_LIMITS.maxRows : 1024;
@@ -1126,16 +1179,16 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       syncStructureControls();
       return;
     }
-    runDocEdit('pattern error', () => doc.resizePattern(viewPattern(), rows));
+    runDocEdit('pattern error', () => doc.resizePattern(target.pattern, rows));
   });
-  commitOnEnter($('patName'), () => {
+  typedInput($('patName'), (target) => {
     if (!doc) return;
-    runDocEdit('pattern error', () => doc.renamePattern(viewPattern(), $('patName').value));
+    runDocEdit('pattern error', () => doc.renamePattern(target.pattern, $('patName').value));
   });
 
-  commitOnEnter($('chName'), () => {
+  typedInput($('chName'), (target) => {
     if (!doc || !grid || !grid.channels.length) return;
-    runDocEdit('track error', () => doc.renameChannel(cursor.ch, $('chName').value));
+    runDocEdit('track error', () => doc.renameChannel(target.ch, $('chName').value));
   });
   $('chAdd').onclick = () => {
     if (!doc || !grid) return;
@@ -1185,8 +1238,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     }
     runDocEdit('tempo error', () => doc.setTempo({ sidSpeed }));
   });
-  commitOnEnter($('cellVol'), () => setCellField('vol', $('cellVol').value));
-  commitOnEnter($('cellFx'), () => setCellField('fx', $('cellFx').value));
+  typedInput($('cellVol'), (target) => setCellField('vol', $('cellVol').value, target));
+  typedInput($('cellFx'), (target) => setCellField('fx', $('cellFx').value, target));
 
   // entering a channel selects the instrument that channel plays
   // (nearest event with an instrument in the current pattern, else any pattern)
@@ -1382,11 +1435,22 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   // report errors.
   let loadGen = 0, playGen = 0;
   let pendingLoad = null; // the newest load while it is in flight: resolves true when it loaded
-  function loadRequest(task) {
+  // The song a load replaces may be edited while the load downloads and compiles: the load
+  // captures the document and its version when it begins, and keeps(confirmDiscard) asks again
+  // (no confirmDiscard: refuses) before replacing a document that changed since and has unsaved
+  // edits. Edits already there when the load began were the caller's to confirm.
+  function loadRequest(task, confirmDiscard) {
     const id = ++loadGen;
     playGen++;
     const current = () => id === loadGen && !destroyed;
-    const p = guard(task(current), current);
+    const before = { doc, version: doc?.version };
+    const replaces = () => {
+      if (!doc?.dirty || (doc === before.doc && doc.version === before.version)) return true;
+      if (confirmDiscard?.()) return true;
+      $('meta').textContent = 'load cancelled: the song was edited while the new one loaded';
+      return false;
+    };
+    const p = guard(task(current, replaces), current);
     pendingLoad = p;
     p.then(() => { if (pendingLoad === p) pendingLoad = null; });
     return p;
@@ -1398,13 +1462,14 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   }
 
   // ---------- loading ----------
-  // load(json | Promise<json>, { name, assets }): compile (no audio), then show the song for editing.
+  // load(json | Promise<json>, { name, assets, confirmDiscard }): compile (no audio), then show the song for editing.
   // Resolves true when the song was loaded; false when it failed (the error is shown and the
   // previous song stays) or a newer request superseded it. Hosted, a song that fails admission
   // but is song JSON loads for repair, with no module; `assets` (hosted only) replaces the asset
-  // entries for this song and what follows, once it loads.
-  function load(input, { name, assets: songAssets } = {}) {
-    return loadRequest(async (current) => {
+  // entries for this song and what follows, once it loads. If the open song was edited while
+  // this one loaded, confirmDiscard() decides whether to replace it (see loadRequest).
+  function load(input, { name, assets: songAssets, confirmDiscard } = {}) {
+    return loadRequest(async (current, replaces) => {
       const json = await input;
       if (!current()) return false;
       const useAssets = hosted && songAssets !== undefined ? songAssets : assets;
@@ -1415,7 +1480,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
         if (!(hosted && e.admission && !e.admission.ok && e.admission.showable)) throw e;
         refusal = { ok: false, errors: e.admission.errors };
       }
-      if (!current()) return false;
+      if (!current() || !replaces()) return false;
       quiet();
       loadId++;
       assets = useAssets;
@@ -1441,21 +1506,20 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       showSidStats(module);
       buildOrderStrip();
       refreshInstruments();
-      syncStructureControls();
-      syncCellInputs();
+      dropTyped();
       updateEditState();
       updateSidBar();
       notifyDirty();
       resetAdmission(hosted ? refusal ?? { ok: true, errors: [] } : null);
       return true;
-    });
+    }, confirmDiscard);
   }
-  // loadModule(buf | Promise<buf>, name): a module file (.it/.mod/.xm/.s3m/.sid). Its pattern
+  // loadModule(buf | Promise<buf>, name, { confirmDiscard }): a module file (.it/.mod/.xm/.s3m/.sid). Its pattern
   // view comes from the worklet, so it appears once ▶ plays it.
-  function loadModule(input, name = 'module') {
-    return loadRequest(async (current) => {
+  function loadModule(input, name = 'module', { confirmDiscard } = {}) {
+    return loadRequest(async (current, replaces) => {
       const buf = await input;
-      if (!current()) return false;
+      if (!current() || !replaces()) return false;
       const head = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
       const sid = /\.sid$/i.test(name) || /^[PR]SID/.test(latin1(head));
       quiet();
@@ -1474,14 +1538,13 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       $('meta').textContent = `${file} loaded — press ▶ to play`;
       buildOrderStrip();
       refreshInstruments();
-      syncStructureControls();
-      syncCellInputs();
+      dropTyped();
       updateEditState();
       updateSidBar();
       notifyDirty();
       resetAdmission(null);
       return true;
-    });
+    }, confirmDiscard);
   }
 
   // ---------- transport ----------
@@ -1638,6 +1701,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       return;
     }
     if (!editMode) { dragX = { x: e.clientX, first, chW }; return; }
+    activeInput()?.blur(); // a value typed there commits (its change fires) before the cursor moves
     const centerY = headH + (r.height - headH) / 2;
     const row = Math.round(dispRow + (y - centerY) / rowH);
     const ch = colAt(x);
