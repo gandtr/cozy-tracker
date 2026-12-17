@@ -263,7 +263,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
   const counted = () => {
     if (++events > maxEvents) throw new Error(`the MIDI export makes more than ${maxEvents} events (maxEvents; at order ${order} row ${row})`);
   };
-  const chs = Array.from({ length: nCh }, () => ({ sample: null, volume: 64, active: null, target: 0, count: 0, smem: 0, slide: 0, volSlide: 0, tslide: 0, retrig: 0 }));
+  const chs = Array.from({ length: nCh }, () => ({ sample: null, volume: 64, active: null, target: 0, count: 0, smem: 0, slide: 0, volSlide: 0, tslide: 0, retrig: 0, retrigCount: 0 }));
   let speed = speed0, bpm = song.bpm ?? 120, tick = 0, seconds = 0, rows = 0, order = 0, row = 0;
   if (song.channelvol || song.channelpan)
     say('dropped', 'mix', 'initial channel volumes and panning (channelvol, channelpan): not written', { order: null, row: null, channel: null });
@@ -287,7 +287,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
     const info = t.info;
     const remaining = info.sid ? (sidVol !== undefined ? sidSeconds(info, Math.round(sidVol * 15 / 64)) : info.seconds)
       : info.looped ? Infinity : playSeconds(info.seconds, info.rateRatio, semi);
-    s.active = { sample: s.sample, key, on: mt, remaining, velocity: clamp(Math.round(volume * 127 / 64), 1, 127), seq: seq++ };
+    s.active = { sample: s.sample, key, on: mt, remaining, life: remaining, velocity: clamp(Math.round(volume * 127 / 64), 1, 127), seq: seq++ };
     counted();
     t.events.push({ tick: mt, on: true, key, velocity: s.active.velocity, seq: s.active.seq });
     t.notes++;
@@ -407,12 +407,23 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
         }
         if (sid) return;
         if (sub === 0xc && t === (x || 1)) end(c, mt);
-        // Retrigger: the note starts again every y ticks (the volume change in x is not written).
-        if (L === 'Q' && t > 0 && s.retrig && t % s.retrig === 0 && s.active) {
+        // Retrigger: the note starts again every y ticks (the volume change in x is not written). As in IT (and
+        // libopenmpt), the count runs on every tick of a Q row and carries over from one Q row to the next: it fires
+        // when it is down to 0 and starts again from y; a note column entry on a Q row starts it again (the note is the
+        // trigger). A sample that has run out is not started again; a retriggered one restarts its whole length.
+        let retrigger = false;
+        if (L === 'Q') {
+          if (t === 0 && ev.note !== undefined) s.retrigCount = s.retrig - 1;
+          else if (s.retrig) {
+            if (s.retrigCount <= 0) { retrigger = true; s.retrigCount = s.retrig; }
+            s.retrigCount--;
+          }
+        }
+        if (retrigger && s.active) {
           const a = s.active, tr = tracks[a.sample];
           say('approximated', 'retrigger', 'retriggers (Qxy): written as repeated notes at one velocity', at(c));
           end(c, mt);
-          s.active = { ...a, on: mt, seq: seq++ };
+          s.active = { ...a, on: mt, remaining: a.life, seq: seq++ };
           counted();
           tr.events.push({ tick: mt, on: true, key: a.key, velocity: a.velocity, seq: s.active.seq });
           tr.notes++;
