@@ -135,7 +135,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     unpause() { this.calls.push('unpause'); this.paused = false; }
     setOrderRow(o, r) { this.calls.push(['seek', o, r]); }
     setPos(seconds) { this.calls.push(['pos', seconds]); }
-    setChannelMute() {}
+    setChannelMute(c, on) { (this.muteCalls ??= []).push([c, on]); } // kept apart from calls
     setVol(v) { this.calls.push(['vol', v]); }
     setTempo(v) { this.calls.push(['tempo', v]); }
     setPitch(v) { this.calls.push(['pitch', v]); }

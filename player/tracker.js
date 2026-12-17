@@ -312,6 +312,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   let compiledNode = -1, compiledModule = null; // the cached module and the version it was built from
   let playingNode = null;   // the version the engine is playing (null when stopped)
   let binary = null;        // { buf, sid, name }: a module file, no JSON
+  let sidModelChosen = false; // a .sid file: the user picked a model, not the header's
   let loadId = 0;           // bumps on every load; engine events of an earlier load are stale
   let lastDirty = false;
   let editMode = false;
@@ -664,12 +665,10 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     for (const name of SAMPLE_CONTROLS) $(name).hidden = hosted || sid;
     $('sidSfx').innerHTML = '';
     if (!sid) {
-      if (binary?.sid && binary.buf?.byteLength >= 0x7c) {
-        const dv = new DataView(binary.buf);
-        const version = dv.getUint16(4, false);
-        const dataOffset = dv.getUint16(6, false);
-        const flags = version >= 2 && dataOffset >= 0x7c ? dv.getUint16(0x76, false) : 0;
-        $('sidModel').value = ((flags >> 4) & 3) === 2 ? '8580' : '6581';
+      if (binary?.sid) { // the chip cRSID picks (C64.c): flags bits 5-4 at $77, 1x (8580 or either) the 8580
+        const flags = binary.buf.byteLength > 0x77 ? new Uint8Array(binary.buf)[0x77] : 0;
+        $('sidModel').value = (flags & 0x30) >= 0x20 ? '8580' : '6581';
+        sidModelChosen = false;
       }
       return;
     }
@@ -689,7 +688,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     showSidStats(module);
     download(new Blob([field === 'prg' ? module.result.prg : module.psid]), fileName(title) + ext);
   }
-  $('sidModel').onchange = () => player?.setModel?.(+$('sidModel').value);
+  $('sidModel').onchange = () => { sidModelChosen = true; player?.setModel?.(+$('sidModel').value); };
   $('dlSid').onclick = () => hosted ? requestExport('sid') : guard(exportSid('psid', '.sid'));
   $('dlPrg').onclick = () => hosted ? requestExport('prg') : guard(exportSid('prg', '.prg'));
 
@@ -808,7 +807,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       vuDisp.length = nCh;
       if (chSolo !== null && chSolo >= nCh) chSolo = null;
     }
-    applyMutes();
+    // A module from before this edit keeps its own tracks; the next ▶ compiles and applies these.
+    if (playingNode === null || playingNode === version) applyMutes();
   }
   function onDocChange(change) {
     try {
@@ -1601,7 +1601,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       await ensurePlayer(b.sid ? 'sid' : 'it');
       if (!current()) return false;
       player.play(b.sid ? sidFile(b.buf) : b.buf);
-      if (b.sid) player.setModel?.(+$('sidModel').value); // the chosen chip, not the file's header again
+      if (b.sid && sidModelChosen) player.setModel?.(+$('sidModel').value); // the user's chip, not the header's again
       playFactors();
       started = true; paused = false;
       return true;

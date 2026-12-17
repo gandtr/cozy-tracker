@@ -98,21 +98,53 @@ test('the BPM shown for a song without one is the tempo it compiles at', async (
   assert.equal(compiledBpm, 120);
 });
 
-// A .sid file of PSID v2 whose header asks for the 6581.
-function psidFile() {
+// A .sid file of PSID v2 whose header's SID model bits (flags bits 5-4) are `bits`.
+function psidFile(bits = 0b01) {
   const psid = new Uint8Array(0x80);
   psid.set([0x50, 0x53, 0x49, 0x44]); // "PSID"
   new DataView(psid.buffer).setUint16(4, 2); // version 2
   new DataView(psid.buffer).setUint16(6, 0x7c); // data offset
+  new DataView(psid.buffer).setUint16(0x76, bits << 4); // flags
   return psid;
 }
+const loadSid = async (t, psid) => {
+  t.$('file').onchange({ target: { files: [{ name: 'tune.sid', arrayBuffer: async () => psid.buffer }] } });
+  await t.settled();
+};
+
+test('a .sid file\'s model select shows the chip the emulator picks from the header, and an untouched select changes nothing', async () => {
+  // cRSID: bits 00 (unknown) and 01 are the 6581, 10 and 11 (either chip) the 8580
+  for (const [bits, model] of [[0b00, '6581'], [0b01, '6581'], [0b10, '8580'], [0b11, '8580']]) {
+    const t = trackerPage({ search: '?muted=1' });
+    await loadSid(t, psidFile(bits));
+    assert.equal(t.$('sidModel').value, model, `bits ${bits.toString(2)}`);
+    await t.play();
+    assert.deepEqual(models(t.engines[0]), ['play'], `bits ${bits.toString(2)}: the first ▶ leaves the header's model`);
+    t.$('stop').onclick();
+    await t.play();
+    assert.deepEqual(models(t.engines[0]), ['play', 'play'], `bits ${bits.toString(2)}: so does the second`);
+  }
+  // a user's choice applies on every ▶ after it
+  const t = trackerPage({ search: '?muted=1' });
+  await loadSid(t, psidFile(0b11));
+  t.$('sidModel').value = '6581';
+  t.$('sidModel').onchange();
+  await t.play();
+  t.$('stop').onclick();
+  await t.play();
+  assert.deepEqual(models(t.engines[0]), ['play', ['model', 6581], 'play', ['model', 6581]]);
+  // a new file starts from its own header again
+  await loadSid(t, psidFile(0b11));
+  assert.equal(t.$('sidModel').value, '8580');
+  t.$('stop').onclick();
+  await t.play();
+  assert.deepEqual(models(t.engines[0]).slice(4), ['play']);
+});
 const models = (engine) => plain(engine.calls.filter((c) => c === 'play' || c[0] === 'model'));
 
 test('a .sid file plays with the chosen chip model on every ▶', async () => {
   const t = trackerPage({ search: '?muted=1' });
-  const psid = psidFile();
-  t.$('file').onchange({ target: { files: [{ name: 'tune.sid', arrayBuffer: async () => psid.buffer }] } });
-  await t.settled();
+  await loadSid(t, psidFile());
   assert.equal(t.$('sidModel').value, '6581');
   await t.play();
   const engine = t.engines[0];
@@ -186,4 +218,23 @@ test('an added track\'s mute follows it through undo and redo', async () => {
   assert.deepEqual(view(t), { mutes: [false, true, false], solo: null, names: ['a', 'b', 'c'] });
   doc.redo();
   assert.deepEqual(view(t), { mutes: [false, true, false, true], solo: null, names: ['a', 'b', 'c', 'd'] });
+});
+
+test('a track edit during playback leaves the playing module\'s mutes alone until the next ▶ compiles', async () => {
+  const t = await editing();
+  await t.play();
+  const engine = t.engines[0];
+  headerButton(t, 2, 'M');
+  assert.deepEqual(plain(engine.muteCalls.slice(-3)), [[0, false], [1, false], [2, true]]);
+  const sent = engine.muteCalls.length;
+  t.tracker.doc.removeChannel(0); // the playing module still has tracks a, b, c
+  t.tracker.doc.undo();
+  t.tracker.doc.redo();
+  assert.equal(engine.muteCalls.length, sent, 'no mutes by the new track indexes reach the old module');
+  await t.play(); // the edit compiles: tracks b, c
+  assert.deepEqual(plain(engine.muteCalls.slice(-2)), [[0, false], [1, true]]);
+  t.$('stop').onclick();
+  t.tracker.doc.undo(); // stopped: nothing plays, so the mutes simply follow
+  await t.play();
+  assert.deepEqual(plain(engine.muteCalls.slice(-3)), [[0, false], [1, false], [2, true]]);
 });
