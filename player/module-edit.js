@@ -12,16 +12,18 @@
 //
 // The size rule. A converted song keeps its samples as float PCM in the JSON, one value per
 // line in what ⬇ json writes (JSON.stringify(song, null, 1)): about 14.4 bytes a value in the
-// demos (14.1 to 15.2; at least 8, a "0", and at most 18). The page reopens song files of at
-// most MAX_SONG_JSON_BYTES (player/read-bounded.js), so before converting, the song's size is
-// estimated from the module's headers (itLayout: sample frames and packed pattern bytes, nothing
-// decoded) and a module whose estimate is over the limit is refused with the numbers. The
-// worker then measures the song it made exactly and refuses one that is still over, so no song
-// the page cannot reopen reaches the editor. The compiler's sample budget
-// (PUBLIC_MAX_SAMPLE_BYTES16, 16-bit PCM) is checked too, though the JSON limit binds first.
+// demos (14.1 to 15.2), but never less than 8 (a "0" on its own line) and at most 18; silence
+// and quiet samples take fewer. The page reopens song files of at most MAX_SONG_JSON_BYTES
+// (player/read-bounded.js). From the module's headers (itLayout: sample frames and packed
+// pattern bytes, nothing decoded) the page refuses up front only what certainly cannot fit: a
+// module whose sample values alone, at 8 bytes each, are over the limit. Everything else may
+// convert, with the size shown as an estimate; the worker then measures the song it made
+// exactly and refuses one over the limit, with the numbers, so no song the page cannot reopen
+// reaches the editor. The compiler's sample budget (PUBLIC_MAX_SAMPLE_BYTES16, 16-bit PCM) is
+// checked from the headers too, though the JSON limit binds first.
 import { itLayout, convertIt } from '../tools/it2json-core.js';
 
-/** Bytes of saved song JSON per sample value: the estimate, and the least a value can take. */
+/** Bytes of saved song JSON per sample value: the estimate, and the least a value takes. */
 export const VALUE_BYTES_ESTIMATE = 14;
 export const VALUE_BYTES_MIN = 8;
 /** Bytes of saved song JSON per packed pattern byte, as estimated (about 65 per cell). */
@@ -50,10 +52,12 @@ export function moduleKind(buf, name = '') {
 }
 
 /**
- * Whether an IT module converts to a song the page can save and reopen. limits: { jsonLimit,
+ * Whether an IT module may convert to a song the page can save and reopen. limits: { jsonLimit,
  * sampleBudget } (bytes of song JSON; bytes of 16-bit PCM). Returns { ok, reason, layout,
- * estimate, maxFrames }: reason ("not converted: …" with the numbers, or "cannot be converted: …"
- * for what failed in the headers) follows the module's name in the page's message;
+ * estimate, minimum, maxFrames }: ok is false only when the song certainly could not be kept
+ * (its `minimum` size is over jsonLimit) or the headers fail; reason ("not converted: …" with the
+ * numbers, or "cannot be converted: …") follows the module's name in the page's message.
+ * `estimate` is the likely size, which may be over jsonLimit while ok (the worker measures).
  * maxFrames is the most sample frames a song within jsonLimit can hold, the decoder's limit.
  * Reads headers only, so it is cheap on any file.
  */
@@ -63,21 +67,23 @@ export function planItEdit(buf, { jsonLimit, sampleBudget }) {
   try {
     layout = itLayout(buf);
   } catch (e) {
-    return { ok: false, reason: `cannot be converted: ${e?.message ?? e}`, layout: null, estimate: null, maxFrames };
+    return { ok: false, reason: `cannot be converted: ${e?.message ?? e}`, layout: null, estimate: null, minimum: null, maxFrames };
   }
   const estimate = layout.frames * VALUE_BYTES_ESTIMATE + layout.packedBytes * PATTERN_BYTES_ESTIMATE + 4096;
+  // Every value adds at least VALUE_BYTES_MIN; patterns may add nothing (repeated cells are dropped).
+  const minimum = layout.frames * VALUE_BYTES_MIN;
   const bytes16 = layout.frames * 2;
   const reasons = [];
-  if (estimate > jsonLimit) {
-    reasons.push(`as a song it would be about ${mib(estimate)} MiB of JSON (${layout.frames} sample values at about ` +
-      `${VALUE_BYTES_ESTIMATE} bytes each, and ${layout.packedBytes} bytes of pattern data), over the ${mib(jsonLimit)} MiB ` +
-      'a song file can have here, so it could not be saved and opened again');
+  if (minimum > jsonLimit) {
+    reasons.push(`as a song it would be at least ${mib(minimum)} MiB of JSON (${layout.frames} sample values at no ` +
+      `fewer than ${VALUE_BYTES_MIN} bytes each), over the ${mib(jsonLimit)} MiB a song file can have here, so it could ` +
+      'not be saved and opened again');
   }
   if (bytes16 > sampleBudget) {
     reasons.push(`its ${bytes16} bytes of sample data as 16-bit PCM are over the ${sampleBudget} bytes the page's compiler builds`);
   }
-  if (reasons.length) return { ok: false, reason: `not converted: ${reasons.join('; and ')}.`, layout, estimate, maxFrames };
-  return { ok: true, reason: '', layout, estimate, maxFrames };
+  if (reasons.length) return { ok: false, reason: `not converted: ${reasons.join('; and ')}.`, layout, estimate, minimum, maxFrames };
+  return { ok: true, reason: '', layout, estimate, minimum, maxFrames };
 }
 
 const utf8Length = (s) => new TextEncoder().encode(s).length;

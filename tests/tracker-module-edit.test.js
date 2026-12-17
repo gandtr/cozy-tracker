@@ -243,14 +243,14 @@ test('the report notice has a dismiss button, a label, and a bounded list', asyn
 // --- the size rule ----------------------------------------------------------------------------
 
 test('a module whose song could not be saved and reopened is not converted, with the numbers', async () => {
-  // 1.5 million 8-bit frames: a 1.5 MB module, a song of about 20 MiB.
-  const frames = 1_500_000;
+  // 2.2 million 8-bit frames: a 2.2 MB module whose song is at least 16.8 MiB.
+  const frames = 2_200_000;
   const big = buildIt({ samples: [{ name: 'long', flags: 0x01, length: frames, data: new Uint8Array(frames) }], patterns: [twoNotes] });
   const t = trackerPage({ search: '?muted=1' });
   await openModule(t, 'big.it', big);
   t.$('edit').onclick();
   const text = t.$('convertText').textContent;
-  assert.match(text, /^big\.it not converted: as a song it would be about (\d+\.\d+) MiB of JSON \(1500000 sample values at about 14 bytes each/);
+  assert.match(text, /^big\.it not converted: as a song it would be at least 16\.78 MiB of JSON \(2200000 sample values at no fewer than 8 bytes each\)/);
   assert.match(text, /over the 16 MiB a song file can have here, so it could not be saved and opened again/);
   assert.equal(t.$('convertGo').hidden, true);
   assert.equal(t.$('convertCancel').textContent, 'close');
@@ -264,11 +264,130 @@ test('a module whose song could not be saved and reopened is not converted, with
   const small = trackerPage({ search: '?muted=1', jsonLimit: 64 * 1024 });
   await openModule(small, 'mid.it', buildIt({ samples: [{ ...rampSample(10_000) }], patterns: [twoNotes] }));
   small.$('edit').onclick();
-  assert.match(small.$('convertText').textContent, /about 0\.\d+ MiB of JSON \(10000 sample values.*over the 0\.06 MiB/);
+  assert.match(small.$('convertText').textContent, /at least 0\.08 MiB of JSON \(10000 sample values.*over the 0\.06 MiB/);
 
   // The compiler's budget is checked too.
   const plan = planItEdit(big, { jsonLimit: 1e9, sampleBudget: 1_000_000 });
-  assert.match(plan.reason, /3000000 bytes of sample data as 16-bit PCM are over the 1000000 bytes the page's compiler builds/);
+  assert.match(plan.reason, /4400000 bytes of sample data as 16-bit PCM are over the 1000000 bytes the page's compiler builds/);
+});
+
+// Silent 8-bit samples: every value is a "0", the fewest bytes one can take.
+const silentModule = (frames) => buildIt({ samples: [{ name: 'quiet', flags: 0x01, length: frames, data: new Uint8Array(frames) }], patterns: [twoNotes] });
+
+test('a module whose estimate is over the limit but whose song fits converts, the estimate shown as one', async () => {
+  // 1.3 million values: estimated at about 17.4 MiB, the song is under 10 MiB.
+  const quiet = silentModule(1_300_000);
+  const plan = planItEdit(quiet, LIMITS);
+  assert.ok(plan.ok && plan.estimate > MAX_SONG_JSON_BYTES && plan.minimum <= MAX_SONG_JSON_BYTES, JSON.stringify(plan));
+  const t = trackerPage({ search: '?muted=1' });
+  await openModule(t, 'quiet.it', quiet);
+  t.$('edit').onclick();
+  const text = t.$('convertText').textContent;
+  assert.match(text, /an estimated 17\.4 MiB/);
+  assert.match(text, /The estimate is over the 16 MiB a song file can have here: the conversion measures the song/);
+  assert.equal(t.$('convertGo').hidden, false);
+  t.$('convertGo').onclick();
+  await until(() => t.tracker.doc, 'the song');
+  assert.ok(Buffer.byteLength(songFileText(t.tracker.doc.json)) < MAX_SONG_JSON_BYTES);
+});
+
+test('both sides of the size boundary: refused up front, offered, refused by the measurement, converted', async () => {
+  const frames = 20_000, quiet = silentModule(frames);
+  const minimum = frames * 8;
+  const exact = handleConvertMessage({ id: 1, op: 'convert', bytes: quiet, options: { jsonLimit: 1e9, sampleBudget: 1e9 } }).jsonBytes;
+  assert.ok(exact - 1 > minimum, `${exact} > ${minimum}`);
+  const open = async (jsonLimit) => {
+    const t = trackerPage({ search: '?muted=1', jsonLimit });
+    await openModule(t, 'edge.it', quiet);
+    await t.play(); // the module plays, with channel 1 muted
+    t.mousedown(t.$('pat'), { clientX: 379, clientY: 10 });
+    assert.deepEqual(plain(t.state().mutes), [true, false]);
+    t.$('edit').onclick();
+    return t;
+  };
+  // The least the song can be, one byte over the limit: refused from the headers.
+  let t = await open(minimum - 1);
+  assert.equal(t.$('convertGo').hidden, true);
+  assert.match(t.$('convertText').textContent, /not converted: as a song it would be at least/);
+  assert.equal(t.conversions.length, 0);
+  // Exactly at the limit: offered.
+  t = await open(minimum);
+  assert.equal(t.$('convertGo').hidden, false);
+  // Offered, but the song is one byte over: the worker refuses with the numbers, and the module
+  // stays open, playing, with its mutes.
+  t = await open(exact - 1);
+  const engine = t.engines[0], calls = engine.calls.length;
+  t.$('convertGo').onclick();
+  await until(() => !t.state().converting, 'the reply');
+  assert.match(t.$('convertText').textContent, new RegExp(`^edge\\.it not converted: the song came to [\\d.]+ MiB of JSON \\(${exact} bytes\\), over the`));
+  assert.equal(t.tracker.doc, null);
+  assert.equal(t.state().playing, true);
+  assert.deepEqual(engine.calls.slice(calls).filter((c) => c === 'stop' || c === 'pause'), []);
+  assert.deepEqual(plain(t.state().mutes), [true, false]);
+  // At exactly its size: converted.
+  t = await open(exact);
+  t.$('convertGo').onclick();
+  await until(() => t.tracker.doc, 'the song');
+  assert.equal(Buffer.byteLength(songFileText(t.tracker.doc.json)), exact);
+});
+
+test('Cancel stops a conversion at every stage before the song opens, and does nothing after', async () => {
+  const setup = async () => {
+    const t = trackerPage({ search: '?muted=1' });
+    await openModule(t, 'c.it', demo('lantern_walk.it'));
+    await t.play();
+    t.mousedown(t.$('pat'), { clientX: 379, clientY: 10 });
+    const before = { grid: t.state().grid, mutes: t.state().mutes, calls: t.engines[0].calls.length };
+    t.$('edit').onclick();
+    return { t, before };
+  };
+  const unchanged = (t, before, what) => {
+    assert.equal(t.tracker.doc, null, `${what}: no song opened`);
+    assert.equal(t.state().editMode, false, what);
+    assert.equal(t.state().converting, false, what);
+    assert.equal(t.state().playing, true, `${what}: the module still plays`);
+    assert.deepEqual(t.engines[0].calls.slice(before.calls).filter((c) => c === 'stop' || c === 'pause'), [], what);
+    assert.equal(t.state().grid, before.grid, `${what}: the module's pattern view`);
+    assert.deepEqual(t.state().mutes, before.mutes, `${what}: mutes`);
+    assert.equal(t.$('convert').hidden, true, what);
+    assert.equal(t.$('report').hidden, true, what);
+    assert.match(t.$('meta').textContent, /conversion of c\.it cancelled/, what);
+  };
+
+  // Before the worker replies.
+  let { t, before } = await setup();
+  t.holdConversions(true);
+  t.$('convertGo').onclick();
+  t.$('convertCancel').onclick();
+  assert.equal(t.conversions[0].cancelled, true);
+  t.conversions[0].release();
+  await t.settled();
+  unchanged(t, before, 'before the reply');
+
+  // After the reply, while the song compiles in the preview worker.
+  ({ t, before } = await setup());
+  t.holdCompiles(true);
+  t.$('convertGo').onclick();
+  await until(() => t.compileRequests.length === 1, 'the compile');
+  assert.equal(t.state().converting, true, 'still cancellable');
+  assert.equal(t.$('convert').hidden, false);
+  assert.equal(t.$('convertCancel').hidden, undefined, 'Cancel is still offered');
+  t.$('convertCancel').onclick();
+  t.compileRequests[0].release();
+  await t.settled();
+  unchanged(t, before, 'during the compile');
+
+  // After the song opened: the panel and its Cancel are gone, and Cancel would change nothing.
+  ({ t } = await setup());
+  t.$('convertGo').onclick();
+  await until(() => t.tracker.doc, 'the song');
+  assert.equal(t.$('convert').hidden, true);
+  assert.equal(t.state().converting, false);
+  const doc = t.tracker.doc;
+  t.$('convertCancel').onclick();
+  await t.settled();
+  assert.equal(t.tracker.doc, doc);
+  assert.equal(t.state().editMode, true);
 });
 
 test('the worker measures the song it made and refuses one the estimate let through', () => {

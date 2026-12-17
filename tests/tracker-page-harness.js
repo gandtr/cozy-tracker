@@ -51,7 +51,8 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   moduleLimit = MAX_MODULE_BYTES, policy, spyStringify = false } = {}) {
   const elements = new Map(), listeners = new Map(), engines = [], confirms = [], downloads = [], fetched = [], sources = [];
   const sampleRequests = [], stringified = [], conversions = [];
-  let holdConversions = false;
+  let holdConversions = false, holdCompiles = false;
+  const compileRequests = [];
   let lastBlob = null; // the Blob of the newest download link
   let holdSamples = false;
   const routes = new Map(Object.entries(initialRoutes));
@@ -157,7 +158,14 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   };
   // The preview worker, run in this realm: the request copies the JSON when it is posted.
   const createPreviewCompiler = () => ({
-    compile(j, o) { const json = structuredClone(j); return compileSong(json, { policy, ...o, fetch }); },
+    // holdCompiles(true): a compile waits for its release() (listed in compileRequests).
+    compile(j, o) {
+      const json = structuredClone(j), run = () => compileSong(json, { policy, ...o, fetch });
+      if (!holdCompiles) return run();
+      const pending = deferred();
+      compileRequests.push({ json, release: () => pending.resolve(run()) });
+      return pending.promise;
+    },
     // A held request waits for its release() (holdSamples(true)).
     sample(d, o) {
       const request = { def: structuredClone(d), options: o };
@@ -240,5 +248,6 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   const windowEvent = async (type, ev = {}) => Promise.all((listeners.get(type) ?? []).map((fn) => fn({ type, preventDefault() {}, ...ev })));
   return { tracker: page.tracker, state, $, key, document: doc, mousedown, windowEvent, engines, serve, load, play, settled, confirms, downloads, mount, fetched,
     runTimers, sources, sampleRequests, stringified, holdSamples: (on) => { holdSamples = on; },
-    conversions, holdConversions: (on) => { holdConversions = on; } };
+    conversions, holdConversions: (on) => { holdConversions = on; },
+    compileRequests, holdCompiles: (on) => { holdCompiles = on; } };
 }
