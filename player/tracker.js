@@ -1600,6 +1600,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       await ensurePlayer(b.sid ? 'sid' : 'it');
       if (!current()) return false;
       player.play(b.sid ? sidFile(b.buf) : b.buf);
+      if (b.sid) player.setModel?.(+$('sidModel').value); // the chosen chip, not the file's header again
       playFactors();
       started = true; paused = false;
       return true;

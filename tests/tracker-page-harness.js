@@ -173,6 +173,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     SidPlayer: class extends Engine {
       constructor() { super('sid'); this.loads = []; }
       play(module) { this.loads.push(module); super.play(module); }
+      setModel(model) { this.calls.push(['model', model]); }
     },
     readWav, readWavHeader, sidReport, prgFromPsid, TrackerDoc, gridFromSong, updateGridCell, createPreviewCompiler,
     gainFromPos, posFromGain, VOLUME_DEFAULT_POS,

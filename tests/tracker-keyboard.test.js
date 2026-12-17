@@ -23,6 +23,48 @@ async function taken(t, key, code, target, mods = {}) {
   return prevented;
 }
 
+// A .sid file of PSID v2 whose header asks for the 6581.
+function psidFile() {
+  const psid = new Uint8Array(0x80);
+  psid.set([0x50, 0x53, 0x49, 0x44]); // "PSID"
+  new DataView(psid.buffer).setUint16(4, 2); // version 2
+  new DataView(psid.buffer).setUint16(6, 0x7c); // data offset
+  return psid;
+}
+const models = (engine) => plain(engine.calls.filter((c) => c === 'play' || c[0] === 'model'));
+
+test('a .sid file plays with the chosen chip model on every ▶', async () => {
+  const t = trackerPage({ search: '?muted=1' });
+  const psid = psidFile();
+  t.$('file').onchange({ target: { files: [{ name: 'tune.sid', arrayBuffer: async () => psid.buffer }] } });
+  await t.settled();
+  assert.equal(t.$('sidModel').value, '6581');
+  await t.play();
+  const engine = t.engines[0];
+  assert.equal(engine.kind, 'sid');
+  t.$('sidModel').value = '8580';
+  t.$('sidModel').onchange();
+  t.$('stop').onclick();
+  await t.play();
+  const calls = models(engine);
+  assert.deepEqual(calls.slice(calls.lastIndexOf('play')), ['play', ['model', 8580]], 'the second ▶ keeps 8580');
+});
+
+test('a JSON SID song plays with the chosen chip model on every ▶', async () => {
+  const fs = await import('node:fs');
+  const t = trackerPage({ search: '?muted=1' });
+  t.serve('reel.json', JSON.parse(fs.readFileSync(new URL('./fixtures/sid_hedgerow_reel.json', import.meta.url), 'utf8')));
+  await t.load('reel.json');
+  await t.play();
+  const engine = t.engines[0];
+  t.$('sidModel').value = '8580';
+  t.$('sidModel').onchange();
+  t.$('stop').onclick();
+  await t.play();
+  const calls = models(engine);
+  assert.deepEqual(calls.slice(calls.lastIndexOf('play')), ['play', ['model', 8580]]);
+});
+
 // A click on track c's M or S button in the pattern view's header (800px wide, all tracks shown).
 function headerButton(t, c, button) {
   const nCh = t.state().grid.channels.length;
