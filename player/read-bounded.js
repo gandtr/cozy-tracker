@@ -9,12 +9,26 @@ export const MAX_MODULE_BYTES = 64 * 1024 * 1024;
 
 /** The error for a body or file over its limit. */
 export const tooLarge = (what, limit) => new Error(`${what} is larger than ${+(limit / (1024 * 1024)).toFixed(2)} MiB`);
+const poolTooLarge = (pool) => new Error(`${pool.what} are larger than ${pool.limit} bytes in total`);
 
-/** The body of res as a Uint8Array of at most limit bytes; throws past the limit. */
-export async function readBounded(res, limit, what = 'file') {
-  const declared = Number(res.headers.get('content-length'));
+/**
+ * The body of res as a Uint8Array of at most limit bytes; throws past the limit. pool, when
+ * given ({ left, limit, what }), is a byte budget several bodies share: each chunk read comes off
+ * pool.left, and the read stops once it runs out. A response with no stream but an arrayBuffer()
+ * (a test double) is read whole and then checked.
+ */
+export async function readBounded(res, limit, what = 'file', pool) {
+  const declared = Number(res.headers?.get?.('content-length'));
+  const overPool = (n) => pool && (pool.left -= n) < 0;
   if (declared > limit) { await res.body?.cancel(); throw tooLarge(what, limit); }
-  if (!res.body) return new Uint8Array(0);
+  if (pool && declared > pool.left) { await res.body?.cancel(); throw poolTooLarge(pool); }
+  if (!res.body) {
+    if (typeof res.arrayBuffer !== 'function') return new Uint8Array(0);
+    const out = new Uint8Array(await res.arrayBuffer());
+    if (out.length > limit) throw tooLarge(what, limit);
+    if (overPool(out.length)) throw poolTooLarge(pool);
+    return out;
+  }
   const reader = res.body.getReader();
   const chunks = [];
   let total = 0;
@@ -23,6 +37,7 @@ export async function readBounded(res, limit, what = 'file') {
     if (done) break;
     total += value.length;
     if (total > limit) { await reader.cancel(); throw tooLarge(what, limit); }
+    if (overPool(value.length)) { await reader.cancel(); throw poolTooLarge(pool); }
     chunks.push(value);
   }
   const out = new Uint8Array(total);
