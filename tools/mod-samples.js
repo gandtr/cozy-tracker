@@ -165,12 +165,21 @@ function loopShape(per, tol = LOOP_TOL, max = LOOP_MAX) {
   return best;
 }
 
+// The harmonics resynth keeps, and the multiply-adds it spends: K x (N + L),
+// and N/2 x N more for `energy`.
+const harmonicsKept = (N, L, c, cap) => Math.max(1, Math.min(Math.floor(N / 2), Math.ceil(L / (2 * c)) - 1, cap));
+const resynthWork = (N, L, c, cap, energy) => harmonicsKept(N, L, c, cap) * (N + L) + (energy ? Math.floor(N / 2) * N : 0);
+// What the whole-sample loops of one MOD export may spend in resynth, in all
+// (about a third of a second). The repository's songs and MOD tests spend at
+// most 9.3M in one export.
+export const RESYNTH_WORK = 2 ** 28;
+
 // Band-limited resynthesis of one period x into L samples holding c periods,
 // at most `cap` harmonics. `energy`, if given, receives the share of x's AC
 // energy the kept harmonics carry (kept), how many there are (harmonics) and
 // share(h), the share the first h harmonics carry.
 function resynth(x, L, c, cap = Infinity, energy = null) {
-  const N = x.length, K = Math.max(1, Math.min(Math.floor(N / 2), Math.ceil(L / (2 * c)) - 1, cap));
+  const N = x.length, K = harmonicsKept(N, L, c, cap);
   const cosN = Float64Array.from({ length: N }, (_, i) => Math.cos(2 * Math.PI * i / N));
   const sinN = Float64Array.from({ length: N }, (_, i) => Math.sin(2 * Math.PI * i / N));
   const cosL = Float64Array.from({ length: L }, (_, i) => Math.cos(2 * Math.PI * i / L));
@@ -204,17 +213,32 @@ function resynth(x, L, c, cap = Infinity, energy = null) {
  * Render a planned sample to MOD form: { data: Int8Array, loopStart,
  * loopLength } in bytes (even), one-shots starting with the zero word
  * players idle on (ptplayer.readme). `gain` reports any scaling applied to
- * stay within 8 bits.
+ * stay within 8 bits. `budget.left` is the resynth work the export has left
+ * (RESYNTH_WORK); a whole-sample loop spends from it.
+ *
+ * The size and the resynth work are known from the plan and the sample's
+ * length, so a sample that would not fit, or would cost too much, is refused
+ * before anything is allocated or computed.
  */
-export function renderSample(s, plan) {
-  const x = mono(s), n = x.length;
+export function renderSample(s, plan, budget = { left: RESYNTH_WORK }) {
+  const n = s.channels[0].length, whole = wholeLoop(s, n);
+  // a whole loop is its resynthesized loop; anything else is the zero word and the resampled data
+  const shape = whole ? loopShape(n * plan.ratio, plan.loopTol, plan.loopMax) : null;
+  const size = whole ? shape.L : 2 + Math.max(1, Math.round(n * plan.ratio));
+  if (size > MAX_BYTES)
+    throw new Error(`${s.name}: ${size} bytes after resampling; a MOD sample holds ${MAX_BYTES} (shorten it or narrow its note range)`);
+  // Harmonic k at the lowest note's rate images at f0 x (S - k), S samples a
+  // cycle: a single-cycle loop keeps those whose images land above BAND_HZ
+  const S = whole && shape.L / shape.c, single = whole && n <= SINGLE_CYCLE;
+  const cap = single && plan.lowRate ? Math.floor(S * (1 - BAND_HZ / plan.lowRate) - 1e-9) : Infinity;
+  const work = whole ? resynthWork(n, shape.L, shape.c, cap, single) : 0;
+  if (work > budget.left)
+    throw new Error(`${s.name}: resynthesizing its ${n}-frame whole-sample loop as ${shape.L} bytes takes ${work} steps, ` +
+      `over the ${budget.left} left of the ${RESYNTH_WORK} a MOD export allows (shorten the loop, or loop only part of the sample)`);
+  budget.left -= work;
+  const x = mono(s);
   let y, loop = null;
-  if (wholeLoop(s, n)) {
-    const shape = loopShape(n * plan.ratio, plan.loopTol, plan.loopMax);
-    // Harmonic k at the lowest note's rate images at f0 x (S - k), S samples a
-    // cycle: a single-cycle loop keeps those whose images land above BAND_HZ
-    const S = shape.L / shape.c, single = n <= SINGLE_CYCLE;
-    const cap = single && plan.lowRate ? Math.floor(S * (1 - BAND_HZ / plan.lowRate) - 1e-9) : Infinity;
+  if (whole) {
     const energy = {};
     y = resynth(x, shape.L, shape.c, cap, single ? energy : null);
     if (single) {
@@ -245,8 +269,6 @@ export function renderSample(s, plan) {
   const gain = peak > 1 && loop ? 1 / peak : 1;
   plan.clipped = gain === 1 ? over : 0;
   const head = loop && loop.start === 0 ? 0 : 2;
-  if (head + y.length > MAX_BYTES)
-    throw new Error(`${s.name}: ${head + y.length} bytes after resampling; a MOD sample holds ${MAX_BYTES} (shorten it or narrow its note range)`);
   const len = (head + y.length + 1) & ~1;
   const data = new Int8Array(len);
   for (let i = 0; i < y.length; i++) data[i + head] = Math.max(-128, Math.min(127, Math.round(y[i] * gain * 127)));
