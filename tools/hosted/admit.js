@@ -14,6 +14,7 @@ const MIDDLE_C = 261.6256;
 /** Per-song bound on synthetic work (inner-loop ops) and per-sample working buffer size. */
 export const MAX_SYNTH_WORK_OPS = 1_000_000_000;
 export const MAX_SYNTH_WORKING_BYTES16 = 16_777_216;
+const MAX_ERRORS = 200;
 
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const over = (value, limit) => !(value <= limit);
@@ -29,7 +30,12 @@ const validAsset = (a) => object(a) && Number.isInteger(a.frames) && a.frames > 
 export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } = {}) {
   const errors = [];
   let bytes16 = 0, seconds = null, report = null;
-  const done = () => ({ ok: errors.length === 0, errors, allocation: { bytes16 }, seconds, report, policyVersion: policy.version });
+  const done = () => {
+    // A hostile song (thousands of bad wavetable steps) gets a short report, as validateSong's
+    // is: the first MAX_ERRORS, then one line for the rest. validateSong's own 200 + 1 pass as they are.
+    if (errors.length > MAX_ERRORS + 1) errors.splice(MAX_ERRORS, Infinity, `${errors.length - MAX_ERRORS} more errors not listed`);
+    return { ok: errors.length === 0, errors, allocation: { bytes16 }, seconds, report, policyVersion: policy.version };
+  };
 
   let json;
   try { json = JSON.stringify(song) ?? ''; } catch (e) { errors.push(`song is not JSON: ${e.message}`); return done(); }
@@ -38,8 +44,9 @@ export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } =
 
   // A SID song plays sid instruments only; an IT song plays synth specs and stored assets.
   const sid = object(song) && song.sid !== undefined;
-  errors.push(...validateSong(song, { sid }));
-  if (object(song) && Array.isArray(song.samples)) song.samples.forEach((s, i) => {
+  for (const e of validateSong(song, { sid })) errors.push(e);
+  // validateSong reports a sample list over its limit and looks no further; so does this.
+  if (object(song) && Array.isArray(song.samples) && song.samples.length <= 255) song.samples.forEach((s, i) => {
     const at = `samples[${i}]`;
     if (!object(s)) return;
     if (sid) { if (s.sid === undefined) errors.push(`${at}: SID songs use sid instruments`); }
@@ -52,7 +59,7 @@ export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } =
   });
   if (errors.length) return done();
 
-  const width = Math.max(...song.patterns.map((p) => p.channels.length));
+  const width = song.patterns.reduce((w, p) => Math.max(w, p.channels.length), 0);
   const maxChannels = sid ? Math.min(3, policy.maxChannels) : policy.maxChannels;
   if (over(song.patterns.length, policy.maxPatterns)) errors.push(`patterns: ${song.patterns.length} patterns (limit ${policy.maxPatterns})`);
   if (over(width, maxChannels)) errors.push(`channels: ${width} channels (limit ${maxChannels})`);
@@ -166,7 +173,7 @@ export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } =
   };
   report = analyzeSongCore(song, { sampleMeta, maxTicks: policy.maxAnalysisTicks,
     maxSeconds: policy.maxAudioSeconds, maxWarnings: policy.maxAnalysisWarnings });
-  if (report.errors.length) { errors.push(...report.errors); return done(); }
+  if (report.errors.length) { for (const e of report.errors) errors.push(e); return done(); }
   if (song.samples.some((s) => s.instrument))
     report.limitations.push('IT instrument envelopes, fadeout and new note actions are not simulated: levels and note lengths are the samples\'.');
   seconds = report.metrics.seconds;

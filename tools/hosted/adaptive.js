@@ -18,7 +18,8 @@ const LAYER_KEYS = ['name', 'channels', 'above'];
 // A hostile value gets a short report.
 const MAX_VALUE_ERRORS = 5;
 
-const channelCount = (song) => Math.max(0, ...(Array.isArray(song?.patterns) ? song.patterns : []).map((p) => (Array.isArray(p?.channels) ? p.channels.length : 0)));
+// A reduction, not Math.max(...list): an untrusted song's pattern list can be longer than a call's arguments.
+const channelCount = (song) => (Array.isArray(song?.patterns) ? song.patterns : []).reduce((n, p) => Math.max(n, Array.isArray(p?.channels) ? p.channels.length : 0), 0);
 const encoder = new TextEncoder();
 
 // Errors for a value that must be JSON (null, boolean, finite number, string, array, plain object).
@@ -124,7 +125,7 @@ export function validateAdaptive(song) {
     if (BANNED.has(k)) extraErrors.push(`adaptive.${k}: key not allowed`);
     else jsonErrors(a[k], `adaptive.${k}`, extraErrors);
   }
-  errors.push(...extraErrors);
+  for (const e of extraErrors) errors.push(e);
   if (!extraErrors.length) {
     const size = (v) => encoder.encode(JSON.stringify(v)).length;
     const bytes = (extras.length ? size(Object.fromEntries(extras.map((k) => [k, a[k]]))) : 0) +

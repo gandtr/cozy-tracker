@@ -96,6 +96,8 @@ export function validateSong(song, opts = {}) {
   check(song.samples.length > 0 && song.samples.length <= 255, 'samples', 'expected 1..255 samples');
   check(song.patterns.length > 0 && song.patterns.length <= 254, 'patterns', 'expected 1..254 patterns');
   check(song.order.length > 0 && song.order.length <= 65534, 'order', 'expected 1..65534 entries');
+  // Counts first: a song with too many samples, patterns or order entries is not looked into.
+  if (song.samples.length > 255 || song.patterns.length > 254 || song.order.length > 65534) return errors;
   song.order.forEach((p, i) => { if (extraErrors === 0) check(integer(p, 0, song.patterns.length - 1), `order[${i}]`, 'invalid pattern index'); });
   song.samples.forEach((s, i) => {
     if (extraErrors > 0) return;
@@ -151,7 +153,8 @@ export function validateSong(song, opts = {}) {
           c.length === s.channels[0].length && Array.from(c).every(Number.isFinite));
       check(valid, at, 'channels must contain equal, nonempty mono/stereo finite PCM arrays');
       check(Number.isFinite(s.samplerate) && s.samplerate > 0, at, 'samplerate must be positive');
-      if (valid) for (const k of ['loop', 'susloop']) if (object(s[k]))
+      // A start or end that is an object was reported above as an invalid loop; never convert it.
+      if (valid) for (const k of ['loop', 'susloop']) if (object(s[k]) && typeof (s[k].start ?? 0) !== 'object' && typeof (s[k].end ?? 0) !== 'object')
         check((s[k].end ?? s.channels[0].length) <= s.channels[0].length &&
           (s[k].start ?? 0) < (s[k].end ?? s.channels[0].length), at, `${k} exceeds sample length`);
     }
@@ -163,14 +166,18 @@ export function validateSong(song, opts = {}) {
     check(integer(p.rows, 1, 1024), at, 'rows must be 1..1024');
     if (p.name !== undefined) check(typeof p.name === 'string', at, 'name must be a string');
     check(p.channels.length > 0 && p.channels.length <= 64, at, 'expected 1..64 channels');
-    let packedBytes = p.rows;
+    if (p.channels.length > 64) return;
+    // Rows that are not a number (an object whose valueOf is not callable) are reported above
+    // and never converted.
+    const rows = typeof p.rows === 'number' ? p.rows : NaN;
+    let packedBytes = typeof p.rows === 'number' ? p.rows : 0;
     p.channels.forEach((ch, c) => {
       if (extraErrors > 0) return;
       if (!object(ch) && !Array.isArray(ch)) { pushError(`${at} ch${c}: expected row map`); return; }
       for (const [r, ev] of Object.entries(ch)) {
         if (extraErrors > 0) break;
         const where = `${at} ch${c} row ${r}`;
-        check(/^(0|[1-9][0-9]*)$/.test(r) && integer(Number(r), 0, p.rows - 1), where, 'row outside pattern');
+        check(/^(0|[1-9][0-9]*)$/.test(r) && integer(Number(r), 0, rows - 1), where, 'row outside pattern');
         if (!object(ev)) { pushError(`${where}: expected event object`); continue; }
         packedBytes += 2 + Number(Boolean(ev.note)) + Number(ev.instrument != null) + Number(Boolean(ev.vol)) + 2 * Number(Boolean(ev.fx));
         if (ev.note !== undefined) check(isNote(ev.note) || ['==', '^^'].includes(ev.note), where, 'invalid note (use C-5 or C#5, == or ^^)');

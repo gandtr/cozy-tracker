@@ -95,7 +95,8 @@ export function validateSidSong(song) {
   (song.samples || []).forEach((s, i) => {
     if (object(s) && s.sid === undefined) errors.push(`samples[${i}]: a SID song needs sid instruments only`);
   });
-  const width = Math.max(0, ...(song.patterns || []).map((p) => p?.channels?.length || 0));
+  // A reduction, not Math.max(...list): the pattern list can be longer than a call's arguments.
+  const width = (Array.isArray(song.patterns) ? song.patterns : []).reduce((w, p) => Math.max(w, Array.isArray(p?.channels) ? p.channels.length : 0), 0);
   check(width <= 3, `the SID has 3 voices; this song has ${width} channels`);
   check(n <= 32, `at most 32 instruments (this song has ${n})`);
   return errors;
