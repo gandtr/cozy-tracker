@@ -1243,40 +1243,55 @@ test('adaptive create failing before the worklet starts leaves no waiter to reje
 });
 
 // ---------- the landing page's adaptive demos (index.html) ----------
+let landingSource = null;
 function landingDemos() {
   const nodes = new Map(), handlers = new Map(), creates = [];
   const node = () => ({ style: {}, textContent: '', innerHTML: '', disabled: false, listeners: {},
     addEventListener(type, fn) { this.listeners[type] = fn; }, click() { return this.listeners.click?.(); } });
   const $ = (id) => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
+  const secButtons = ['explore', 'combat', 'boss'].map((sec) => Object.assign(node(), { dataset: { sec } }));
   class FakeAdaptive {
-    static create(module) {
+    static create(module, manifest, { intensity } = {}) {
       const request = deferred();
-      const music = new FakeAdaptive(module);
+      const music = new FakeAdaptive(module, intensity);
       creates.push({ module, music, resolve: () => request.resolve(music), reject: (e) => request.reject(e) });
       return request.promise;
     }
-    constructor(module) {
-      this.module = module; this.disposed = false;
+    constructor(module, intensity) {
+      this.module = module; this.disposed = false; this.intensity = intensity; this.section = 'explore';
+      this.drivenAfterDispose = 0;
       this.player = { context: { createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData() {} }) }, gain: { connect() {} } };
     }
     dispose() { this.disposed = true; }
+    transitionTo(sec) { if (this.disposed) this.drivenAfterDispose++; this.section = sec; }
+    setIntensity(v) { if (this.disposed) this.drivenAfterDispose++; this.intensity = v; }
     onSection() {} onProgress() {} activeLayers() { return []; }
   }
   const jukeboxStops = [];
-  const window = { cozyJukebox: { stopAll: () => jukeboxStops.push(1) } };
+  let jukeboxOn = false;
+  const window = { cozyJukebox: { stopAll: () => { jukeboxStops.push(1); jukeboxOn = false; } } };
   const context = vm.createContext({
     CozyAdaptive: FakeAdaptive, window, devicePixelRatio: 1,
-    document: { getElementById: $, querySelectorAll: () => [] },
+    document: { getElementById: $, querySelectorAll: (sel) => (sel === '[data-sec]' ? secButtons : []) },
     addEventListener(type, fn) { handlers.set(type, fn); },
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
   });
-  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const start = html.indexOf("import { CozyAdaptive } from './player/cozy-adaptive.js';");
-  const source = html.slice(start, html.indexOf('</script>', start)).replace(/^\s*import [^\n]+/, '');
-  vm.runInContext(source, context);
+  if (!landingSource) {
+    const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const start = html.indexOf("import { CozyAdaptive } from './player/cozy-adaptive.js';");
+    landingSource = html.slice(start, html.indexOf('</script>', start)).replace(/^\s*import [^\n]+/, '');
+  }
+  vm.runInContext(landingSource, context);
   const sounding = () => creates.filter((c) => c.settled && !c.music.disposed).map((c) => c.module);
   const settle = async (c, ok = true) => { c.settled = ok; ok ? c.resolve() : c.reject(new Error('nope')); await flushTasks(); };
-  return { $, creates, settle, sounding, jukeboxPlay: () => handlers.get('cozy:jukebox-play')(), jukeboxStops };
+  return {
+    $, creates, settle, sounding, jukeboxStops,
+    jukeboxPlay: () => { jukeboxOn = true; handlers.get('cozy:jukebox-play')(); },
+    get jukeboxOn() { return jukeboxOn; },
+    current: () => vm.runInContext('music', context), // the page's own reference to the playing demo
+    section: (sec) => secButtons.find((b) => b.dataset.sec === sec).click(),
+    intensity: (v) => $('dIntensity').listeners.input?.({ target: { value: String(v) } }),
+  };
 }
 
 test('restarting the adaptive demo while a load is pending leaves only the latest playing', async () => {
@@ -1288,6 +1303,25 @@ test('restarting the adaptive demo while a load is pending leaves only the lates
   assert.deepEqual(page.sounding(), ['demos/iron_lantern.it']);
   assert.equal(page.$('dControls').style.display, 'block');
   assert.equal(page.jukeboxStops.length, 2);
+});
+
+const demoIdle = (page) => {
+  assert.equal(page.$('dControls').style.display, 'none');
+  assert.equal(page.$('dStart').disabled, false);
+  assert.equal(page.current(), null);
+};
+
+test('a superseded demo load does not drop the page\'s reference to the newer one', async () => {
+  const page = landingDemos();
+  page.$('dStart').click();
+  page.jukeboxPlay();
+  page.$('dStart').click();
+  await page.settle(page.creates[1]);
+  await page.settle(page.creates[0]); // the obsolete one resolves last
+  assert.equal(page.current(), page.creates[1].music);
+  page.$('dStop').click();
+  assert.deepEqual(page.sounding(), []);
+  demoIdle(page);
 });
 
 test('the jukebox starting cancels a pending adaptive demo', async () => {
