@@ -302,6 +302,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   let vu = [], vuDisp = [];
   let scopeData = null;
   let chMute = [], chSolo = null; // per-channel mute + solo state
+  const tracksOut = new Map(); // 'from>to' document versions -> { mute, solo } of the track removed between them
+  let docSeen;                 // the document version the view last caught up with
 
   // ---------- document state ----------
   let doc = null, docName = null, unsubscribe = null;
@@ -331,7 +333,10 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   }
   function toggleMute(c) { chMute[c] = !chMute[c]; applyMutes(); }
   function toggleSolo(c) { chSolo = chSolo === c ? null : c; applyMutes(); }
-  function resetChannels(n) { vu = []; vuDisp = new Array(n).fill(0); chMute = new Array(n).fill(false); chSolo = null; }
+  function resetChannels(n) {
+    vu = []; vuDisp = new Array(n).fill(0); chMute = new Array(n).fill(false); chSolo = null;
+    tracksOut.clear(); docSeen = doc?.version;
+  }
 
   function showInfo() {
     if (!info) return;
@@ -775,15 +780,26 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     try { onDirtyChange?.(dirty); } catch (e) { console.error('onDirtyChange failed', e); }
   }
   // A listener that throws would make the edit call throw after the edit was committed.
+  // Per-track view state (mute, solo, VU) follows its track. A channel change names the track it
+  // adds or removes; undo and redo report the same change as the edit, so the new count says which
+  // way it went. A track taken out keeps its mute and solo under the document versions it went
+  // between, for the undo or redo that goes back the other way.
   function syncChannelArrays(nCh, change) {
-    if (change?.kind === 'channel' && change.action === 'add' && chMute.length + 1 === nCh) {
-      chMute.push(false);
-      vuDisp.push(0);
-    } else if (change?.kind === 'channel' && change.action === 'remove' && chMute.length - 1 === nCh) {
-      chMute.splice(change.channel, 1);
-      vuDisp.splice(change.channel, 1);
-      if (chSolo === change.channel) chSolo = null;
-      else if (chSolo !== null && chSolo > change.channel) chSolo--;
+    const at = change?.kind === 'channel' && (change.action === 'add' || change.action === 'remove') ? change.channel : -1;
+    const from = docSeen, to = doc?.version;
+    if (at >= 0 && at <= chMute.length && chMute.length + 1 === nCh) {
+      const kept = tracksOut.get(`${to}>${from}`);
+      tracksOut.delete(`${to}>${from}`);
+      if (chSolo !== null && chSolo >= at) chSolo++;
+      chMute.splice(at, 0, !!kept?.mute);
+      vuDisp.splice(at, 0, 0);
+      if (kept?.solo && chSolo === null) chSolo = at;
+    } else if (at >= 0 && at < chMute.length && chMute.length - 1 === nCh) {
+      tracksOut.set(`${from}>${to}`, { mute: chMute[at], solo: chSolo === at });
+      chMute.splice(at, 1);
+      vuDisp.splice(at, 1);
+      if (chSolo === at) chSolo = null;
+      else if (chSolo !== null && chSolo > at) chSolo--;
     } else if (chMute.length !== nCh) {
       while (chMute.length < nCh) chMute.push(false);
       while (vuDisp.length < nCh) vuDisp.push(0);
@@ -825,6 +841,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       notifyDirty();
     } catch (e) {
       console.error('tracker view update failed', e);
+    } finally {
+      docSeen = doc?.version;
     }
   }
 
@@ -1822,6 +1840,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     // Read-only view of the transport and editor, for the host page and tests.
     get state() {
       return { playing: playing(), started, stale: stale(), compiledNode, version, editMode, cursor: { ...cursor }, grid, player,
+        mutes: [...chMute], solo: chSolo,
         admission: admission && { ok: admission.ok, errors: [...admission.errors], checking: admissionChecking } };
     },
   };

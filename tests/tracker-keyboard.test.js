@@ -1,0 +1,72 @@
+// The tracker page's keyboard (Tab, Space, the way out of the pattern grid), its tempo default,
+// the SID chip model on every play, and per-track view state through track edits, driven
+// headlessly through tests/tracker-page-harness.js.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { trackerPage, pageSong, plain } from './tracker-page-harness.js';
+
+const threeTracks = (title = 'K') => ({ ...pageSong(title), channelnames: { 0: 'a', 1: 'b', 2: 'c' },
+  patterns: [{ rows: 8, channels: [{}, {}, {}] }] });
+
+async function editing(song = threeTracks()) {
+  const t = trackerPage({ search: '?muted=1' });
+  t.serve('k.json', song);
+  await t.load('k.json');
+  t.$('edit').onclick();
+  assert.equal(t.state().editMode, true);
+  return t;
+}
+// A keydown at `target`: whether the page took it (called preventDefault).
+async function taken(t, key, code, target, mods = {}) {
+  let prevented = false;
+  await t.key(key, code, { target, preventDefault() { prevented = true; }, ...mods });
+  return prevented;
+}
+
+// A click on track c's M or S button in the pattern view's header (800px wide, all tracks shown).
+function headerButton(t, c, button) {
+  const nCh = t.state().grid.channels.length;
+  const chW = Math.max(112, (800 - 34 - 8) / nCh);
+  const relX = button === 'M' ? chW - 40 : chW - 24;
+  t.mousedown(t.$('pat'), { clientX: 34 + c * chW + 6 + relX, clientY: 10 });
+}
+const view = (t) => ({ mutes: plain(t.state().mutes), solo: t.state().solo, names: plain(t.state().grid.channels) });
+
+test('mute and solo follow their tracks through track removal, undo and redo', async () => {
+  const t = await editing();
+  const doc = t.tracker.doc;
+  headerButton(t, 2, 'M');
+  assert.deepEqual(view(t), { mutes: [false, false, true], solo: null, names: ['a', 'b', 'c'] });
+  doc.removeChannel(0);
+  assert.deepEqual(view(t), { mutes: [false, true], solo: null, names: ['b', 'c'] });
+  doc.undo();
+  assert.deepEqual(view(t), { mutes: [false, false, true], solo: null, names: ['a', 'b', 'c'] });
+  doc.redo();
+  assert.deepEqual(view(t), { mutes: [false, true], solo: null, names: ['b', 'c'] });
+  doc.undo();
+  // the removed track's own mute and solo come back with it
+  headerButton(t, 0, 'M');
+  headerButton(t, 1, 'S');
+  assert.deepEqual(view(t), { mutes: [true, false, true], solo: 1, names: ['a', 'b', 'c'] });
+  doc.removeChannel(1);
+  assert.deepEqual(view(t), { mutes: [true, true], solo: null, names: ['a', 'c'] });
+  doc.undo();
+  assert.deepEqual(view(t), { mutes: [true, false, true], solo: 1, names: ['a', 'b', 'c'] });
+  doc.removeChannel(0);
+  assert.deepEqual(view(t), { mutes: [false, true], solo: 0, names: ['b', 'c'] });
+  doc.undo();
+  assert.deepEqual(view(t), { mutes: [true, false, true], solo: 1, names: ['a', 'b', 'c'] });
+});
+
+test('an added track\'s mute follows it through undo and redo', async () => {
+  const t = await editing();
+  const doc = t.tracker.doc;
+  headerButton(t, 1, 'M');
+  doc.addChannel('d');
+  assert.deepEqual(view(t), { mutes: [false, true, false, false], solo: null, names: ['a', 'b', 'c', 'd'] });
+  headerButton(t, 3, 'M');
+  doc.undo();
+  assert.deepEqual(view(t), { mutes: [false, true, false], solo: null, names: ['a', 'b', 'c'] });
+  doc.redo();
+  assert.deepEqual(view(t), { mutes: [false, true, false, true], solo: null, names: ['a', 'b', 'c', 'd'] });
+});
