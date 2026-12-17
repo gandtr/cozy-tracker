@@ -28,6 +28,8 @@ import { resolveSample, ROOT } from './resolve-sample.js';
 import { assertSong } from './validate-song.js';
 import { itToSong } from './it2json.js';
 import { isMain, outputClash, songSampleFiles, parseCli, usageError } from './cli.js';
+import { GODOT_RULES, UNKNOWNS, DEFAULT_FPS, WRAPPER, godotHooks, recordRows, godotSection, seekStarts, seekVoiceFindings, selfJumpRows, selfJumpFindings,
+  godotFailure, formatGodot } from './adaptive-godot.js';
 
 const QUANTUM = 128; // the AudioWorklet render quantum, as the worklet and renderRoute render
 
@@ -47,6 +49,8 @@ export const DEFAULTS = Object.freeze({
   maxWallSeconds: 120, // wall clock for the whole check, before the rest is skipped
   maxPassSeconds: 300, // a section pass that has not wrapped by then is reported as endless
   via: [], // extra bridge sections, beside those the name rule finds
+  runtime: 'web', // 'godot' adds the Godot wrapper's profile (tools/adaptive-godot.js); the web checks are the same either way
+  fps: DEFAULT_FPS, // the Godot profile's frame rate: the wrapper polls the position once per frame
 });
 
 /** The rule a section is taken as a bridge by: its name, or the part after the last ':', starts with bridge or to_. */
@@ -197,10 +201,11 @@ async function moduleShape(bytes) {
  * (SectionRenderer#onOrderEnd): a pattern loop going back does not end an order.
  *
  * Returns { audio, endFrame (the wrap's frame; null when the pass did not end within maxFrames),
- * wrapExact, ends: [{ order, frame, exact }] (each order end of the pass, the wrap's included),
- * timedOut }.
+ * wrapExact, wrapSeek (where the runtime seeked at the wrap; null when the module arrived by
+ * itself), ends: [{ order, frame, exact }] (each order end of the pass, the wrap's included),
+ * timedOut }. With `rows` (an array), every row start of the pass is pushed to it (recordRows).
  */
-async function renderPass(bytes, sections, name, muted, { rate, maxFrames, tailFrames, deadline }) {
+async function renderPass(bytes, sections, name, muted, { rate, maxFrames, tailFrames, deadline, rows = null }) {
   const begun = performance.now();
   const lib = await loadLib();
   let exts = [], leftPtr = 0, rightPtr = 0, renderer = null;
@@ -210,12 +215,13 @@ async function renderPass(bytes, sections, name, muted, { rate, maxFrames, tailF
     renderer = opened.renderer;
     for (const c of muted) if (c < channels) setMute(audible.ext, c, 1);
     const ends = [];
-    let endFrame = null, wrapExact = null, stopAt = Infinity;
+    let endFrame = null, wrapExact = null, wrapSeek = null, stopAt = Infinity;
     renderer.onOrderEnd = (order, frame, exact) => { if (endFrame === null) ends.push({ order, frame, exact }); };
-    renderer.onStart = (_start, onTime) => {
+    renderer.onStart = (start, onTime) => {
       if (endFrame !== null) return false;
       endFrame = renderer.now;
       wrapExact = onTime;
+      wrapSeek = start.seek ?? null;
       stopAt = endFrame + tailFrames;
       return tailFrames > 0;
     };
@@ -223,6 +229,10 @@ async function renderPass(bytes, sections, name, muted, { rate, maxFrames, tailF
     const seek = scheduler.plan({ sections, queue: [], next: false, jump: name });
     if (!seek) throw new RenderError('route', `section ${name} reaches past the module's ${orders} orders`);
     renderer.seek(seek.order, seek.row);
+    if (rows) {
+      rows.push({ order: seek.order, row: seek.row, frame: renderer.now, exact: true, restart: false, ended: null });
+      recordRows(renderer, rows, () => endFrame === null);
+    }
 
     leftPtr = lib._malloc(4 * QUANTUM);
     rightPtr = lib._malloc(4 * QUANTUM);
@@ -234,7 +244,7 @@ async function renderPass(bytes, sections, name, muted, { rate, maxFrames, tailF
       audio.append(lib.HEAPF32, leftPtr, rightPtr, r.frames);
       if (r.stopped || !r.frames) break;
     }
-    return { audio, endFrame, wrapExact, ends, timedOut };
+    return { audio, endFrame, wrapExact, wrapSeek, ends, timedOut };
   } catch (e) {
     if (!(e instanceof RenderError)) { dropLib(); exts = []; leftPtr = rightPtr = 0; renderer = null; }
     throw e instanceof RenderError ? e : new RenderError('wasm', `libopenmpt failed: ${e?.message ?? e}`);
@@ -304,6 +314,9 @@ export async function checkAdaptive(input, options = {}) {
   for (const k of ['maxSeconds', 'maxWallSeconds', 'maxPassSeconds', 'seamMs', 'clickMin', 'clickRatio'])
     if (!(typeof t[k] === 'number' && t[k] >= 0)) throw new InputError(`${k} must be a number of at least 0`);
   if (t.maxWait !== null && !(typeof t.maxWait === 'number' && t.maxWait >= 0)) throw new InputError('maxWait must be a number of seconds');
+  if (t.runtime !== 'web' && t.runtime !== 'godot') throw new InputError(`runtime must be web or godot, not ${JSON.stringify(t.runtime)}`);
+  if (!(typeof t.fps === 'number' && Number.isFinite(t.fps) && t.fps > 0 && t.fps <= 1000)) throw new InputError('fps must be a number of frames per second, above 0 and at most 1000');
+  const godot = t.runtime === 'godot';
   const { bytes, manifest, song, title } = prepare(input);
   const shape = await moduleShape(bytes);
   manifestErrors(manifest, shape.orders); // before anything loops over a section's range
@@ -340,6 +353,7 @@ export async function checkAdaptive(input, options = {}) {
   const levelsList = [...new Set([0, ...layers.map((l) => l.above ?? 0)])].sort((a, b) => a - b);
   const top = levelsList.at(-1);
   const coverage = [], timing = [], wraps = [], passFrames = new Map();
+  const godotPasses = new Map(); // section -> the rows of its timed pass, for the Godot profile
   // Seam problems, one entry per seam (from -> to) and kind, whatever path crossed it.
   const seamIssues = new Map();
   const ownJump = new Map(); // section -> the level change at its own wrap (its last order into its first)
@@ -369,10 +383,12 @@ export async function checkAdaptive(input, options = {}) {
       if (wallLeft() <= 0) { coverage.push({ ...row, status: 'skipped', reason: 'wall clock' }); skippedCoverage++; continue; }
       seen.set(key, level);
       let pass;
+      // The pass whose order ends are timed (the first rendered) also gives the Godot profile its rows.
+      const rows = godot && !timing.some((x) => x.section === name) ? [] : null;
       try {
         pass = await renderPass(bytes, manifest.sections, name, muted, {
           rate, maxFrames: Math.round(t.maxPassSeconds * rate) + (level === top ? window + QUANTUM : 0),
-          tailFrames: level === top ? window + 1 : 0, deadline: wallLeft() });
+          tailFrames: level === top ? window + 1 : 0, deadline: wallLeft(), rows });
       } catch (e) {
         coverage.push({ ...row, status: 'error', error: e.message });
         find('fail', 'coverage', `section "${name}" at intensity ${level}: the render failed: ${e.message}`, { section: name, level });
@@ -394,14 +410,15 @@ export async function checkAdaptive(input, options = {}) {
         const ended = pass.endFrame !== null;
         const stoppedAt = round(pass.audio.frames / rate, 1);
         if (ended) passFrames.set(name, pass.endFrame);
+        if (rows) godotPasses.set(name, { rows, ended, wrapSeek: pass.wrapSeek, firstOrderSeconds: pass.ends.length ? pass.ends[0].frame / rate : null });
         const marks = [0, ...pass.ends.map((e) => e.frame)];
         const secs = pass.ends.map((e, i) => (e.frame - marks[i]) / rate);
-        const done = secs.length ? Math.max(...secs) : 0;
+        const done = secs.reduce((a, b) => Math.max(a, b), 0);
         const open = ended ? null : (pass.audio.frames - marks.at(-1)) / rate;
         const worst = ended ? done : Math.max(done, open);
         const exact = pass.ends.every((e) => e.exact);
         timing.push({ section: name, ended, measured: ended, orders: secs.length, distinctOrders: new Set(pass.ends.map((e) => e.order)).size,
-          shortest: secs.length ? round(Math.min(...secs)) : null, mean: secs.length ? round(secs.reduce((a, b) => a + b, 0) / secs.length) : null,
+          shortest: secs.length ? round(secs.reduce((a, b) => Math.min(a, b), Infinity)) : null, mean: secs.length ? round(secs.reduce((a, b) => a + b, 0) / secs.length) : null,
           longest: ended ? round(done) : null, atLeast: ended ? null : round(worst), openSeconds: ended ? null : round(open),
           passSeconds: ended ? round(pass.endFrame / rate) : null, stoppedSeconds: ended ? null : stoppedAt, exact, orderSeconds: secs.map((x) => round(x)) });
         if (!exact) find('warn', 'wait', `section "${name}": some order ends were found late (the probe could not follow the module), so its order times are approximate`, { section: name });
@@ -520,6 +537,11 @@ export async function checkAdaptive(input, options = {}) {
   if (!checked) find('fail', 'summary', 'no check ran: nothing was rendered, so nothing about this song is known');
   const failed = findings.filter((f) => f.severity === 'fail').length;
   const warnings = findings.filter((f) => f.severity === 'warn').length;
+  // A failure inside the profile is its own failed check: the web result above is kept whole.
+  let runtime = null;
+  if (godot) {
+    try { runtime = await godotProfile({ bytes, manifest, names, godotPasses, rate, fps: t.fps }); } catch (e) { runtime = godotFailure(t.fps, e); }
+  }
   return {
     title, rate, thresholds: { silenceDb: t.silenceDb, jumpDb: t.jumpDb, seamMs: t.seamMs, clickMin: t.clickMin, clickRatio: t.clickRatio,
       maxWait: t.maxWait, maxSeconds: t.maxSeconds, maxWallSeconds: t.maxWallSeconds, maxPassSeconds: t.maxPassSeconds },
@@ -533,6 +555,51 @@ export async function checkAdaptive(input, options = {}) {
       skipped: skipped.length + skippedCoverage, renderedSeconds: round(coverageSeconds + transitionSeconds, 1),
       transitionSeconds: round(transitionSeconds, 1), wallSeconds: round(elapsed(), 1) },
     listened: false,
+    ...(runtime ? { runtime } : {}),
+  };
+}
+
+/**
+ * The Godot runtime profile (docs/adaptive-check.md, "The Godot profile"): what the frame-polled
+ * wrapper (engines/godot/cozy_adaptive.gd) does with the rows each section's timed pass played.
+ * Its findings stay here, apart from the web checks' findings and summary.
+ */
+async function godotProfile({ bytes, manifest, names, godotPasses, rate, fps }) {
+  godotHooks.beforeProfile?.();
+  const sections = [], found = [];
+  const add = (list) => { for (const f of list) found.push(f); };
+  const selfJumps = await selfJumpRows(bytes, Object.fromEntries(names.map((n) => [n, manifest.sections[n]])));
+  for (const name of names) {
+    const pass = godotPasses.get(name);
+    let entry = { section: name, measured: false };
+    if (pass) {
+      const result = godotSection(name, manifest.sections[name], pass, { rate, fps });
+      entry = result.entry;
+      add(result.findings);
+    }
+    const played = new Set();
+    for (const x of pass?.rows ?? []) played.add(`${x.order}:${x.row}`);
+    add(selfJumpFindings(name, selfJumps[name] ?? [], entry, played));
+    sections.push(entry);
+  }
+  const firstOrders = Object.fromEntries([...godotPasses].map(([n, p]) => [n, p.firstOrderSeconds]));
+  const measured = Object.fromEntries(names.filter((n) => godotPasses.has(n)).map((n) => [n, manifest.sections[n]]));
+  const { starts, rendered } = await seekStarts(bytes, measured, firstOrders, rate);
+  for (const s of sections) if (Object.hasOwn(starts, s.section)) s.seekStart = starts[s.section];
+  add(seekVoiceFindings(starts));
+  const frameMs = round(1000 / fps, 1);
+  if (sections.some((s) => s.measured)) {
+    found.push({ severity: 'note', check: 'godot', rule: 'latency', message: `every change lands up to ${frameMs} ms (one frame at ${fps} fps) after its order boundary, ` +
+      'plus the audio server\'s mix block (unknown); until then the order after the boundary plays, and the seek cuts it (the web runtime switches on the boundary frame)' });
+  }
+  const order = new Map(GODOT_RULES.map((r, i) => [r.id, i]));
+  found.sort((a, b) => order.get(a.rule) - order.get(b.rule));
+  return {
+    name: 'godot', fps, frameMs, wrapper: WRAPPER, runInGodot: false,
+    rules: GODOT_RULES.map((r) => ({ id: r.id, title: r.title, wrapperLines: r.lines, ...(r.readme ? { readmeLines: r.readme } : {}), threshold: r.threshold, severity: r.severity,
+      findings: found.filter((f) => f.rule === r.id).length })),
+    sections, findings: found, unknowns: [...UNKNOWNS],
+    summary: { failed: 0, warnings: found.filter((f) => f.severity === 'warn').length, notes: found.filter((f) => f.severity === 'note').length, renderedSeconds: round(rendered, 1) },
   };
 }
 
@@ -628,9 +695,14 @@ export function formatReport(r, { source } = {}) {
   for (const f of r.findings) lines.push(`  ${{ fail: 'FAIL', warn: 'WARN', note: 'note' }[f.severity]}  ${f.message}`);
   lines.push('');
   const s = r.summary;
+  if (r.runtime) {
+    for (const line of formatGodot(r.runtime, width)) lines.push(line);
+    lines.push('');
+  }
   lines.push(`summary: checked ${s.checked}, failed ${s.failed}, warnings ${s.warnings}, notes ${s.notes}, skipped ${s.skipped}; ` +
     `rendered ${s.renderedSeconds} s of audio in ${s.wallSeconds} s`);
   lines.push('Measured from renders only: nothing was listened to, and these numbers do not judge the music.');
+  if (r.runtime) lines.push(`Godot: derived from the wrapper's source (${r.runtime.wrapper}); not run in Godot.`);
   return lines.join('\n');
 }
 
@@ -642,8 +714,11 @@ const USAGE = `Usage: node tools/adaptive-check.js <song.json | module.it [manif
   --silence-db <dB>   RMS below this is silent (default ${DEFAULTS.silenceDb})
   --jump-db <dB>      flag a level change across a seam beyond this (default ${DEFAULTS.jumpDb})
   --click <amount>    the smallest seam discontinuity flagged as a click (default ${DEFAULTS.clickMin})
+  --runtime <name>    web (default), or godot: also report what the frame-polled Godot wrapper
+                      cannot schedule reliably (derived from its source; not run in Godot)
+  --fps <n>           the Godot profile's frame rate, one position poll per frame (default ${DEFAULTS.fps})
   --json [file|-]     the structured result to a file, or to stdout (- or no value)
-  --strict            warnings fail too`;
+  --strict            warnings fail too (the Godot profile's included)`;
 
 // Usage and input errors exit 2: 1 means a check failed.
 const usage = (message) => usageError(USAGE, message, 2);
@@ -660,17 +735,22 @@ async function main() {
   const { values: v, positionals } = parseCli(USAGE, {
     'max-wait': { type: 'string' }, via: { type: 'string', multiple: true }, 'max-seconds': { type: 'string' }, 'max-wall': { type: 'string' },
     'silence-db': { type: 'string' }, 'jump-db': { type: 'string' }, click: { type: 'string' }, json: { type: 'string' }, strict: { type: 'boolean' },
+    runtime: { type: 'string' }, fps: { type: 'string' },
     help: { type: 'boolean', short: 'h' } }, args, 2);
   if (v.help) { console.log(USAGE); return; }
   if (!positionals.length) usage();
   if (positionals.length > 2) usage('expected one song, or one module and at most one manifest');
+  if (v.runtime !== undefined && v.runtime !== 'web' && v.runtime !== 'godot') usage(`--runtime: expected web or godot, not ${JSON.stringify(v.runtime)}`);
+  if (v.fps !== undefined && v.runtime !== 'godot') usage('--fps is the Godot profile\'s frame rate: give it with --runtime godot');
+  const fps = number(v.fps, '--fps');
+  if (fps !== undefined && !(fps > 0 && fps <= 1000)) usage(`--fps: expected frames per second above 0 and at most 1000, not ${v.fps}`);
   const [inFile, manifestArg] = positionals;
   const isSong = /\.json$/i.test(inFile) && !manifestArg;
   const jsonOut = v.json === undefined ? null : v.json;
   const options = {
     maxWait: number(v['max-wait'], '--max-wait') ?? null, via: v.via ?? [], maxSeconds: number(v['max-seconds'], '--max-seconds'),
     maxWallSeconds: number(v['max-wall'], '--max-wall'), silenceDb: number(v['silence-db'], '--silence-db'),
-    jumpDb: number(v['jump-db'], '--jump-db'), clickMin: number(v.click, '--click'),
+    jumpDb: number(v['jump-db'], '--jump-db'), clickMin: number(v.click, '--click'), runtime: v.runtime, fps,
   };
 
   let input, source, inputs;
@@ -713,7 +793,7 @@ async function main() {
   }
   // Set the status and let the process end: process.exit() right after a large write to a pipe
   // can cut the output short.
-  process.exitCode = result.summary.failed || (v.strict && result.summary.warnings) ? 1 : 0;
+  process.exitCode = result.summary.failed || result.runtime?.summary.failed || (v.strict && (result.summary.warnings || result.runtime?.summary.warnings)) ? 1 : 0;
 }
 
 if (isMain(import.meta.url)) await main();
