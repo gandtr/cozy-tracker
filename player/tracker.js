@@ -171,7 +171,7 @@ const CSS = `
 .ct [data-ct=scope] { width: 100%; height: 48px; display: block; border-radius: 8px; background: var(--panel); }
 .ct [data-ct=patwrap] { flex: 1; min-height: 0; position: relative; }
 .ct [data-ct=pat] { width: 100%; height: 100%; display: block; border-radius: 8px; background: var(--panel); outline: none; }
-.ct [data-ct=pat]:focus-visible { box-shadow: 0 0 0 1px var(--accent); }
+.ct [data-ct=pat]:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .ct [data-ct=meta] { color: var(--dim); font-size: 11px; white-space: pre-wrap; max-height: 44px; overflow-y: auto; }
 .ct [data-ct=admission] { color: #f2b8b5; font-size: 11px; white-space: pre-wrap; max-height: 88px; overflow-y: auto;
   border-left: 3px solid #e06c75; }
@@ -250,7 +250,8 @@ const TEMPLATE = `<style>${CSS}</style>
 </div>
 <div class="panel" data-ct="keyHelp">keys: z s x d c v g b h n j m = C..B · q 2 w 3 e … = octave up · i 9 o 0 p = two up ·
   a = note off (===) · 1 = note cut (^^^) · Delete = remove · ; / ' = edit vol / fx ·
-  arrows/Tab/PgUp/PgDn = cursor · [ ] = octave · - = = prev/next order · Space = play ·
+  arrows/PgUp/PgDn = cursor · Tab / Shift+Tab = next / previous track (past the last / first leaves the grid) ·
+  [ ] = octave · - = = prev/next order · Space = play ·
   Ctrl/Cmd+Z = undo · Shift+Ctrl/Cmd+Z = redo · Ctrl/Cmd+S = save</div>
 <div class="panel row" data-ct="sidBar">
   <label>SID <select data-ct="sidModel" aria-label="SID model"><option value="6581">6581</option><option value="8580">8580</option></select></label>
@@ -302,6 +303,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   let vu = [], vuDisp = [];
   let scopeData = null;
   let chMute = [], chSolo = null; // per-channel mute + solo state
+  const tracksOut = new Map(); // 'from>to' document versions -> { mute, solo } of the track removed between them
+  let docSeen;                 // the document version the view last caught up with
 
   // ---------- document state ----------
   let doc = null, docName = null, unsubscribe = null;
@@ -309,6 +312,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   let compiledNode = -1, compiledModule = null; // the cached module and the version it was built from
   let playingNode = null;   // the version the engine is playing (null when stopped)
   let binary = null;        // { buf, sid, name }: a module file, no JSON
+  let sidModelChosen = false; // a .sid file: the user picked a model, not the header's
   let loadId = 0;           // bumps on every load; engine events of an earlier load are stale
   let lastDirty = false;
   let editMode = false;
@@ -331,7 +335,10 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   }
   function toggleMute(c) { chMute[c] = !chMute[c]; applyMutes(); }
   function toggleSolo(c) { chSolo = chSolo === c ? null : c; applyMutes(); }
-  function resetChannels(n) { vu = []; vuDisp = new Array(n).fill(0); chMute = new Array(n).fill(false); chSolo = null; }
+  function resetChannels(n) {
+    vu = []; vuDisp = new Array(n).fill(0); chMute = new Array(n).fill(false); chSolo = null;
+    tracksOut.clear(); docSeen = doc?.version;
+  }
 
   function showInfo() {
     if (!info) return;
@@ -658,12 +665,10 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     for (const name of SAMPLE_CONTROLS) $(name).hidden = hosted || sid;
     $('sidSfx').innerHTML = '';
     if (!sid) {
-      if (binary?.sid && binary.buf?.byteLength >= 0x7c) {
-        const dv = new DataView(binary.buf);
-        const version = dv.getUint16(4, false);
-        const dataOffset = dv.getUint16(6, false);
-        const flags = version >= 2 && dataOffset >= 0x7c ? dv.getUint16(0x76, false) : 0;
-        $('sidModel').value = ((flags >> 4) & 3) === 2 ? '8580' : '6581';
+      if (binary?.sid) { // the chip cRSID picks (C64.c): flags bits 5-4 at $77, 1x (8580 or either) the 8580
+        const flags = binary.buf.byteLength > 0x77 ? new Uint8Array(binary.buf)[0x77] : 0;
+        $('sidModel').value = (flags & 0x30) >= 0x20 ? '8580' : '6581';
+        sidModelChosen = false;
       }
       return;
     }
@@ -683,7 +688,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     showSidStats(module);
     download(new Blob([field === 'prg' ? module.result.prg : module.psid]), fileName(title) + ext);
   }
-  $('sidModel').onchange = () => player?.setModel?.(+$('sidModel').value);
+  $('sidModel').onchange = () => { sidModelChosen = true; player?.setModel?.(+$('sidModel').value); };
   $('dlSid').onclick = () => hosted ? requestExport('sid') : guard(exportSid('psid', '.sid'));
   $('dlPrg').onclick = () => hosted ? requestExport('prg') : guard(exportSid('prg', '.prg'));
 
@@ -775,15 +780,26 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     try { onDirtyChange?.(dirty); } catch (e) { console.error('onDirtyChange failed', e); }
   }
   // A listener that throws would make the edit call throw after the edit was committed.
+  // Per-track view state (mute, solo, VU) follows its track. A channel change names the track it
+  // adds or removes; undo and redo report the same change as the edit, so the new count says which
+  // way it went. A track taken out keeps its mute and solo under the document versions it went
+  // between, for the undo or redo that goes back the other way.
   function syncChannelArrays(nCh, change) {
-    if (change?.kind === 'channel' && change.action === 'add' && chMute.length + 1 === nCh) {
-      chMute.push(false);
-      vuDisp.push(0);
-    } else if (change?.kind === 'channel' && change.action === 'remove' && chMute.length - 1 === nCh) {
-      chMute.splice(change.channel, 1);
-      vuDisp.splice(change.channel, 1);
-      if (chSolo === change.channel) chSolo = null;
-      else if (chSolo !== null && chSolo > change.channel) chSolo--;
+    const at = change?.kind === 'channel' && (change.action === 'add' || change.action === 'remove') ? change.channel : -1;
+    const from = docSeen, to = doc?.version;
+    if (at >= 0 && at <= chMute.length && chMute.length + 1 === nCh) {
+      const kept = tracksOut.get(`${to}>${from}`);
+      tracksOut.delete(`${to}>${from}`);
+      if (chSolo !== null && chSolo >= at) chSolo++;
+      chMute.splice(at, 0, !!kept?.mute);
+      vuDisp.splice(at, 0, 0);
+      if (kept?.solo && chSolo === null) chSolo = at;
+    } else if (at >= 0 && at < chMute.length && chMute.length - 1 === nCh) {
+      tracksOut.set(`${from}>${to}`, { mute: chMute[at], solo: chSolo === at });
+      chMute.splice(at, 1);
+      vuDisp.splice(at, 1);
+      if (chSolo === at) chSolo = null;
+      else if (chSolo !== null && chSolo > at) chSolo--;
     } else if (chMute.length !== nCh) {
       while (chMute.length < nCh) chMute.push(false);
       while (vuDisp.length < nCh) vuDisp.push(0);
@@ -791,7 +807,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       vuDisp.length = nCh;
       if (chSolo !== null && chSolo >= nCh) chSolo = null;
     }
-    applyMutes();
+    // A module from before this edit keeps its own tracks; the next ▶ compiles and applies these.
+    if (playingNode === null || playingNode === version) applyMutes();
   }
   function onDocChange(change) {
     try {
@@ -825,6 +842,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       notifyDirty();
     } catch (e) {
       console.error('tracker view update failed', e);
+    } finally {
+      docSeen = doc?.version;
     }
   }
 
@@ -1021,7 +1040,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     $('sidSpeedWrap').hidden = !sid;
     if (sid) setInputVal($('sidSpeed'), String(doc.json.sid.speed ?? 6));
     else {
-      setInputVal($('songBpm'), String(doc.json.bpm ?? 125));
+      setInputVal($('songBpm'), String(doc.json.bpm ?? 120)); // the compiler's default (IT's, and the SID driver's)
       setInputVal($('songTicks'), String(doc.json.ticks ?? 6));
     }
   }
@@ -1582,6 +1601,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       await ensurePlayer(b.sid ? 'sid' : 'it');
       if (!current()) return false;
       player.play(b.sid ? sidFile(b.buf) : b.buf);
+      if (b.sid && sidModelChosen) player.setModel?.(+$('sidModel').value); // the user's chip, not the header's again
       playFactors();
       started = true; paused = false;
       return true;
@@ -1752,8 +1772,9 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       return;
     }
 
-    // Space on a ↺ reached from the keyboard presses it; after a mouse click it stays play/pause.
-    if (e.code === 'Space' && e.target?.classList?.contains('reset') && e.target.matches?.(':focus-visible')) return;
+    // Space on a button or link reached from the keyboard presses it (the browser's own); after a
+    // mouse click it stays play/pause.
+    if (e.code === 'Space' && (tag === 'button' || tag === 'a') && e.target.matches?.(':focus-visible')) return;
     if (e.code === 'Space') {
       e.preventDefault();
       if (!started) { await play(); return; }
@@ -1771,7 +1792,11 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       case 'ArrowDown': e.preventDefault(); cursor.row = (cursor.row + 1) % pat.rows.length; syncCellInputs(); return;
       case 'ArrowLeft': e.preventDefault(); cursor.ch = (cursor.ch - 1 + nCh) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
       case 'ArrowRight': e.preventDefault(); cursor.ch = (cursor.ch + 1) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
-      case 'Tab': e.preventDefault(); cursor.ch = (cursor.ch + (e.shiftKey ? nCh - 1 : 1)) % nCh; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
+      case 'Tab': { // only in the pattern view itself; past the last (Shift: first) track it leaves the grid
+        const ch = cursor.ch + (e.shiftKey ? -1 : 1);
+        if (e.target !== patC || ch < 0 || ch >= nCh) return; // the browser moves focus
+        e.preventDefault(); cursor.ch = ch; syncInstToChannel(); syncStructureControls(); syncCellInputs(); return;
+      }
       case 'PageUp': e.preventDefault(); cursor.row = Math.max(0, cursor.row - 16); syncCellInputs(); return;
       case 'PageDown': e.preventDefault(); cursor.row = Math.min(pat.rows.length - 1, cursor.row + 16); syncCellInputs(); return;
       case 'Home': e.preventDefault(); cursor.row = 0; syncCellInputs(); return;
@@ -1822,6 +1847,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     // Read-only view of the transport and editor, for the host page and tests.
     get state() {
       return { playing: playing(), started, stale: stale(), compiledNode, version, editMode, cursor: { ...cursor }, grid, player,
+        mutes: [...chMute], solo: chSolo,
         admission: admission && { ok: admission.ok, errors: [...admission.errors], checking: admissionChecking } };
     },
   };
