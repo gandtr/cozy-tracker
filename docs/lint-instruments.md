@@ -44,6 +44,13 @@ above 0, its volume envelope is above 0 there and its fade has not reached 0.
 - `==` releases the note: the envelope leaves its sustain and runs on, and the fade starts as
   above. If the note will still sound for ever (a looped sample with fadeout 0 and no volume
   envelope, an envelope that loops, or one that ends above 0), the lint warns `keyoff`.
+
+### Past the end
+
+A looped voice still playing when the song ends warns `end` if it rings on for ever, or if its
+envelope or fade ends it only more than `maxRing` rows (16; and 96 ticks) after the end. That
+warning says how long it rings: the ticks its envelope still has to run to its last point (and a
+tick more, then the fade, when that point is above 0), or `ceil(fade / fadeout)` once it fades.
 - `^^` and `SCx` stop the channel's own voice at once.
 - Neither touches the channel's background voices.
 
@@ -65,6 +72,15 @@ Background voices count toward everything the lint checks: they clash (named as 
 (background)`), take part in the voice budget, warn as unattended or as ringing past the end, and
 across a loop seam.
 
+### Loop seams
+
+Where playback jumps back to rows it has played, the rows after the seam play again with the
+state carried across it. Every voice that crossed is followed there, into the background too when
+a new note moves it. If a voice that rings on for ever crossed with a new note action other than
+`cut`, the replay plays one whole pass, back to where the seam leads, and a channel that has more
+voices ringing on there than at the seam warns `pileup`: every pass adds one, and IT plays them
+all (a looped C-5 with NNA continue and `B00`: one voice, then two, three, ...).
+
 ### Duplicate check and action
 
 Before the new note action, every voice on the channel (its own and its background voices) whose
@@ -77,9 +93,10 @@ or a `vNN`, sets the volume again).
 
 ### An instrument number alone
 
-An instrument number without a note, for the voice's own instrument, starts a voice its envelope
-or fade silenced again, envelope and fade from the top, unless a note off released it. After `SCx`
-it starts the note again too (as in sample mode), its envelope from the top. A voice
+An instrument number without a note, for the last note's instrument, on a channel where no voice
+plays (its sample ended, or its envelope or fade silenced it), plays the last note again from the
+sample's start, envelope and fade from the top, unless `==` released it or `^^` cut it. After
+`SCx` it starts the note again too (as in sample mode). A voice still playing goes on unchanged. A voice
 that is still sounding goes on unchanged (its volume is set from the instrument as before).
 
 ## Partial: reported, not simulated
@@ -138,8 +155,15 @@ measured rows (tempo 125, speed 6, 32 rows):
 | `==` with NNA cut | 0–6 | 0–6 |
 | instrument number alone after the envelope ended | 0–1, 8–9 | 0–1, 8–9 |
 | instrument number alone after `SCx` | 0–2, 4–11 | 0–2, 4–11 |
+| instrument number alone after a one-shot ended | 0–4, 8–12 | 0–4, 8–12 |
 | instrument number alone after `==` | 0–1 | 0–1 |
 | the README pad (`pad.warm`, NNA off, fadeout 16) | 0–11, 16–24 | 0–11, 16–24 |
+
+Also checked: voices per pass on a looping pattern (libopenmpt's own count of playing voices:
+NNA continue 1, 2, 3, 4, 5, 6; cut, or an envelope ending within the pass, 1 each pass; one ending
+a pass later 1, 2, 2, 2), the length of a tail past the end (a ring-out render rings 18 and 12 rows
+where the lint counts 18 and 12, and is still loud 7 s after the end of a pad whose envelope ends on
+tick 9999), and a restart under a note on another channel, which clashes.
 
 The one-row differences are hard cuts on a row's first tick: the render's short volume ramp
 leaves a little signal in that row. A ring-out render also confirms that the looping envelope

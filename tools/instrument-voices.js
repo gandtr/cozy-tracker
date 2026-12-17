@@ -49,9 +49,6 @@ export const startState = (info) => ({ info, pos: 0, keyOff: false, fading: fals
 /** A voice's instrument state, to carry onto the voice that replaces it (a portamento). */
 export const instrumentOf = (v) => ({ info: v.info, pos: v.pos, keyOff: v.keyOff, fading: v.fading, fade: v.fade, atEnd: v.atEnd, level: v.level });
 
-/** Copy the instrument state onto a voice (`state` from startState, or a voice's own). */
-export function resetInstrument(v, info = v.info) { Object.assign(v, startState(info)); }
-
 /**
  * A note off (==, NNA off, DCA off): the sustain ends; the fade starts at once without a volume
  * envelope, or with a looping one when the fadeout is not 0 (libopenmpt KeyOff).
@@ -111,6 +108,23 @@ export function ringsOn(v, looped) {
   if (env.sustain && !v.keyOff) return env.sustain.peak > 0;
   if (env.loop) return env.loop.peak > 0;
   return env.lastValue > 0 && !fadeout;
+}
+
+/**
+ * How many more ticks a live voice of a looped sample sounds if nothing more is written: Infinity
+ * when it rings on (ringsOn), else until its fade or its envelope ends it (0 for one-shot samples,
+ * which the lint does not follow past the end).
+ */
+export function tailTicks(v, looped) {
+  if (ringsOn(v, looped)) return Infinity;
+  if (!looped) return 0;
+  const { volenv: env, fadeout } = v.info;
+  let t = v.fading && fadeout ? Math.ceil(v.fade / fadeout) : Infinity;
+  if (env && !(env.sustain && !v.keyOff) && !env.loop) {
+    const toLast = Math.max(0, env.last - v.pos);
+    t = Math.min(t, env.lastValue === 0 ? toLast : toLast + 2 + Math.ceil(FADE_FULL / fadeout));
+  }
+  return t === Infinity ? 0 : t; // (a held range that is silent)
 }
 
 /** Why a released note keeps sounding (for the keyoff warning). */

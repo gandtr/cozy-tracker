@@ -5,8 +5,8 @@ import { validateSong, isNote } from './validate-song.js';
 import { describeSynth } from './synth.js';
 import { isNoteName } from './validate-sid.js';
 import { adaptiveNotes } from './hosted/adaptive.js';
-import { MAX_BACKGROUND_VOICES, describeInstrument, startState, instrumentOf, resetInstrument, keyOff, tickStart, tickEnd, ringsOn, whyRingsOn,
-  duplicates, applyAction, instrumentKey, digest } from './instrument-voices.js';
+import { MAX_BACKGROUND_VOICES, describeInstrument, startState, instrumentOf, keyOff, tickStart, tickEnd, ringsOn, whyRingsOn,
+  duplicates, applyAction, instrumentKey, digest, tailTicks } from './instrument-voices.js';
 
 const names = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
 const pitch = n => names.indexOf(n.slice(0, 2)) + 12 * Number(n[2]);
@@ -271,10 +271,10 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
 
   const nCh = Math.max(...song.patterns.map(p => p.channels.length));
   // started: a SID voice has started a note since the driver's init (a G note on it is legato).
-  // (in instrument mode also bg, the channel's background voices, and ended, the voice its envelope
-  // or fade silenced, which an instrument number alone can start again)
+  // (in instrument mode also bg, the channel's background voices, and last, the channel's last note
+  // { note, sample, keyOff }, which an instrument number alone starts again once no voice plays)
   const fresh = () => Array.from({ length: nCh }, () => ({ sample: null, voice: null, volume: 64, arp: 0, slide: 0, volSlide: 0, stopped: null, pending: null, started: false,
-    ...(im ? { bg: [], ended: null } : {}) }));
+    ...(im ? { bg: [], last: null } : {}) }));
   let peakBackground = 0, voiceTicks = 0;
   const backgroundCount = () => state.reduce((n, s) => n + s.bg.length, 0);
   // A voice moves to the background (its new note action is not cut). Past MAX_BACKGROUND_VOICES the
@@ -303,7 +303,6 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
     }
     const v = s.voice;
     s.voice = null;
-    s.ended = null;
     if (v && v.volume > 0 && applyAction(v, v.info.nna)) toBackground(s, v);
   };
   // (part of a SID song's state only where a G can read it)
@@ -428,25 +427,26 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
             s.voice = { semi, sample: s.sample, remaining: playSeconds(meta.seconds, meta.rateRatio, semi), volume: s.volume,
               lastControl: totalTicks + tick, lastRow: totalRows, warned: false, frame: 0,
               ...(im ? { note: s.stopped.pitch, ...startState(insInfo[s.sample]) } : {}) };
+            if (im) s.last = { note: s.stopped.pitch, sample: s.sample, keyOff: false };
             // a note stopped across a seam: the walk never had this voice, so it rings on as one that crossed
             if (seam && s.stopped === seam.stopped?.[c]) { s.voice.seamed = true; seam.voices[c] = s.voice; }
             s.stopped = null;
           }
-          // In instrument mode an instrument number alone (the voice's own) starts again, envelope and
-          // fade from the top, a voice its envelope or fade silenced, unless a note off released it
-          // (as libopenmpt plays it); a sounding voice goes on as it was.
+          // In instrument mode an instrument number alone (the last note's own) on a channel with no
+          // voice playing (its sample, envelope or fade ended it) starts the last note again from the
+          // sample's start, envelope and fade from the top, unless == released it or ^^ cut it (as
+          // libopenmpt plays it); a voice still playing goes on as it was.
           if (im && ev.instrument !== undefined && !ev.note) {
-            const v = s.voice ?? s.ended;
+            const v = s.voice ?? s.last;
             if (v && v.sample !== ev.instrument)
               limitations.add('An instrument number without a note that changes a playing voice\'s instrument is not simulated (IT instrument mode).');
             else if (!s.voice && v && !v.keyOff) {
-              s.voice = v;
-              s.ended = null;
-              resetInstrument(v);
-              Object.assign(v, { volume: s.volume, lastControl: totalTicks + tick, lastRow: totalRows, warned: false });
+              const meta = samples[v.sample];
+              s.voice = { semi: v.note, sample: v.sample, remaining: playSeconds(meta.seconds, meta.rateRatio, v.note), volume: s.volume,
+                lastControl: totalTicks + tick, lastRow: totalRows, warned: false, frame: 0, note: v.note, ...startState(insInfo[v.sample]) };
             }
           }
-          if (ev.note === '^^') { s.voice = null; if (im) s.ended = null; }
+          if (ev.note === '^^') { s.voice = null; if (im) s.last = null; }
           else if (im && ev.note === '==') {
             // In instrument mode == releases the note (the envelope leaves its sustain, the fade may start).
             const v = s.voice;
@@ -457,7 +457,7 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
                   ? `ch${c}: == releases this instrument's note but it keeps sounding: ${whyRingsOn(v.info)}; give it a fadeout or a volume envelope that ends at 0, or use ^^ for an intended rest`
                   : `ch${c}: == does not stop this ordinary sample loop; use ^^ for an intended rest`);
             }
-            if (s.ended) s.ended.keyOff = true;
+            if (s.last) s.last.keyOff = true;
           }
           else if (ev.note === '==' && s.voice && samples[s.voice.sample].sid) s.voice = null;
           else if (ev.note === '==' && s.voice && samples[s.voice.sample].looped && !song.samples[s.voice.sample].susloop)
@@ -479,6 +479,7 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
                 lastControl: totalTicks + tick, lastRow: totalRows, warned: false, frame: 0,
                 // (a portamento keeps the playing voice's envelope and fade; partial: G is not simulated)
                 ...(im ? { note: pitch(ev.note), ...(porta && s.voice ? instrumentOf(s.voice) : startState(insInfo[s.sample])) } : {}) };
+              if (im) s.last = { note: pitch(ev.note), sample: s.sample, keyOff: false };
               // the walk never had this voice (its sample came across the seam): it rings on as one that crossed
               if (seamed) { s.voice.seamed = true; seam.voices[c] = s.voice; }
             }
@@ -501,7 +502,7 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
       });
       // Instrument voices take this tick's fade step and level; a voice whose fade reached 0 is gone.
       if (im) for (const s of state) {
-        if (s.voice && !tickStart(s.voice)) { s.ended = s.voice; s.voice = null; }
+        if (s.voice && !tickStart(s.voice)) s.voice = null;
         if (s.bg.length) keepIf(s.bg, tickStart);
         voiceTicks += (s.voice ? 1 : 0) + s.bg.length;
       }
@@ -548,9 +549,8 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
       }
       // Instrument voices: their envelopes move on a tick; one that ends at 0 ends its voice.
       if (im) for (const s of state) {
-        if (s.voice && !tickEnd(s.voice)) { s.ended = s.voice; s.voice = null; }
+        if (s.voice && !tickEnd(s.voice)) s.voice = null;
         if (s.bg.length) keepIf(s.bg, (w) => (w.remaining -= dt) > 1e-9 && tickEnd(w));
-        if (s.ended && (s.ended.remaining -= dt) <= 1e-9) s.ended = null;
       }
     }
     previousClashes = rowClashes;
@@ -602,8 +602,8 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
   const settings = () => [speed, bpm, ...state.map(s => s.stopped || s.pending !== null
     ? [s.sample, s.volume, s.arp, s.slide, s.volSlide, s.stopped?.pitch, s.pending] : [s.sample, s.volume, s.arp, s.slide, s.volSlide]),
   ...(legato ? [state.map(s => (s.started ? 1 : 0)).join('')] : []),
-  // (in instrument mode, the voices an instrument number alone can start again)
-  ...(im ? [state.map(s => (s.ended ? voiceAt(s.ended) : '')).join('/')] : [])].join(';');
+  // (in instrument mode, the notes an instrument number alone can start again)
+  ...(im ? [state.map(s => (s.last ? `${s.last.note},${s.last.sample},${s.last.keyOff ? 1 : 0}` : '')).join('/')] : [])].join(';');
   // (an instrument voice with its envelope and fade)
   const voiceAt = (v) => v && [v.semi, v.sample, v.remaining.toFixed(6), v.volume, totalRows - v.lastRow, totalTicks - v.lastControl, v.frame.toFixed(6), v.warned,
     ...(im ? [instrumentKey(v)] : [])].join(',');
@@ -614,12 +614,25 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
   // the walk's own: from there on it warns only what the walk warned.
   const caughtUp = (was) => was && settings() === was.settings && state.every((s, c) => !s.voice || voiceAt(s.voice) === was.voices[c])
     && (!im || backgroundAt() === was.bg);
-  // (an instrument voice only if nothing ahead of it ends it, background voices too)
+  // (an instrument voice, background voices too, if nothing ahead of it ends it, or if its envelope
+  // or fade ends it only after more than maxRing rows, as long as the unattended test allows)
   const ended = (last) => state.forEach((s, c) => {
-    if (s.voice && samples[s.voice.sample].looped && s.voice.volume > 0 && (!im || ringsOn(s.voice, true)))
-      warn(last.order, song.order[last.order], last.row, 'end', `ch${c}: ${samples[s.voice.sample].sid ? 'held SID note' : 'looped sample'} rings past song end; write a cut or document the intended loop seam`);
-    if (im) for (const w of s.bg) if (w.volume > 0 && ringsOn(w, samples[w.sample].looped))
-      warn(last.order, song.order[last.order], last.row, 'end', `ch${c}: background voice (new note action ${w.info.nna}) of a looped sample rings past song end; end it with a volume envelope that reaches 0 or a fadeout`);
+    const tail = (v) => {
+      const t = tailTicks(v, samples[v.sample].looped);
+      return t / speed > maxRing && t > ringTicks ? ` ${Math.ceil(t / speed)} rows (${(t * 2.5 / bpm).toFixed(1)} s)` : '';
+    };
+    const at = (code, message) => warn(last.order, song.order[last.order], last.row, code, message);
+    const v = s.voice;
+    if (v && samples[v.sample].looped && v.volume > 0) {
+      if (!im || ringsOn(v, true))
+        at('end', `ch${c}: ${samples[v.sample].sid ? 'held SID note' : 'looped sample'} rings past song end; write a cut or document the intended loop seam`);
+      else if (tail(v)) at('end', `ch${c}: looped sample rings${tail(v)} past song end before it falls silent; end it sooner or write a cut`);
+    }
+    if (im) for (const w of s.bg) if (w.volume > 0) {
+      const what = `ch${c}: background voice (new note action ${w.info.nna}) of a looped sample rings`;
+      if (ringsOn(w, samples[w.sample].looped)) at('end', `${what} past song end; end it with a volume envelope that reaches 0 or a fadeout`);
+      else if (tail(w)) at('end', `${what}${tail(w)} past song end before it falls silent; end it sooner`);
+    }
   });
   const outOfBudget = () => limitations.add('Seam checks stopped: the rows after seams reached the order list\'s length.');
   const begin = () => {
@@ -647,9 +660,16 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
     const since = totalRows;
     // (and the notes an SCx stopped, which an instrument alone starts again, and the instruments
     // a never-playing note delay left pending, which the next note takes)
-    // (and in instrument mode the background voices, which ring on across it until they end or warn)
+    // (and in instrument mode every voice that crossed it, followed into the background when a new
+    // note moves it there, until it ends or warns)
     seam = { from: last, voices: state.map(s => s.voice), stopped: state.map(s => s.stopped), pending: state.map(s => s.pending),
-      ...(im ? { bg: new Set(state.flatMap((s) => s.bg)) } : {}) };
+      ...(im ? { bg: new Set(state.flatMap((s) => (s.voice ? [s.voice, ...s.bg] : s.bg))) } : {}) };
+    // In instrument mode, when a voice that rings on crossed with a new note action that keeps it
+    // (not cut), the rows after the seam replay one whole pass, back to where the seam leads: a
+    // channel with more voices ringing on there than at the seam piles one up every pass.
+    const ringing = () => state.map((s) => (s.voice ? [s.voice, ...s.bg] : s.bg)
+      .filter((v) => v.volume > 0 && v.remaining > 1e-9 && ringsOn(v, samples[v.sample].looped)));
+    let pass = im && ringing().some((list) => list.some((v) => v.info.nna !== 'cut')) ? { at: key(at), counts: ringing().map((l) => l.length) } : null;
     const crossing = () => seam.voices.some((v, c) => v && state[c].voice === v && !v.warned && (v.lastRow < since || v.seamed) && v.remaining > 1e-9 && v.volume > 0)
       || state.some((s, c) => (s.stopped && s.stopped === seam.stopped[c]) || (s.pending !== null && s.pending === seam.pending[c]))
       || (im && state.some((s) => s.bg.some((w) => seam.bg.has(w) && !w.warned && w.volume > 0)));
@@ -663,9 +683,17 @@ export function analyzeSongCore(song, { sampleMeta = () => null, maxRing = 16, m
     const replayState = () => [key(at), key(last), settings(), crowded, [...previousClashes].join(','),
       ...state.map((s, c) => `${voiceAt(s.voice)}${s.voice && s.voice === seam.voices[c] ? '*' : ''}${s.stopped && s.stopped === seam.stopped[c] ? '^' : ''}`),
       ...(im ? state.map((s) => s.bg.map((w) => `${voiceAt(w)}${seam.bg.has(w) ? '*' : ''}`).join('/')) : [])].join('|');
-    for (let n = 0; at && n < seamRows && crossing(); n++, seamBudget--) {
+    for (let n = 0; at && ((n < seamRows && crossing()) || pass); n++, seamBudget--) {
+      if (pass && n > 0 && key(at) === pass.at) {
+        ringing().forEach((list, c) => {
+          if (list.length > pass.counts[c]) warn(at.order, song.order[at.order], at.row, 'pileup', `ch${c}: voices pile up: ${pass.counts[c]} ring on as this loop starts, ` +
+            `${list.length} after one more pass; each pass leaves another that never ends (new note action ${list.find((v) => v.info.nna !== 'cut')?.info.nna ?? 'cut'})`);
+        });
+        pass = null;
+        if (!(n < seamRows && crossing())) break;
+      }
       if (!seamBudget) { outOfBudget(); break; }
-      const now = replayState();
+      const now = im ? digest(replayState()) : replayState(); // (instrument mode: a pass can replay many rows)
       if (states.has(now)) break;
       states.add(now);
       step();
