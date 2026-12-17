@@ -167,6 +167,9 @@ const LEGACY_SHOTS = { noise: 0.15, kick: 0.25, pluck: 2 };
 /** Replace `{ preset, ...overrides }` with the preset's spec plus the overrides. */
 export function resolveSynthSpec(spec) {
   if (spec === null || typeof spec !== "object" || Array.isArray(spec)) throw new Error("synth must be an object");
+  // A non-string wave (["ensemble"]) would still index the voice tables but fail every
+  // `wave === "..."` test, so sizing and checks would treat it as something else.
+  if (spec.wave !== undefined && typeof spec.wave !== "string") throw new Error("synth.wave must be a string");
   if (spec.preset === undefined) return spec;
   if (typeof spec.preset !== "string" || !Object.hasOwn(PRESETS, spec.preset)) throw new Error(`Unknown synth preset: ${spec.preset}`);
   const preset = PRESETS[spec.preset];
@@ -378,7 +381,7 @@ function checkLists(wave, p) {
     if ((p.accent > 0 || p.breath > 0) && !(p.attack > 0)) fail("synth.accent and synth.breath shape the attack: give attack too");
     if (p.harmonics !== undefined && !levels(p.harmonics)) fail(`synth.harmonics ${LEVELS}`);
     if (p.harmonics !== undefined && p.source !== undefined) fail("synth: give either harmonics or source, not both");
-    if (p.formant !== undefined && !Object.hasOwn(FORMANTS, p.formant)) fail(`synth.formant must be one of ${Object.keys(FORMANTS).join(", ")}`);
+    if (p.formant !== undefined && (typeof p.formant !== "string" || !Object.hasOwn(FORMANTS, p.formant))) fail(`synth.formant must be one of ${Object.keys(FORMANTS).join(", ")}`);
   }
   if (wave === "ensemble" || wave === "filterpluck") {
     p.source ??= p.harmonics === undefined ? "saw" : undefined;
