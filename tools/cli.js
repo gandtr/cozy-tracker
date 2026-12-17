@@ -62,3 +62,23 @@ export function fileKey(file, depth = 0) {
   }
   return `path:${path.join(dir, ...rest).toLowerCase()}`;
 }
+
+/**
+ * Why a run must not write, or null: an output that is one of the inputs or another output
+ * under any name (fileKey). Call it before writing anything. Empty entries are skipped.
+ */
+export function outputClash(inputs, outputs) {
+  const ins = new Map(inputs.filter(Boolean).map((f) => [fileKey(f), f]));
+  const outs = new Map();
+  for (const file of outputs.filter(Boolean)) {
+    const key = fileKey(file);
+    if (ins.has(key)) return `refusing to overwrite the input ${ins.get(key)} with ${file}`;
+    if (outs.has(key)) return `refusing to write ${outs.get(key)} and ${file}: they are the same file`;
+    outs.set(key, file);
+  }
+  return null;
+}
+
+/** The WAV files a song's `file` samples read, resolved against `root` as resolveSample does. */
+export const songSampleFiles = (song, root) => (Array.isArray(song?.samples) ? song.samples : [])
+  .filter((s) => typeof s?.file === 'string' && s.file !== '').map((s) => path.resolve(root, s.file));

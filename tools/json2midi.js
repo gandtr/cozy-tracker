@@ -571,12 +571,13 @@ if (isMain(import.meta.url)) {
   if (values.meter !== undefined && !/^\d+\/\d+$/.test(values.meter)) usageError(USAGE, '--meter takes a meter such as 4/4 or 6/8');
   const meter = values.meter?.split('/').map(Number);
   const outFile = outArg || path.join(ROOT, 'build', path.basename(inFile, path.extname(inFile)) + '.mid');
-  for (const out of [outFile, values.report].filter(Boolean)) if (path.resolve(out) === path.resolve(inFile)) {
-    console.error(`refusing to overwrite the input: ${inFile}`);
-    process.exit(1);
-  }
+  // Outputs are checked against the song and its WAV samples under any name (tools/cli.js).
+  const { outputClash, songSampleFiles } = await import('./cli.js');
   try {
-    const midi = songToMidi(JSON.parse(fs.readFileSync(inFile, 'utf8')), { sampleMeta: fileSampleMeta(), ppq, rowsPerBeat, meter });
+    const song = JSON.parse(fs.readFileSync(inFile, 'utf8'));
+    const clash = outputClash([inFile, ...songSampleFiles(song, ROOT)], [outFile, values.report]);
+    if (clash) throw new Error(clash);
+    const midi = songToMidi(song, { sampleMeta: fileSampleMeta(), ppq, rowsPerBeat, meter });
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     fs.writeFileSync(outFile, midi.bytes);
     if (values.report) fs.writeFileSync(values.report, `${JSON.stringify(midi.report, null, 1)}\n`);

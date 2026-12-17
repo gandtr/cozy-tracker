@@ -16,7 +16,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { compileSid, report, DRIVER_FILES } from './sid-compile.js';
 import { loadCrsid, loadTune, playFrames, cycleStats, renderWav } from './sid-run.js';
-import { isMain, parseCli, usageError } from './cli.js';
+import { isMain, parseCli, usageError, outputClash } from './cli.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const readDriver = () => DRIVER_FILES.map((f) => fs.readFileSync(path.join(ROOT, 'sid', f), 'utf8')).join('\n');
@@ -52,8 +52,9 @@ if (isMain(import.meta.url)) {
   const [inFile, outArg] = opts.files;
   if (!inFile) usageError(USAGE);
   const outFile = outArg || path.join(ROOT, 'build', path.basename(inFile, path.extname(inFile)) + '.sid');
-  if ([outFile, opts.prg, opts.wav].some((f) => f && path.resolve(f) === path.resolve(inFile))) {
-    console.error(`refusing to overwrite the input: ${inFile}`);
+  const clash = outputClash([inFile, ...DRIVER_FILES.map((f) => path.join(ROOT, 'sid', f))], [outFile, opts.prg, opts.wav]);
+  if (clash) {
+    console.error(clash);
     process.exit(1);
   }
   try {

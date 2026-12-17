@@ -29,6 +29,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "node:util";
 import { renderModule, RenderError } from "./render-core.js";
+import { outputClash } from "./cli.js";
 
 const MAX_SECONDS = 30 * 60; // a render stops after half an hour of audio
 
@@ -86,8 +87,9 @@ const channelList = (text, flag) => {
 const solo = options.solo === undefined ? null : channelList(options.solo, "--solo");
 const muted = options.mute === undefined ? null : channelList(options.mute, "--mute");
 const outFile = outArg || path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "build", path.basename(inFile, path.extname(inFile)) + ".wav");
-if (!statsOnly && path.resolve(outFile) === path.resolve(inFile)) {
-  console.error(`refusing to overwrite the input: ${inFile}`);
+const clash = statsOnly ? null : outputClash([inFile], [outFile]);
+if (clash) {
+  console.error(clash);
   process.exit(1);
 }
 if (statsOnly && outArg) {
