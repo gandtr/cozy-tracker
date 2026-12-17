@@ -153,7 +153,8 @@ export function validateSong(song, opts = {}) {
           c.length === s.channels[0].length && Array.from(c).every(Number.isFinite));
       check(valid, at, 'channels must contain equal, nonempty mono/stereo finite PCM arrays');
       check(Number.isFinite(s.samplerate) && s.samplerate > 0, at, 'samplerate must be positive');
-      if (valid) for (const k of ['loop', 'susloop']) if (object(s[k]))
+      // A start or end that is an object was reported above as an invalid loop; never convert it.
+      if (valid) for (const k of ['loop', 'susloop']) if (object(s[k]) && typeof (s[k].start ?? 0) !== 'object' && typeof (s[k].end ?? 0) !== 'object')
         check((s[k].end ?? s.channels[0].length) <= s.channels[0].length &&
           (s[k].start ?? 0) < (s[k].end ?? s.channels[0].length), at, `${k} exceeds sample length`);
     }

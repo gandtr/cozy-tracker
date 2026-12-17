@@ -125,7 +125,7 @@ export function validateAdaptive(song) {
     if (BANNED.has(k)) extraErrors.push(`adaptive.${k}: key not allowed`);
     else jsonErrors(a[k], `adaptive.${k}`, extraErrors);
   }
-  errors.push(...extraErrors);
+  for (const e of extraErrors) errors.push(e);
   if (!extraErrors.length) {
     const size = (v) => encoder.encode(JSON.stringify(v)).length;
     const bytes = (extras.length ? size(Object.fromEntries(extras.map((k) => [k, a[k]]))) : 0) +

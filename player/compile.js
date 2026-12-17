@@ -330,7 +330,7 @@ export async function compileSong(json, options = {}) {
   if (hosted) {
     const admission = hostedAdmission(json, { assets: options.assets ?? {}, policy, rate: options.rate ?? 48000 });
     out.admission = { ok: admission.ok, errors: [...admission.errors], showable: admission.showable };
-    if (!admission.ok) return fail(...admission.errors);
+    if (!admission.ok) { for (const e of admission.errors) errors.push(e); return fail(); }
     out.seconds = admission.seconds;
   }
   try {

@@ -77,15 +77,15 @@ export async function buildHosted(song, { assets = {}, policy = POLICY, render =
   if (!sid) out.manifest = manifestOf(song);
   let tail = null; // ringOutCheck for a route that ends with a tail
   if (recipe !== undefined) {
-    errors.push(...validateRecipe(recipe, out.manifest, policy));
+    for (const e of validateRecipe(recipe, out.manifest, policy)) errors.push(e);
     if (!errors.length && recipe.id !== 'default-v1') {
       if (sid) errors.push(`recipe ${recipe.id}: SID songs build default-v1 only`);
       else if (rate !== recipe.rate) errors.push(`recipe ${recipe.id}: renders at ${recipe.rate} Hz, not the requested rate ${rate} Hz`);
     }
-    if (!errors.length && recipe.id === 'loop-v1') errors.push(...loopErrors(song, out.manifest).map((e) => `recipe loop-v1: ${e}`));
+    if (!errors.length && recipe.id === 'loop-v1') for (const e of loopErrors(song, out.manifest)) errors.push(`recipe loop-v1: ${e}`);
     if (!errors.length && recipe.id === 'route-v1' && recipe.ending !== 'loop-seam') {
       tail = ringOutCheck(song, out.manifest, recipe, { policy });
-      if (recipe.ending === 'ring-out' && !tail.ok && !tail.blocking.length) errors.push(...tail.notes);
+      if (recipe.ending === 'ring-out' && !tail.ok && !tail.blocking.length) for (const e of tail.notes) errors.push(e);
       else if (recipe.ending === 'ring-out' && !tail.ok) {
         const list = tail.blocking.map((b) => `${b.effect} on channel ${b.channel}${globalEveryTick('fx', b.effect) ? ' (global: it acts on every channel)' : ''}`).join(', ');
         errors.push(`ring-out: the route's last row (order ${tail.lastRow?.order}, row ${tail.lastRow?.row}) is held for the tail, and ${list} would keep running through it; ` +
@@ -107,7 +107,7 @@ async function buildIt(song, out, errors, done, { assets, policy, render, rate, 
     errors.push(`samples: ${message(e)}`);
     return done();
   }
-  errors.push(...validateSong(built));
+  for (const e of validateSong(built)) errors.push(e);
   if (errors.length) return done();
   try {
     out.it = new Uint8Array(itwriter(built));

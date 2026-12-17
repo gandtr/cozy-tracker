@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { buildHosted } from '../tools/hosted/build.js';
 import { admitSong } from '../tools/hosted/admit.js';
 import { validateSong } from '../tools/validate-song.js';
+import { compileSong } from '../player/compile.js';
 
 const itSong = () => ({
   title: 'fuzz', bpm: 125, ticks: 6, mixvol: 48, message: 'm',
@@ -34,6 +35,21 @@ const sidSong = () => ({
     sections: { a: 0 }, sfx: [{ name: 'zap', instrument: 0, note: 'C-6', frames: 3, tail: 2 }] },
 });
 
+// Sample shapes admission refuses but validateSong accepts: raw PCM, a file and an asset, with
+// loops, tuning and IT envelopes (the fuzz checks that no field of them throws).
+const pcmSong = () => ({
+  title: 'fuzz pcm', bpm: 125, ticks: 6,
+  samples: [
+    { name: 'raw', channels: [[0, 0.5, -0.5, 0.25, 0, -0.25, 0.1, 0]], samplerate: 8000, volume: 40, c5speed: 8363, detune: 5,
+      loop: { start: 1, end: 6 }, susloop: { start: 0, end: 4 },
+      instrument: { panenv: { points: [[0, 0], [4, 16]], loop: [0, 1], sustain: [1, 1] }, pitchenv: { points: [[0, 0], [2, 4]], filter: false }, dct: 'note', dca: 'off' } },
+    { name: 'wav', file: 'samples/x.wav', loop: 'cycle', susloop: { start: 0, end: 10 } },
+    { name: 'stored', asset: 'take', loop: { start: 0 }, detune: -3 },
+  ],
+  patterns: [{ rows: 4, channels: [{ 0: { note: 'C-5', instrument: 0 } }, { 0: { note: 'C-5', instrument: 1 }, 2: { note: 'C-5', instrument: 2 } }] }],
+  order: [0],
+});
+
 const isResult = (r) => r !== null && typeof r === 'object' && typeof r.ok === 'boolean' && Array.isArray(r.errors);
 const refused = (r, what) => {
   assert.ok(isResult(r), `${what}: result shape`);
@@ -48,6 +64,37 @@ test('the base songs of the fuzz are admitted', async () => {
   assert.deepEqual(admitSong(itSong()).errors, []);
   assert.deepEqual(admitSong(sidSong()).errors, []);
   assert.deepEqual((await buildHosted(itSong(), { render: false })).errors, []);
+  assert.deepEqual(validateSong(pcmSong()), []);
+});
+
+test('a raw PCM loop end whose toString is not callable is an error, not a throw', async () => {
+  for (const k of ['loop', 'susloop']) for (const end of [{ toString: 0 }, { toString: 0, valueOf: 0 }]) {
+    const song = pcmSong();
+    song.samples[0][k] = { start: 0, end };
+    assert.match(validateSong(song).join('\n'), new RegExp(`^samples\\[0\\]: invalid ${k}$`, 'm'));
+    refused(admitSong(song), `${k}: admitSong`);
+    refused(await buildHosted(song, { render: false }), `${k}: buildHosted`);
+    song.samples[0][k] = { start: end, end: 4 };
+    assert.match(validateSong(song).join('\n'), new RegExp(`^samples\\[0\\]: invalid ${k}$`, 'm'));
+  }
+});
+
+test('150000 bad wavetable steps give a bounded error list, and the tracker preview reports it', async () => {
+  // About 1.5 MB of JSON: inside the 2 MB input cap.
+  const song = sidSong();
+  song.samples[0].sid.wave = Array(150000).fill([1, 'C-0']);
+  const a = admitSong(song);
+  refused(a, 'admitSong');
+  assert.ok(a.errors.length <= 201, `admitSong lists ${a.errors.length} errors`);
+  assert.match(a.errors[0], /^samples\[0\]\.sid\.wave\[0\]: wavetable note C-0 is outside C-1\.\.B-8$/);
+  assert.match(a.errors.at(-1), /^\d+ more errors not listed$/);
+  const b = await buildHosted(song, { render: false });
+  refused(b, 'buildHosted');
+  assert.deepEqual(b.errors, a.errors);
+  const c = await compileSong(song, { mode: 'hosted' });
+  assert.equal(c.ok, false);
+  assert.deepEqual(c.errors, a.errors);
+  assert.deepEqual(c.admission.errors, a.errors);
 });
 
 test('buildHosted refuses 150000 patterns with an error, not a stack overflow', async () => {
@@ -169,17 +216,17 @@ test('hostile whole-song shapes are refused without a throw', async () => {
 test('seeded fuzz: a hostile value at any key is refused without a throw', async () => {
   const rand = mulberry32(0x5eed);
   const pick = (list) => list[Math.floor(rand() * list.length)];
-  const bases = [[itSong, false], [sidSong, true]].map(([make, sid]) => ({ make, sid, paths: paths(make()) }));
+  const bases = [[itSong, false], [sidSong, true], [pcmSong, false]].map(([make, sid]) => ({ make, sid, paths: paths(make()) }));
   const t = performance.now();
   const failures = [];
-  for (let i = 0; i < 400; i++) {
-    const base = bases[i % 2];
+  for (let i = 0; i < 600; i++) {
+    const base = bases[i % 3];
     const path = pick(base.paths);
     const h = Math.floor(rand() * HOSTILE.length);
     // Heavy values (huge arrays, deep nesting) on one case in four: the fuzz stays fast.
     const value = HOSTILE[h >= 14 && rand() < 0.75 ? h % 14 : h]();
     const f = await failure(set(base.make(), path, value), base.sid, tolerant(path));
-    if (f) failures.push(`case ${i}: ${base.sid ? 'sid' : 'it'} ${path.join('.')} = hostile[${h}]: ${f}`);
+    if (f) failures.push(`case ${i}: ${base.make.name} ${path.join('.')} = hostile[${h}]: ${f}`);
   }
   assert.deepEqual(failures, []);
   assert.ok(performance.now() - t < 2000, 'the fuzz runs in under 2 s');
