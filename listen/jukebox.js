@@ -15,25 +15,26 @@ import { ChiptuneJsPlayer } from '../player/vendor/chiptune3/chiptune3.js';
 // playlist doubles as a record of model progress. Opus 5.5 and GPT-6.3 Astra showcase.
 const OPUS55_DEC17 = { model: 'Claude Opus 5.5', date: '2026-12-17' };
 const ASTRA63 = { model: 'GPT-6.3 Astra', date: '2026-12-17' };
+const STUDIO_DEC = { model: 'Cozy Studio · Opus 5.5', date: '2026-12-06' };
 const OPUS55_DEC = { model: 'Claude Opus 5.5', date: '2026-12-06' };
 const OPUS55_SEP = { model: 'Claude Opus 5.5', date: '2026-09-23' };
 const TRACKS = [
   { file: 'iron_lantern.it', title: 'Iron Lantern', note: 'adaptive synthwave · explore, bridge, combat & boss', ...OPUS55_DEC17 },
   { file: 'cobalt_glider.it', title: 'Cobalt Glider', note: 'chiptune · 150 BPM D major melodic hook', ...ASTRA63 },
   { file: 'midnight_ferry.it', title: 'Midnight Ferry', note: 'jazz-hop · 88 BPM swung pocket & warm chords', ...ASTRA63 },
-  { file: 'brass_and_butter.it', title: 'Brass & Butter Sky-Port', note: 'free style · F→G shuffled sky-port town', ...OPUS55_DEC },
-  { file: 'crooked_salvage_barge.it', title: 'Crooked Salvage Barge', note: 'chiptune · Fm→Gm salvage shop shuffle', ...OPUS55_DEC },
-  { file: 'copper_bar_skytrain.it', title: 'Copper-Bar Skytrain', note: 'amiga demoscene · 4-ch G→A anthem', ...OPUS55_DEC },
-  { file: 'clockwork_rooftops.it', title: 'Clockwork Rooftops', note: 'amiga game music · 4-ch action stage', ...OPUS55_DEC },
-  { file: 'silver_zeppelin.it', title: 'Silver Zeppelin at Golden Hour', note: 'demo-style · 1990s PC demo flight', ...OPUS55_DEC },
-  { file: 'tram_line_ramen.it', title: 'Tram Line Ramen Blues', note: 'jazz-hop · swung F jazz-blues', ...OPUS55_DEC },
-  { file: 'viaduct_at_1am.it', title: 'Viaduct at 1 AM', note: 'synthwave · Dm→Em midnight escape', ...OPUS55_DEC },
-  { file: 'sunken_nave.it', title: 'Sunken Nave', note: 'ambient · D Lydian arctic cathedral', ...OPUS55_DEC },
-  { file: 'monsoon_skiff_run.it', title: 'Monsoon Skiff Run', note: 'jungle · 170 BPM chopped breaks', ...OPUS55_DEC },
-  { file: 'slag_bridge_run.it', title: 'Slag Bridge Run', note: 'rock-metal · Em→F#m forge world', ...OPUS55_DEC },
-  { file: 'ringskimmer.it', title: 'Ringskimmer', note: 'trance-techno · F#m→G#m solar-sail race', ...OPUS55_DEC },
-  { file: 'armada_at_daybreak.it', title: 'Armada at Daybreak', note: 'orchestral · canyon citadel overture', ...OPUS55_DEC },
-  { file: 'lantern_bazaar.it', title: 'Lantern Bazaar at Dusk', note: 'world & folk · 9/8 D hijaz bazaar', ...OPUS55_DEC },
+  { file: 'brass_and_butter.it', title: 'Brass & Butter Sky-Port', note: 'free style · F→G shuffled sky-port town', ...STUDIO_DEC },
+  { file: 'crooked_salvage_barge.it', title: 'Crooked Salvage Barge', note: 'chiptune · Fm→Gm salvage shop shuffle', ...STUDIO_DEC },
+  { file: 'copper_bar_skytrain.it', title: 'Copper-Bar Skytrain', note: 'amiga demoscene · 4-ch G→A anthem', ...STUDIO_DEC },
+  { file: 'clockwork_rooftops.it', title: 'Clockwork Rooftops', note: 'amiga game music · 4-ch action stage', ...STUDIO_DEC },
+  { file: 'silver_zeppelin.it', title: 'Silver Zeppelin at Golden Hour', note: 'demo-style · 1990s PC demo flight', ...STUDIO_DEC },
+  { file: 'tram_line_ramen.it', title: 'Tram Line Ramen Blues', note: 'jazz-hop · swung F jazz-blues', ...STUDIO_DEC },
+  { file: 'viaduct_at_1am.it', title: 'Viaduct at 1 AM', note: 'synthwave · Dm→Em midnight escape', ...STUDIO_DEC },
+  { file: 'sunken_nave.it', title: 'Sunken Nave', note: 'ambient · D Lydian arctic cathedral', ...STUDIO_DEC },
+  { file: 'monsoon_skiff_run.it', title: 'Monsoon Skiff Run', note: 'jungle · 170 BPM chopped breaks', ...STUDIO_DEC },
+  { file: 'slag_bridge_run.it', title: 'Slag Bridge Run', note: 'rock-metal · Em→F#m forge world', ...STUDIO_DEC },
+  { file: 'ringskimmer.it', title: 'Ringskimmer', note: 'trance-techno · F#m→G#m solar-sail race', ...STUDIO_DEC },
+  { file: 'armada_at_daybreak.it', title: 'Armada at Daybreak', note: 'orchestral · canyon citadel overture', ...STUDIO_DEC },
+  { file: 'lantern_bazaar.it', title: 'Lantern Bazaar at Dusk', note: 'world & folk · 9/8 D hijaz bazaar', ...STUDIO_DEC },
   { file: 'reactor_descent.it', title: 'Reactor Descent', note: 'dark ambient · E phrygian geothermal shaft', ...OPUS55_DEC },
   { file: 'peach_orchard.it', title: 'Peach Orchard', note: 'bright chip-pop · canon shimmer, pulsing stabs', ...OPUS55_SEP },
   { file: 'tide_pool_radio.it', title: 'Tide Pool Radio', note: 'D dorian drift · auto-panned arp, gliding bass', ...OPUS55_SEP },
