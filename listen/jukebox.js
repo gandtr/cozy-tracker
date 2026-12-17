@@ -55,12 +55,18 @@ const CSS = `
 .jb .jb-now { padding:.75rem 1rem .2rem; display:flex; align-items:baseline; gap:.8rem; }
 .jb .jb-title { font-size:1.08rem; font-weight:700; }
 .jb .jb-time { margin-left:auto; color:var(--dim,#8b93a7); font-size:.84rem; }
-.jb .jb-controls { display:flex; gap:.5rem; align-items:center; padding:.5rem 1rem .9rem; }
+.jb .jb-controls { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; padding:.5rem 1rem .9rem; }
 .jb .jb-btn { flex-shrink:0; width:40px; height:40px; border-radius:50%; border:1px solid var(--line,#2a3040);
   background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; cursor:pointer; }
 .jb .jb-btn:hover { border-color:var(--cyan,#4fc1ff); }
 .jb .jb-btn.main { width:52px; height:52px; font-size:1.2rem; border:none; color:#12060f;
   background:linear-gradient(135deg,var(--magenta,#ff5ac0),var(--gold,#e0a458)); }
+.jb .jb-volwrap { display:inline-flex; align-items:center; gap:.4rem; margin-left:.4rem;
+  padding:.25rem .55rem; border-radius:999px; background:var(--panel2,#1b1f2b); border:1px solid var(--line,#2a3040); }
+.jb .jb-mute { background:none; border:none; color:var(--text,#e6e9ef); font-size:.95rem; line-height:1;
+  padding:0; cursor:pointer; width:22px; text-align:center; }
+.jb .jb-mute:hover { color:var(--cyan,#4fc1ff); }
+.jb .jb-vol { width:84px; accent-color:var(--cyan,#4fc1ff); cursor:pointer; margin:0; }
 .jb .jb-hint { margin-left:auto; color:var(--dim,#8b93a7); font-size:.75rem; }
 .jb details { border-top:1px solid var(--line,#2a3040); }
 .jb summary { padding:.6rem 1rem; cursor:pointer; color:var(--dim,#8b93a7); font-size:.85rem; user-select:none; }
@@ -113,6 +119,10 @@ export function mountJukebox(container, opts = {}) {
         <button class="jb-btn main jb-play" title="play/pause" aria-label="play or pause">▶</button>
         <button class="jb-btn jb-stop" title="stop" aria-label="stop">■</button>
         <button class="jb-btn jb-next" title="next" aria-label="next track">⏭</button>
+        <div class="jb-volwrap">
+          <button class="jb-mute" title="mute or unmute" aria-label="mute or unmute">🔊</button>
+          <input class="jb-vol" type="range" min="0" max="1" step="0.01" value="0.87" aria-label="volume">
+        </div>
         <span class="jb-hint">every track composed by a model</span>
       </div>
       <details class="jb-list"${opts.collapsedPlaylist ? '' : ' open'}>
@@ -157,6 +167,32 @@ export function mountJukebox(container, opts = {}) {
   let playerReady = null, generation = 0, disposed = false, frame = null;
   let cur = -1, state = 'stopped', dur = 0, pos = 0, lastStart = 0;
 
+  // Perceptual audio taper matching player/volume-taper.js (unity gain at 0.87, max 1.5 at 1.0).
+  const VOL_MAX = 1.5, VOL_DEFAULT = 0.87, VOL_EXP = Math.log(VOL_MAX) / -Math.log(VOL_DEFAULT);
+  const gainFromPos = (p) => (!(p > 0) ? 0 : p >= 1 ? VOL_MAX : (p / VOL_DEFAULT) ** VOL_EXP);
+  let volPos = VOL_DEFAULT, lastNonZeroVol = VOL_DEFAULT;
+  const volInput = q('.jb-vol');
+  const muteBtn = q('.jb-mute');
+  const applyVolume = () => {
+    const g = gainFromPos(volPos);
+    if (player?.gain?.gain) player.gain.gain.value = g;
+    if (volInput) volInput.value = String(volPos);
+    if (muteBtn) {
+      muteBtn.textContent = volPos <= 0 ? '🔇' : volPos < 0.45 ? '🔉' : '🔊';
+      muteBtn.setAttribute('aria-pressed', String(volPos <= 0));
+    }
+  };
+  const setVolume = (p) => {
+    const clamped = Math.max(0, Math.min(1, Number(p)));
+    if (!Number.isFinite(clamped)) return;
+    volPos = clamped;
+    if (volPos > 0) lastNonZeroVol = volPos;
+    applyVolume();
+  };
+  volInput?.addEventListener('input', (e) => setVolume(e.target?.value));
+  muteBtn?.addEventListener('click', () => setVolume(volPos > 0 ? 0 : lastNonZeroVol));
+  applyVolume();
+
   const fmt = (s) => (isNaN(s) || s === undefined) ? '--:--' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
   const updateNow = () => { q('.jb-time').textContent = `${fmt(state === 'stopped' ? NaN : pos)} / ${fmt(dur || NaN)}`; };
   const markRows = () => {
@@ -193,6 +229,7 @@ export function mountJukebox(container, opts = {}) {
       timeData = new Float32Array(analyser.fftSize);
       freqData = new Uint8Array(analyser.frequencyBinCount);
       player.gain.connect(analyser);
+      applyVolume();
       player.onMetadata((m) => {
         if (disposed || state !== 'playing') return;
         dur = m.dur;
@@ -347,6 +384,21 @@ export function mountJukebox(container, opts = {}) {
     if (live) { analyser.getFloatTimeDomainData(timeData); analyser.getByteFrequencyData(freqData); }
     else { timeData && timeData.fill(0); freqData && freqData.fill(0); }
 
+    if (opts.onLevel) {
+      let rms = 0, peak = 0;
+      if (live && timeData && timeData.length) {
+        let sum = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const s = timeData[i];
+          sum += s * s;
+          const a = Math.abs(s);
+          if (a > peak) peak = a;
+        }
+        rms = Math.sqrt(sum / timeData.length);
+      }
+      opts.onLevel(rms, peak);
+    }
+
     if (mode === 'wave') {
       ctx.strokeStyle = grad3(ctx, w);
       ctx.lineWidth = 2;
@@ -411,5 +463,5 @@ export function mountJukebox(container, opts = {}) {
   }
   draw();
 
-  return { playTrack, togglePlay, stopAll, dispose, get state() { return state; } };
+  return { playTrack, togglePlay, stopAll, dispose, setVolume, get volume() { return volPos; }, get state() { return state; } };
 }

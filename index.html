@@ -26,13 +26,31 @@
   a:hover { text-decoration:underline; }
   .wrap { max-width:960px; margin:0 auto; padding:0 1.25rem; }
   .btn {
-    display:inline-block; padding:.6rem 1.15rem; border-radius:8px; font-weight:600;
+    display:inline-flex; align-items:center; gap:.5rem; padding:.6rem 1.15rem; border-radius:8px; font-weight:600;
     border:1px solid var(--line); color:var(--text); background:var(--panel2); cursor:pointer;
   }
   .btn:hover { border-color:var(--cyan); text-decoration:none; }
   .btn.primary {
     background:linear-gradient(90deg,var(--magenta),var(--gold)); color:#12060f; border:none;
   }
+  .btn.icon-btn img { width:20px; height:20px; border-radius:5px; flex-shrink:0; display:block; }
+
+  /* Cozy Audio family switcher */
+  .fam-bar {
+    position:relative; z-index:2; width:min(960px, calc(100% - 2.5rem)); margin:1rem auto 0;
+    display:flex; align-items:center; gap:.5rem; flex-wrap:wrap;
+  }
+  .fam-pill {
+    display:inline-flex; align-items:center; gap:.5rem; padding:.36rem .75rem .36rem .45rem;
+    border-radius:10px; border:1px solid var(--line); background:var(--panel);
+    color:var(--text); font-size:.86rem; font-weight:600; line-height:1.1; transition:border-color .15s, background .15s;
+  }
+  .fam-pill img { width:24px; height:24px; border-radius:6px; display:block; flex-shrink:0; }
+  .fam-pill small { color:var(--dim); font-weight:500; font-size:.74rem; margin-left:.15rem; }
+  a.fam-pill:hover { border-color:var(--cyan); background:var(--panel2); text-decoration:none; }
+  .fam-pill.on { border-color:rgba(79,193,255,.55); background:var(--panel2); }
+  .fam-hub { margin-left:auto; color:var(--dim); font:600 .78rem/1 ui-monospace,monospace; letter-spacing:.04em; }
+  .fam-hub:hover { color:var(--cyan); }
 
   /* hero */
   header { position:relative; overflow:hidden; border-bottom:1px solid var(--line); }
@@ -41,8 +59,11 @@
     background:repeating-linear-gradient(0deg,rgba(0,0,0,.16) 0 1px,transparent 1px 3px);
     mix-blend-mode:multiply;
   }
-  .hero-img { display:block; width:min(960px, calc(100% - 2.5rem)); margin:1.4rem auto 0;
-    border-radius:14px; border:1px solid var(--line); box-shadow:0 10px 44px rgba(0,0,0,.5); }
+  .hero-banner { position:relative; width:min(960px, calc(100% - 2.5rem)); margin:.85rem auto 0;
+    border-radius:14px; border:1px solid var(--line); box-shadow:0 10px 44px rgba(0,0,0,.5); overflow:hidden; }
+  .hero-img { display:block; width:100%; height:auto; }
+  .hero-vu { position:absolute; left:85.68%; top:84.51%; width:12.36%; height:12.11%;
+    display:block; pointer-events:none; }
   .hero-copy { text-align:center; padding:2.2rem 1.25rem 2.6rem; }
   .hero-copy h1 { font-size:1.05rem; letter-spacing:.34em; color:var(--cyan); margin:0 0 1rem; text-transform:uppercase; }
   .tagline { font-size:clamp(1.4rem,4vw,2.1rem); font-weight:700; line-height:1.25; margin:0 auto; max-width:20ch; }
@@ -82,7 +103,16 @@
 <body>
 
 <header>
-  <img class="hero-img" src="assets/banner.png" alt="cozy-tracker">
+  <nav class="fam-bar" aria-label="Cozy Audio">
+    <span class="fam-pill on" aria-current="page"><img src="assets/icon-tracker.png" alt=""><span>Cozy Tracker</span></span>
+    <a class="fam-pill" href="https://studio.tracker.coze.org/"><img src="assets/icon-studio.png" alt=""><span>Cozy Studio</span><small>hosted AI</small></a>
+    <a class="fam-pill" href="https://daw.coze.org/"><img src="assets/icon-daw.png" alt=""><span>Cozy DAW</span><small>Mac app</small></a>
+    <a class="fam-hub" href="https://coze.org/">coze.org ↗</a>
+  </nav>
+  <div class="hero-banner">
+    <img class="hero-img" src="assets/banner.png" alt="cozy-tracker">
+    <canvas id="heroVu" class="hero-vu" aria-hidden="true"></canvas>
+  </div>
   <div class="wrap" style="padding-top:1.1rem; position:relative; z-index:1;">
     <div id="jukebox"></div>
   </div>
@@ -93,8 +123,9 @@
       layers, transitions and re-scores itself in real time. No stem stacks. No crossfade rigs.
       Kilobytes, not megabytes.</p>
     <div class="cta">
-      <a class="btn primary" href="player/?song=../demos/iron_lantern.it">Open the tracker</a>
-      <a class="btn" href="https://studio.tracker.coze.org/">Cozy Studio (hosted)</a>
+      <a class="btn primary icon-btn" href="player/?song=../demos/iron_lantern.it"><img src="assets/icon-tracker.png" alt="">Open the tracker</a>
+      <a class="btn icon-btn" href="https://studio.tracker.coze.org/"><img src="assets/icon-studio.png" alt="">Cozy Studio</a>
+      <a class="btn icon-btn" href="https://daw.coze.org/"><img src="assets/icon-daw.png" alt="">Cozy DAW</a>
     </div>
   </div>
 </header>
@@ -263,11 +294,147 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
   setSnip('web');
 </script>
 <script type="module">
-  import { mountJukebox } from './listen/jukebox.js?v=20261217';
+  import { mountJukebox } from './listen/jukebox.js?v=20261217b';
+
+  // Live analog VU meter overlaid inside the hero banner's neon VU frame.
+  const vuCanvas = document.getElementById('heroVu');
+  const VU_GLYPH = {
+    V: ['10001','10001','10001','10001','10001','01010','00100'],
+    U: ['10001','10001','10001','10001','10001','10001','01110'],
+  };
+  let vuTarget = 0, vuLevel = 0, vuPeak = 0, vuRaf = 0;
+
+  function drawHeroVu() {
+    if (!vuCanvas) return;
+    const rect = vuCanvas.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) return;
+    const dpr = devicePixelRatio || 1;
+    const cw = Math.round(rect.width * dpr), ch = Math.round(rect.height * dpr);
+    if (vuCanvas.width !== cw || vuCanvas.height !== ch) { vuCanvas.width = cw; vuCanvas.height = ch; }
+    const ctx = vuCanvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = rect.width, h = rect.height;
+
+    // Deep midnight backdrop + subtle scanlines matching banner.png
+    ctx.fillStyle = '#0d0d1d';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    for (let y = 0; y < h; y += 3) ctx.fillRect(0, y, w, 1);
+
+    // Warm reactive ambient glow when signal is hot
+    if (vuLevel > 0.03) {
+      const glow = ctx.createRadialGradient(w * 0.5, h * 0.85, 0, w * 0.5, h * 0.55, w * 0.62);
+      const hot = Math.max(0, (vuLevel - 0.65) / 0.35);
+      glow.addColorStop(0, hot > 0 ? `rgba(255,64,160,${0.14 + hot * 0.28})` : `rgba(79,193,255,${0.08 + vuLevel * 0.14})`);
+      glow.addColorStop(1, 'rgba(13,13,29,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Arc & 10 radial ticks matching the banner's cyan -> yellow -> magenta scale
+    const cx = w * 0.5, cy = h * 1.18;
+    const r = Math.min(w * 0.58, h * 0.90);
+    const a0 = -Math.PI / 2 - 0.76, a1 = -Math.PI / 2 + 0.76;
+    const grad = ctx.createLinearGradient(w * 0.08, 0, w * 0.92, 0);
+    grad.addColorStop(0, '#38f1ff');
+    grad.addColorStop(0.48, '#fff29c');
+    grad.addColorStop(0.75, '#ff6d8d');
+    grad.addColorStop(1, '#ff2e93');
+
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = Math.max(1.8, h * 0.055);
+    ctx.shadowColor = 'rgba(79,193,255,0.45)';
+    ctx.shadowBlur = Math.max(3, h * 0.08);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, a0, a1);
+    ctx.stroke();
+
+    const TICKS = 10;
+    for (let i = 0; i < TICKS; i++) {
+      const t = i / (TICKS - 1);
+      const ang = a0 + (a1 - a0) * t;
+      const lit = t <= vuLevel + 0.03;
+      const rIn = r + h * 0.01;
+      const rOut = r + h * (lit ? 0.19 : 0.155);
+      ctx.lineWidth = Math.max(1.2, h * (lit ? 0.036 : 0.026));
+      ctx.globalAlpha = lit ? 1 : 0.72;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * rIn, cy + Math.sin(ang) * rIn);
+      ctx.lineTo(cx + Math.cos(ang) * rOut, cy + Math.sin(ang) * rOut);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+
+    // Pixel-block "VU" label matching banner.png
+    const px = Math.max(1.1, Math.min(w / 56, h / 32));
+    const gw = 5 * px, gap = 2 * px, totalW = gw * 2 + gap;
+    const gx0 = (w - totalW) * 0.5, gy0 = h * 0.57;
+    const vuGrad = ctx.createLinearGradient(0, gy0, 0, gy0 + 7 * px);
+    vuGrad.addColorStop(0, '#ffe37a');
+    vuGrad.addColorStop(1, '#7cf7ff');
+    ctx.fillStyle = vuGrad;
+    ['V', 'U'].forEach((ch, idx) => {
+      const ox = gx0 + idx * (gw + gap);
+      VU_GLYPH[ch].forEach((row, ry) => {
+        for (let rx = 0; rx < row.length; rx++) {
+          if (row[rx] === '1') ctx.fillRect(ox + rx * px, gy0 + ry * px, px * 0.96, px * 0.96);
+        }
+      });
+    });
+
+    // Analog needle (rests on far-left peg at vuLevel === 0)
+    const ang = a0 + (a1 - a0) * vuLevel;
+    const needleLen = r + h * 0.06;
+    const nx = cx + Math.cos(ang) * needleLen;
+    const ny = cy + Math.sin(ang) * needleLen;
+    const needleGrad = ctx.createLinearGradient(cx, h, nx, ny);
+    needleGrad.addColorStop(0, '#ffd480');
+    needleGrad.addColorStop(0.55, '#ff5c93');
+    needleGrad.addColorStop(1, '#ff358b');
+    ctx.strokeStyle = needleGrad;
+    ctx.lineWidth = Math.max(1.5, h * 0.032);
+    ctx.lineCap = 'round';
+    ctx.shadowColor = vuLevel > 0.72 ? 'rgba(255,53,139,0.95)' : 'rgba(255,92,147,0.75)';
+    ctx.shadowBlur = Math.max(4, h * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * (r * 0.22), cy + Math.sin(ang) * (r * 0.22));
+    ctx.lineTo(nx, ny);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  function stepHeroVu() {
+    vuRaf = 0;
+    const coeff = vuTarget > vuLevel ? 0.34 : 0.11;
+    vuLevel += (vuTarget - vuLevel) * coeff;
+    vuPeak = Math.max(vuLevel, vuPeak - 0.015);
+    if (vuLevel < 0.001 && vuTarget === 0) vuLevel = 0;
+    drawHeroVu();
+    if (vuLevel > 0 || vuTarget > 0) vuRaf = requestAnimationFrame(stepHeroVu);
+  }
+
+  window.cozyVu = {
+    feed(rms, peak = 0) {
+      if (!(rms > 1e-5) && !(peak > 1e-5)) {
+        vuTarget = 0;
+      } else {
+        const db = 20 * Math.log10(Math.max(1e-4, rms * 0.8 + peak * 0.25));
+        vuTarget = Math.max(0, Math.min(1, (db + 34) / 31));
+      }
+      if (!vuRaf && (vuTarget > 0 || vuLevel > 0)) vuRaf = requestAnimationFrame(stepHeroVu);
+    },
+  };
+  addEventListener('resize', drawHeroVu);
+  if (document.readyState === 'complete') drawHeroVu();
+  else addEventListener('load', drawHeroVu, { once: true });
+
   // One audio source at a time: the adaptive demos listen for this and stop.
   window.cozyJukebox = mountJukebox(document.getElementById('jukebox'), {
     base: 'demos/', collapsedPlaylist: true,
     onPlay: () => window.dispatchEvent(new Event('cozy:jukebox-play')),
+    onLevel: (rms, peak) => window.cozyVu.feed(rms, peak),
   });
 </script>
 <script type="module">
@@ -288,6 +455,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     cancelAnimationFrame(scopeFrame);
     music?.dispose();
     music = null;
+    window.cozyVu?.feed(0, 0);
     $('dControls').style.display = 'none';
     $('dStart').disabled = false;
     $('dState').textContent = '';
@@ -365,6 +533,14 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, r.width, r.height);
     analyser.getFloatTimeDomainData(scopeData);
+    let sum = 0, peak = 0;
+    for (let i = 0; i < scopeData.length; i++) {
+      const s = scopeData[i];
+      sum += s * s;
+      const a = Math.abs(s);
+      if (a > peak) peak = a;
+    }
+    window.cozyVu?.feed(Math.sqrt(sum / scopeData.length), peak);
     const grad = ctx.createLinearGradient(0, 0, r.width, 0);
     grad.addColorStop(0, '#4fc1ff'); grad.addColorStop(.5, '#ff5ac0'); grad.addColorStop(1, '#e0a458');
     ctx.strokeStyle = grad; ctx.lineWidth = 1.5;

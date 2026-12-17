@@ -20,8 +20,9 @@
   header img { width:34px; height:34px; border-radius:8px; }
   header h1 { font:600 .95rem/1 ui-monospace,monospace; letter-spacing:.18em; color:var(--cyan); margin:0; }
   header h1 small { color:var(--dim); letter-spacing:.05em; }
-  header nav { margin-left:auto; font-size:.85rem; display:flex; gap:1rem; }
-  header nav a { color:var(--dim); }
+  header nav { margin-left:auto; font-size:.85rem; display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; }
+  header nav a { color:var(--dim); display:inline-flex; align-items:center; gap:.35rem; }
+  header nav a img { width:18px; height:18px; border-radius:4px; display:block; }
   header nav a:hover { color:var(--cyan); }
 </style>
 </head>
@@ -30,12 +31,17 @@
   <header>
     <img src="../assets/logo.png" alt="">
     <h1>COZY_TRACKER <small>· listen</small></h1>
-    <nav><a href="../">home</a><a href="../player/">tracker</a></nav>
+    <nav>
+      <a href="../">home</a>
+      <a href="../player/">tracker</a>
+      <a href="https://studio.tracker.coze.org/"><img src="../assets/icon-studio.png" alt="">Studio</a>
+      <a href="https://daw.coze.org/"><img src="../assets/icon-daw.png" alt="">DAW</a>
+    </nav>
   </header>
   <div id="jukebox"></div>
 </div>
 <script type="module">
-  import { mountJukebox } from './jukebox.js?v=20261217';
+  import { mountJukebox } from './jukebox.js?v=20261217b';
   mountJukebox(document.getElementById('jukebox'), { base: '../demos/', keyboard: true });
 </script>
 </body>
