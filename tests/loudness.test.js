@@ -302,7 +302,9 @@ test('the cue CLI refuses what it does not take, and a silent cue is an outlier'
   const { dir, write, run } = cliFixture(t);
   for (const [args, message] of [[[], /give one or more cues/], [['--bogus', 'a.it'], /Unknown option '--bogus'/],
     [['a.it', '--tolerance', '-1'], /--tolerance takes a number of LU/], [['a.it', '--target', 'loud'], /--target takes a number/],
-    [['a.it', '--rate', '4000'], /--rate must be/]]) {
+    [['a.it', '--tolerance', 'wide'], /--tolerance takes a number/], [['a.it', '--rate', 'fast'], /--rate takes a number/],
+    [['a.it', '--rate', '4000'], /--rate must be/], [['a.it', '--rate', '44100.5'], /--rate must be/],
+    [['a.it', '--target'], /argument missing/]]) {
     const r = run(args);
     assert.equal(r.status, 1, `${args.join(' ')}: ${r.stderr}`);
     assert.match(r.stderr, message);
@@ -311,6 +313,7 @@ test('the cue CLI refuses what it does not take, and a silent cue is an outlier'
   const missing = run([path.join(dir, 'missing.it')]);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /no such file/);
+  assert.match(missing.stdout, /none \(no cue could be measured\)/);
   const silent = write('silent.wav', wav16([new Float32Array(48000), new Float32Array(48000)], 48000));
   const r = run([silent]);
   assert.equal(r.status, 1);
@@ -337,4 +340,49 @@ test('render.js keeps its stats line and adds the loudness line after it', async
   // Under 3 s: no short-term window, said so.
   const short = spawnSync(process.execPath, [RENDER_CLI, write('short.it', sineSong(64, 8)), '--stats-only'], { encoding: 'utf8', timeout: 30000 });
   assert.match(short.stdout, /^loudness: integrated -?\d+\.\d LUFS, short-term max -inf LUFS \(under 3 s\), true peak -?\d+\.\d dBTP$/m);
+});
+
+test('the cue CLI writes all of a JSON report larger than a pipe buffer before it exits', (t) => {
+  const { write, run } = cliFixture(t);
+  const bytes = sineSong(64, 4);
+  const files = Array.from({ length: 200 }, (_, i) => write(`cue${String(i).padStart(3, '0')}.it`, bytes));
+  const r = run([...files, '--json', '--rate', '8000']);
+  assert.ok(Buffer.byteLength(r.stdout) > 65536, `${Buffer.byteLength(r.stdout)} bytes: more than 64 KiB`);
+  const report = JSON.parse(r.stdout); // throws on a report cut short
+  assert.equal(report.cues.length, 200);
+  assert.equal(r.status, 0, 'the same cue 200 times: no outlier');
+});
+
+test('the cue CLI measures the rest when a cue cannot be: missing, not audio, empty, three channels, given twice', (t) => {
+  const { dir, write, run } = cliFixture(t);
+  const good = write('good.it', sineSong(64)), other = write('other.it', sineSong(48));
+  const notAudio = write('notes.txt', 'not audio at all');
+  const empty = write('empty.it', '');
+  const header = wav16([new Float32Array(0), new Float32Array(0)], 48000); // a WAV with 0 frames
+  const zeroFrames = write('zero.wav', header);
+  const three = Buffer.from(header); three.writeUInt16LE(3, 22); three.writeUInt16LE(6, 32); three.writeUInt32LE(48000 * 6, 28);
+  const threeChannels = write('three.wav', three);
+  const missing = path.join(dir, 'missing.it');
+  const r = run([good, missing, notAudio, empty, zeroFrames, threeChannels, other, good, '--json']);
+  assert.equal(r.status, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const by = Object.fromEntries(report.cues.map((c) => [path.basename(c.name), c]));
+  assert.deepEqual(Object.keys(by), ['good.it', 'missing.it', 'notes.txt', 'empty.it', 'zero.wav', 'three.wav', 'other.it'], 'good.it once');
+  assert.match(r.stderr, /good\.it: the same file as .*good\.it; measured once/);
+  assert.equal(by['good.it'].status, 'ok');
+  assert.equal(by['other.it'].status, 'ok');
+  near(by['good.it'].delta - by['other.it'].delta, 20 * Math.log10(64 / 48), 0.2, 'the good cues against each other');
+  for (const [name, why] of [['missing.it', /no such file/], ['notes.txt', /libopenmpt could not load it/],
+    ['empty.it', /empty/], ['three.wav', /WAV: .*1 or 2 channels/]]) {
+    assert.equal(by[name].status, 'error', name);
+    assert.match(by[name].error, why, name);
+    assert.equal(by[name].integrated, null, name);
+  }
+  assert.equal(by['zero.wav'].status, 'short');
+  assert.deepEqual(report.outliers.map((f) => path.basename(f)).sort(), ['empty.it', 'missing.it', 'notes.txt', 'three.wav', 'zero.wav']);
+  // The text table still lists every cue.
+  const text = run([good, missing, other]);
+  assert.equal(text.status, 1);
+  assert.match(text.stdout, /missing\.it +n\/a .*not measured: no such file$/m);
+  assert.match(text.stdout, /other\.it +\d+\.\d\d/);
 });

@@ -341,9 +341,10 @@ export function formatTable({ reference, tolerance, cues, outliers }) {
   const head = ['cue', 'seconds', 'integrated LUFS', 'short-term max LUFS', 'true peak dBTP', byTarget ? 'vs target LU' : 'vs median LU'];
   if (byTarget) head.push('gain dB');
   head.push('');
-  const why = (c) => (c.status === 'short' ? 'too short to gate' : c.status === 'silent' ? 'silent' : c.outlier ? 'OUTLIER' : '');
+  const why = (c) => (c.status === 'error' ? `not measured: ${c.error}` : c.status === 'short' ? 'too short to gate'
+    : c.status === 'silent' ? 'silent' : c.outlier ? 'OUTLIER' : '');
   const body = cues.map((c) => {
-    const row = [c.name, c.seconds.toFixed(2), fixed(c.integrated), fixed(c.shortTermMax), fixed(c.truePeak), signed(c.delta)];
+    const row = [c.name, fixed(c.seconds, 2), fixed(c.integrated), fixed(c.shortTermMax), fixed(c.truePeak), signed(c.delta)];
     if (byTarget) row.push(signed(c.gain));
     row.push(why(c));
     return row;
@@ -359,13 +360,18 @@ export function formatTable({ reference, tolerance, cues, outliers }) {
 // ---- Command line ------------------------------------------------------------------------
 
 const USAGE = 'Usage: node tools/loudness.js <cue.it|cue.wav> ... [--target <LUFS>] [--tolerance <LU>] [--json] [--rate <Hz>]';
-const MAX_SECONDS = 30 * 60; // as tools/render.js
+const MAX_SECONDS = 30 * 60; // as tools/render.js: a module renders, and a WAV is read, up to half an hour
 
+// Never process.exit(): stdout to a pipe is written asynchronously, and exiting would cut a long
+// report short. Every path sets process.exitCode and returns.
 async function main() {
   const fs = await import('node:fs');
-  const { parseCli, usageError } = await import('./cli.js');
+  const { parseArgs } = await import('node:util');
+  const { fileKey } = await import('./cli.js');
   const { renderModule, RenderError } = await import('./render-core.js');
-  const { readWav } = await import('./wav.js');
+  const { readWav, readWavHeader } = await import('./wav.js');
+  const usage = (message) => { console.error(`${message}\n${USAGE}`); process.exitCode = 1; };
+
   // A target is nearly always negative: `--target -16` is the flag and its value, not two flags.
   const args = [];
   for (let i = 2, rest = false; i < process.argv.length; i++) {
@@ -375,30 +381,51 @@ async function main() {
     if (!rest && (a === '--target' || a === '--tolerance') && /^-\d+(\.\d+)?$/.test(next ?? '')) { args.push(`${a}=${next}`); i++; }
     else args.push(a);
   }
-  const { values: opts, positionals: files } = parseCli(USAGE, {
-    target: { type: 'string' }, tolerance: { type: 'string', default: '2' },
-    json: { type: 'boolean', default: false }, rate: { type: 'string', default: '48000' },
-  }, args);
-  if (files.length === 0) usageError(USAGE, 'give one or more cues: modules (.it, .mod, .xm, .s3m, ...) or WAV files');
-  const number = (text, flag) => {
-    if (!/^[-+]?\d+(\.\d+)?$/.test(text)) usageError(USAGE, `${flag} takes a number, not ${text}`);
-    return Number(text);
-  };
-  const target = opts.target === undefined ? null : number(opts.target, '--target');
-  const tolerance = number(opts.tolerance, '--tolerance');
-  if (tolerance < 0) usageError(USAGE, '--tolerance takes a number of LU, 0 or more');
-  const rate = number(opts.rate, '--rate');
-  if (!Number.isInteger(rate) || rate < 8000 || rate > 192000) usageError(USAGE, '--rate must be an integer from 8000 to 192000 Hz');
+  let opts, files;
+  try {
+    ({ values: opts, positionals: files } = parseArgs({
+      args, allowPositionals: true, strict: true, options: {
+        target: { type: 'string' }, tolerance: { type: 'string', default: '2' },
+        json: { type: 'boolean', default: false }, rate: { type: 'string', default: '48000' },
+      },
+    }));
+  } catch (e) { return usage(e.message); }
+  if (files.length === 0) return usage('give one or more cues: modules (.it, .mod, .xm, .s3m, ...) or WAV files');
+  const isNumber = (text) => /^[-+]?\d+(\.\d+)?$/.test(text);
+  for (const flag of ['target', 'tolerance', 'rate'])
+    if (opts[flag] !== undefined && !isNumber(opts[flag])) return usage(`--${flag} takes a number, not ${opts[flag]}`);
+  const target = opts.target === undefined ? null : Number(opts.target);
+  const tolerance = Number(opts.tolerance);
+  if (tolerance < 0) return usage('--tolerance takes a number of LU, 0 or more');
+  const rate = Number(opts.rate);
+  if (!Number.isInteger(rate) || rate < 8000 || rate > 192000) return usage('--rate must be an integer from 8000 to 192000 Hz');
 
-  const cues = [];
+  // One cue at a time, so only one cue's audio is in memory. A cue that cannot be measured is a
+  // row of its own (and an outlier); the rest are still measured.
+  const cues = [], seen = new Map();
   for (const file of files) {
+    const key = fileKey(file);
+    if (seen.has(key)) { console.warn(`${file}: the same file as ${seen.get(key)}; measured once`); continue; }
+    seen.set(key, file);
+    const failed = (error) => {
+      console.error(`${file}: ${error}`);
+      cues.push({ name: file, status: 'error', error, seconds: null, integrated: -Infinity, momentaryMax: -Infinity,
+        shortTermMax: -Infinity, range: null, truePeak: -Infinity, samplePeak: -Infinity, gatedBlocks: 0, blocks: 0 });
+    };
     let bytes;
-    try { bytes = new Uint8Array(fs.readFileSync(file)); } catch (e) { console.error(`${file}: ${e.code === 'ENOENT' ? 'no such file' : e.message}`); process.exit(1); }
+    try { bytes = new Uint8Array(fs.readFileSync(file)); } catch (e) {
+      failed(e.code === 'ENOENT' ? 'no such file' : e.code === 'EISDIR' ? 'a directory, not a file'
+        : e.code === 'ERR_FS_FILE_TOO_LARGE' ? 'larger than 2 GiB' : e.message);
+      continue;
+    }
     const riff = bytes.length >= 12 && String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.subarray(8, 12)) === 'WAVE';
     let measured, note = null;
     try {
       if (riff) {
+        const head = readWavHeader(bytes);
+        if (head.frames > MAX_SECONDS * head.samplerate) { failed(`longer than ${MAX_SECONDS / 60} minutes`); continue; }
         const { samplerate, channels } = readWav(bytes);
+        bytes = null;
         measured = measureLoudness(channels, samplerate);
       } else {
         const r = await renderModule(bytes, { rate, maxFrames: MAX_SECONDS * rate });
@@ -406,9 +433,9 @@ async function main() {
         measured = measureLoudness([r.left, r.right], rate);
       }
     } catch (e) {
-      const what = e instanceof RenderError && e.code === 'load' ? 'libopenmpt could not load it' : e.message;
-      console.error(`${file}: ${what}`);
-      process.exit(1);
+      failed(e instanceof RenderError && e.code === 'load' ? 'not a WAV, and libopenmpt could not load it as a module'
+        : riff ? `WAV: ${e.message}` : e.message);
+      continue;
     }
     if (note) console.warn(`WARNING: ${file}: ${note}`);
     cues.push({ name: file, ...measured, ...(note ? { note } : {}) });
@@ -421,7 +448,7 @@ async function main() {
   } else {
     console.log(formatTable(report));
   }
-  process.exit(report.outliers.length ? 1 : 0);
+  process.exitCode = report.outliers.length ? 1 : 0;
 }
 
 // Run as a script (also through a symlink); importing the module runs nothing and needs no Node API.

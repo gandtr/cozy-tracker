@@ -136,8 +136,11 @@ median: -16.6 LUFS; tolerance ±2 LU
   flagged. A cue flagged, or one that cannot be measured (silent, under 400 ms), makes the exit
   code 1, so the table can run in a check.
 - `--json` gives every number, including momentary maximum, loudness range and sample peak.
-- WAV files are measured at their own rate. Modules are rendered once through libopenmpt, as
-  `render.js` renders them, at `--rate` (48000 by default), for at most 30 minutes.
+- WAV files (mono or stereo) are measured at their own rate. Modules are rendered once through
+  libopenmpt, as `render.js` renders them, at `--rate` (48000 by default), for at most 30 minutes.
+- A cue that cannot be measured (no such file, not audio, a WAV with more than two channels or
+  longer than 30 minutes) is a row of its own marked "not measured", and an outlier; the other
+  cues are still measured. The same file given twice is measured once.
 
 The tool reports; it never rewrites a song or changes a volume. To act on a gain, change the song:
 `mixvol` scales the whole module in amplitude, so a gain of g dB is `mixvol × 10^(g/20)` (doubling
@@ -170,5 +173,7 @@ or encoded.
   30 minutes of music at 48 kHz (up to 7.6 s for 30 minutes of a signal that keeps getting louder,
   where every sample needs the true-peak filter). `render.js --no-loudness` skips it.
 - **Memory.** The meter keeps no audio: it holds the last 3 s of weighted power (1.2 MB at 48 kHz)
-  and two numbers per 100 ms (under 600 KB for half an hour). The rendered audio itself is in
-  memory, as it is for `render.js`.
+  and two numbers per 100 ms (under 600 KB for half an hour). The audio itself is in memory, one
+  cue at a time: a render holds 8 bytes a stereo frame (about 0.7 GB for 30 minutes at 48 kHz),
+  and a WAV is read whole and decoded to 16 bytes a stereo frame on top of the file (about 1.4 GB
+  for 30 minutes at 48 kHz).
