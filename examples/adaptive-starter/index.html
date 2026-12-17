@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adaptive starter — Cozy Tracker example</title>
+<meta name="description" content="A small browser scene whose music follows the player: two runtime calls, setIntensity and transitionTo, driven by game state. The music's source is beside it.">
+<meta name="robots" content="noindex">
+<style>
+  :root {
+    --bg:#0c0e13; --panel:#13161e; --line:#2b3142;
+    --text:#eef0f6; --dim:#a3abbf; /* dim is text: 8.4:1 on --bg, 7.9:1 on --panel */
+    --gold:#f2b54a; --focus:#4fc1ff;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:24px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  p { margin:0 0 12px; }
+  .lede { color:var(--dim); max-width:70ch; }
+  code { font:13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
+  .controls { display:flex; gap:10px; margin:16px 0; flex-wrap:wrap; align-items:center; }
+  button { font:inherit; font-weight:600; line-height:1; padding:10px 18px; border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--gold); border-color:var(--gold); color:#14100a; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  :focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+  .layout { display:grid; grid-template-columns:minmax(0, 3fr) minmax(0, 2fr); gap:20px; align-items:start; }
+  @media (max-width: 760px) { .layout { grid-template-columns:1fr; } }
+  canvas { width:100%; height:auto; aspect-ratio:3 / 2; display:block; border:1px solid var(--line); border-radius:10px; background:#0f1a17; touch-action:none; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .panel + .panel { margin-top:12px; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin:0; }
+  dt { color:var(--dim); }
+  dd { margin:0; }
+  meter { width:100%; height:12px; }
+  ul, ol { margin:0; padding-left:20px; }
+  #layers li.off { color:var(--dim); }
+  #layers li.on { font-weight:600; }
+  #calls { font:13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre-wrap; padding-left:0; list-style:none; min-height:6em; }
+  #error { color:#ffb4a8; font-weight:600; }
+  #error:empty { display:none; }
+  .hint { color:var(--dim); font-size:14px; }
+  .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; animation:none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Adaptive starter</h1>
+  <p class="lede">Carry the lantern around the field. The nearer the shapes drift, the higher the music's
+    intensity and the more layers sound. When one touches the lantern the music moves to combat through a
+    one-bar bridge; stay clear for four seconds and it returns to explore. The panel shows each runtime call
+    as the page makes it. The cue's source is <code>song.gen.js</code> in this folder.</p>
+
+  <div class="controls">
+    <button id="start" class="primary" type="button">Start</button>
+    <button id="stop" type="button" disabled>Stop</button>
+    <span class="hint" id="help">Move with the arrow keys or W A S D while the field has focus, or press and drag on it.</span>
+  </div>
+  <p id="error" role="alert"></p>
+
+  <div class="layout">
+    <canvas id="field" width="720" height="480" tabindex="0" role="application"
+      aria-roledescription="game field" aria-label="Lantern field" aria-describedby="help where">
+      A field with a lantern you move and shapes that drift toward it.
+    </canvas>
+
+    <div>
+      <section class="panel" aria-labelledby="music-h">
+        <h2 id="music-h">Music</h2>
+        <dl>
+          <dt>Playing</dt><dd id="section">not started</dd>
+          <dt>Next</dt><dd id="queued"></dd>
+          <dt>Intensity</dt><dd><span id="intensity">0.00</span>
+            <meter id="meter" min="0" max="1" value="0" aria-label="Intensity"></meter></dd>
+        </dl>
+      </section>
+      <section class="panel" aria-labelledby="layers-h">
+        <h2 id="layers-h">Layers</h2>
+        <ul id="layers"></ul>
+      </section>
+      <section class="panel" aria-labelledby="calls-h">
+        <h2 id="calls-h">Calls, newest first</h2>
+        <ol id="calls" aria-live="off"></ol>
+      </section>
+    </div>
+  </div>
+
+  <p id="where" class="sr-only"></p>
+  <p id="live" class="sr-only" aria-live="polite"></p>
+</main>
+<script type="module">
+  import { mount } from './starter.js';
+  mount(document);
+</script>
+<script>
+  // Opened as a file, the browser refuses to load the module above, so Start would do nothing.
+  if (location.protocol === 'file:') {
+    document.getElementById('error').textContent = 'This page has to be served over http. From the repository root run ' +
+      'python3 tools/serve.py 8123, then open http://127.0.0.1:8123/examples/adaptive-starter/.';
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,49 @@
+{
+ "layers": [
+  {
+   "name": "bed",
+   "channels": [
+    0,
+    1
+   ],
+   "above": 0
+  },
+  {
+   "name": "bass",
+   "channels": [
+    2
+   ],
+   "above": 0.25
+  },
+  {
+   "name": "drums",
+   "channels": [
+    3,
+    4
+   ],
+   "above": 0.5
+  },
+  {
+   "name": "lead",
+   "channels": [
+    5
+   ],
+   "above": 0.75
+  }
+ ],
+ "sections": {
+  "explore": [
+   0,
+   7
+  ],
+  "bridge": [
+   8,
+   8
+  ],
+  "combat": [
+   9,
+   16
+  ]
+ },
+ "loop": "explore"
+}
