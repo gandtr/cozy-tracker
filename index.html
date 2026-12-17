@@ -1281,8 +1281,8 @@
           <div class="m-lbl">layers: bed, pulse, drums, lead, iron</div>
         </div>
         <div class="metric">
-          <div class="m-val">4</div>
-          <div class="m-lbl">sections: explore, bridge, combat, boss</div>
+          <div class="m-val">5</div>
+          <div class="m-lbl">sections: intro, explore, bridge, combat, boss</div>
         </div>
         <div class="metric">
           <div class="m-val">2</div>
@@ -1386,7 +1386,7 @@
             <div>
               <div class="bcard-num" style="--baccent:var(--cyan);">05</div>
               <h3>Kilobytes, not megabytes</h3>
-              <p>The adaptive score here is 226&nbsp;KB, and the chiptune demos are ~40–110&nbsp;KB. A five-stem rig is tens of MB.</p>
+              <p>The adaptive score here is 226&nbsp;KB, and the chiptune demos are ~20–110&nbsp;KB. A five-stem rig is tens of MB.</p>
             </div>
             <div class="kb-callout">
               <div class="kb-big">226 KB</div>
@@ -1429,7 +1429,7 @@
       <div class="drop-grid">
         <div>
           <h2 class="sec-h">Do your <span class="mono">.it</span>, wrap, drop in.</h2>
-          <p class="lead">Alongside every module, cozy emits a manifest describing its layers and sections.
+          <p class="lead">Alongside every adaptive module, cozy emits a manifest describing its layers and sections.
             Your game reads the module + manifest and gets <span class="mono">setIntensity()</span> and
             <span class="mono">transitionTo()</span>.</p>
           <div class="tabs" role="tablist" aria-label="engine">
@@ -1452,6 +1452,7 @@
     { <span class="str">"name"</span>: <span class="str">"iron"</span>,  <span class="str">"channels"</span>: [<span class="num">11</span>,<span class="num">12</span>,<span class="num">13</span>], <span class="str">"above"</span>: <span class="num">0.85</span> }
   ],
   <span class="str">"sections"</span>: {
+    <span class="str">"intro"</span>:   [<span class="num">0</span>, <span class="num">0</span>],
     <span class="str">"explore"</span>: [<span class="num">1</span>, <span class="num">8</span>],
     <span class="str">"bridge"</span>:  [<span class="num">9</span>, <span class="num">9</span>],
     <span class="str">"combat"</span>:  [<span class="num">10</span>, <span class="num">17</span>],
@@ -1516,7 +1517,7 @@
               <div class="lrow"><span class="ldot" style="--lc:#e0a458;"></span><span class="lname">iron</span><span class="lthresh">from 85%</span><span class="ltrack"><i class="lfill" style="width:60%; opacity:.35; --lgrad:linear-gradient(90deg,#ff5ac0,#e0a458);"></i></span><span class="lstat">ready</span></div>
             </div>
             <div class="dc-preview-note">
-              <span>iron_lantern.it · 13 channels · 226 KB</span>
+              <span>iron_lantern.it · 13 music channels · 226 KB</span>
               <button type="button" data-preview-start>▶ start live score</button>
             </div>
           </div>

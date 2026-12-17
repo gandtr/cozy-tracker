@@ -37,8 +37,8 @@ node tools/sound-library.js --audition <preset>  # → build/audition/<preset>.i
 python3 tools/serve.py 8123                      # local pages: /, /listen/, /player/
 ```
 
-A tool prints its usage and exits non-zero on arguments it does not take. The converters refuse
-to write over their input.
+A tool exits non-zero, with a message, on arguments it does not take. The converters refuse to
+write over their input.
 
 ## Song format
 
@@ -115,6 +115,9 @@ Add an `adaptive` block and `json2it` writes `<name>.cozy.json` next to the modu
   next section, and start each section's first row with a note or a cut on the channels that
   matter. `json2it` prints a note for each section that does not.
 - `loop`: the section a runtime starts in.
+- A song without an `adaptive` block does not build next to an existing `<name>.cozy.json`:
+  `json2it` refuses rather than leave a manifest that does not belong to the module. Delete or
+  move the old manifest, or build to another path.
 - `tools/merge.js` (`mergeSongs`) joins two songs and a bridge into one adaptive module.
 
 Runtime calls, for reference: `CozyAdaptive.create(it, manifest)`, `setIntensity(0..1)`,
