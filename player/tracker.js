@@ -4,7 +4,7 @@
 //
 //   mountTracker(container, { mode, assets, sidDriver, onDirtyChange, onSaveRequest, onExportRequest,
 //                             onAdmissionChange, muted, loadForPlay, globalKeys })
-//     -> { load(json, { name, assets }), loadModule(buf, name), doc, play(fromOrder), stop(),
+//     -> { load(json, { name, assets }), loadModule(buf, name), convertModule(), doc, play(fromOrder), stop(),
 //          setVolume(v), destroy(), toolbar, state }
 //
 // Keys reach a tracker when its own elements have focus (clicking the pattern view focuses it);
@@ -40,7 +40,8 @@ import { SidPlayer } from './sid-player.js';
 import { TrackerDoc } from './tracker-doc.js';
 import { gridFromSong, updateGridCell } from './pattern-grid.js';
 import { createPreviewCompiler } from './preview-client.js';
-import { prgFromPsid } from './compile.js';
+import { prgFromPsid, PUBLIC_MAX_SAMPLE_BYTES16 } from './compile.js';
+import { moduleKind, planItEdit, createModuleConverter, reportLines } from './module-edit.js';
 import { readWav, readWavHeader } from '../tools/wav.js';
 import { MAX_SONG_JSON_BYTES } from './read-bounded.js';
 import { report as sidReport } from '../tools/sid-compile.js';
@@ -175,6 +176,12 @@ const CSS = `
 .ct [data-ct=meta] { color: var(--dim); font-size: 11px; white-space: pre-wrap; max-height: 44px; overflow-y: auto; }
 .ct [data-ct=admission] { color: #f2b8b5; font-size: 11px; white-space: pre-wrap; max-height: 88px; overflow-y: auto;
   border-left: 3px solid #e06c75; }
+.ct [data-ct=convert], .ct [data-ct=report] { border-left: 3px solid var(--edit); font-size: 12px; }
+.ct [data-ct=convert] { display: flex; gap: .4rem .6rem; align-items: center; flex-wrap: wrap; }
+.ct [data-ct=convertText] { flex: 1 1 40ch; }
+.ct [data-ct=report] { max-height: 30vh; overflow-y: auto; }
+.ct [data-ct=report]:focus-visible { box-shadow: 0 0 0 2px var(--accent); outline: none; }
+.ct [data-ct=reportList] { margin: .3rem 0 0; padding-left: 1.4rem; color: var(--dim); font-size: 11px; }
 .ct [data-ct=instBar], .ct [data-ct=structBar], .ct [data-ct=sidBar], .ct [data-ct=keyHelp] { display: none; }
 .ct [data-ct=instBar].show, .ct [data-ct=structBar].show, .ct [data-ct=sidBar].show { display: flex; }
 .ct [data-ct=structBar] { padding: .35rem .6rem; gap: .45rem .8rem; font-size: 11px; }
@@ -198,7 +205,7 @@ const TEMPLATE = `<style>${CSS}</style>
   <button data-ct="play" title="play / resume">▶</button>
   <button data-ct="pause" title="pause (space)">⏸</button>
   <button data-ct="stop" title="stop">■</button>
-  <button data-ct="edit" title="toggle edit mode (json songs only)">✎ edit</button>
+  <button data-ct="edit" title="toggle edit mode (json songs; an .it module converts to one first)">✎ edit</button>
   <input type="range" data-ct="seek" aria-label="seek" min="0" max="100" step="0.1" value="0" style="flex:2; min-width:100px">
   <label>vol <input type="range" data-ct="vol" aria-label="volume" aria-valuetext="100%" min="0" max="1" step="0.01" value="${VOLUME_DEFAULT_POS}" style="width:60px"></label>
   <span class="slider"><label>tempo <input type="range" data-ct="tempo" aria-label="tempo" min="0.5" max="2" step="0.05" value="1" style="width:60px" title="tempo ×1 (double-click resets)"></label><button
@@ -206,6 +213,16 @@ const TEMPLATE = `<style>${CSS}</style>
   <span class="slider"><label>pitch <input type="range" data-ct="pitch" aria-label="pitch" min="0.5" max="2" step="0.05" value="1" style="width:60px" title="pitch ×1 (double-click resets)"></label><button
     class="reset" data-ct="pitchReset" aria-label="reset pitch to normal" title="reset pitch to ×1">↺</button></span>
   <span data-ct="toolbar"></span>
+</div>
+<div class="panel" data-ct="convert" role="region" aria-label="convert this module to an editable song">
+  <span data-ct="convertText" aria-live="polite"></span>
+  <button data-ct="convertGo">convert to an editable song</button>
+  <button data-ct="convertCancel">cancel</button>
+</div>
+<div class="panel" data-ct="report" role="region" aria-label="what did not carry over from the module" tabindex="-1">
+  <div class="row"><span data-ct="reportHead"></span><span style="flex:1"></span><button data-ct="reportClose"
+    aria-label="dismiss the conversion report">✕ dismiss</button></div>
+  <ul data-ct="reportList"></ul>
 </div>
 <div class="panel row" data-ct="instBar">
   <label>instrument <select data-ct="instSel" aria-label="instrument" style="min-width:180px"></select></label>
@@ -282,7 +299,10 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   };
   const previewer = createPreviewCompiler();
   const previewOptions = (a = assets) => hosted ? { mode: 'hosted', assets: a, sidDriver } : { mode: 'public', fetchBase: location.origin + '/' };
-  $('meta').textContent = hosted ? 'no song loaded' : 'no module loaded — Load a URL (.it to view, .json to edit) or drop a file';
+  $('meta').textContent = hosted ? 'no song loaded'
+    : 'nothing loaded — Load a URL or drop a file: .json songs edit, .it modules play and convert to editable songs, .mod .xm .s3m .sid play';
+  $('convert').hidden = $('report').hidden = true;
+  let converter = null; // createModuleConverter(), made by the first conversion (a worker per conversion)
   if (hosted) for (const name of SAMPLE_CONTROLS) $(name).hidden = true; // file and raw samples are not hosted
   if (hosted && !onExportRequest) for (const name of ['dlJson', 'dlIt', 'dlSid', 'dlPrg']) $(name).hidden = true;
   $('patRows').setAttribute('max', hosted ? HOSTED_LIMITS.maxRows : 1024);
@@ -324,6 +344,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   let admission = null;     // hosted: { ok, errors }, the newest result shown; public: null
   let admissionNode = -1;   // the version `admission` judged (-1: none, or its check failed)
   let admissionChecking = false, admissionTimer = 0, admissionCheck = null, lastAdmission = '';
+  let conversion = null;    // the module conversion in flight: { promise, cancel }
 
   const playing = () => started && !paused;
   // Edits the playing module lacks (or, when stopped, the cached module lacks).
@@ -1461,6 +1482,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   function loadRequest(task, confirmDiscard) {
     const id = ++loadGen;
     playGen++;
+    if (conversion) { conversion.cancel(); $('convert').hidden = true; } // superseded: its worker stops
     const current = () => id === loadGen && !destroyed;
     const before = { doc, version: doc?.version };
     const replaces = () => {
@@ -1491,47 +1513,52 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     return loadRequest(async (current, replaces) => {
       const json = await input;
       if (!current()) return false;
-      const useAssets = hosted && songAssets !== undefined ? songAssets : assets;
-      let module = null, seconds = null, refusal = null;
-      try {
-        ({ module, seconds } = await compileJson(json, previewOptions(useAssets)));
-      } catch (e) {
-        if (!(hosted && e.admission && !e.admission.ok && e.admission.showable)) throw e;
-        refusal = { ok: false, errors: e.admission.errors };
-      }
-      if (!current() || !replaces()) return false;
-      quiet();
-      loadId++;
-      assets = useAssets;
-      bufCache = new WeakMap(); // decoded with the last song's assets: an asset id names other bytes now
-      unsubscribe?.();
-      binary = null;
-      doc = new TrackerDoc(json);
-      docName = name ?? null;
-      unsubscribe = doc.onChange(onDocChange);
-      version = 0; compiledNode = module ? 0 : -1; compiledModule = module;
-      grid = displayGrid(doc.json);
-      orders = grid.orders.map((o) => o.pat);
-      info = songInfo(doc.json, seconds);
-      curInst = 0;
-      cursor = { row: 0, ch: 0 };
-      selOrder = 0;
-      chScroll = 0;
-      cur = { order: 0, pattern: 0, row: 0, pos: 0 };
-      resetChannels(grid.channels.length);
-      $('title').textContent = '· ' + (doc.json.title || '(untitled)');
-      $('seek').value = 0;
-      showInfo();
-      showSidStats(module);
-      buildOrderStrip();
-      refreshInstruments();
-      dropTyped();
-      updateEditState();
-      updateSidBar();
-      notifyDirty();
-      resetAdmission(hosted ? refusal ?? { ok: true, errors: [] } : null);
-      return true;
+      return openSong(json, { name, songAssets, current, replaces });
     }, confirmDiscard);
+  }
+  // A song (JSON) for load() and convertModule(): compiled, then shown in place of what was open.
+  async function openSong(json, { name, songAssets, current, replaces }) {
+    const useAssets = hosted && songAssets !== undefined ? songAssets : assets;
+    let module = null, seconds = null, refusal = null;
+    try {
+      ({ module, seconds } = await compileJson(json, previewOptions(useAssets)));
+    } catch (e) {
+      if (!(hosted && e.admission && !e.admission.ok && e.admission.showable)) throw e;
+      refusal = { ok: false, errors: e.admission.errors };
+    }
+    if (!current() || !replaces()) return false;
+    quiet();
+    loadId++;
+    hideModulePanels();
+    assets = useAssets;
+    bufCache = new WeakMap(); // decoded with the last song's assets: an asset id names other bytes now
+    unsubscribe?.();
+    binary = null;
+    doc = new TrackerDoc(json);
+    docName = name ?? null;
+    unsubscribe = doc.onChange(onDocChange);
+    version = 0; compiledNode = module ? 0 : -1; compiledModule = module;
+    grid = displayGrid(doc.json);
+    orders = grid.orders.map((o) => o.pat);
+    info = songInfo(doc.json, seconds);
+    curInst = 0;
+    cursor = { row: 0, ch: 0 };
+    selOrder = 0;
+    chScroll = 0;
+    cur = { order: 0, pattern: 0, row: 0, pos: 0 };
+    resetChannels(grid.channels.length);
+    $('title').textContent = '· ' + (doc.json.title || '(untitled)');
+    $('seek').value = 0;
+    showInfo();
+    showSidStats(module);
+    buildOrderStrip();
+    refreshInstruments();
+    dropTyped();
+    updateEditState();
+    updateSidBar();
+    notifyDirty();
+    resetAdmission(hosted ? refusal ?? { ok: true, errors: [] } : null);
+    return true;
   }
   // loadModule(buf | Promise<buf>, name, { confirmDiscard }): a module file (.it/.mod/.xm/.s3m/.sid). Its pattern
   // view comes from the worklet, so it appears once ▶ plays it.
@@ -1547,6 +1574,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       unsubscribe = null;
       doc = null; docName = null;
       editMode = false; chScroll = 0;
+      hideModulePanels();
       binary = { buf, sid, name };
       grid = null; orders = []; info = null;
       cur = { order: 0, pattern: 0, row: 0, pos: 0 };
@@ -1554,7 +1582,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       const file = name.split('/').pop();
       $('title').textContent = '· ' + ((sid && sidFile(buf).meta.title) || file);
       $('seek').value = 0;
-      $('meta').textContent = `${file} loaded — press ▶ to play`;
+      $('meta').textContent = `${file} loaded — press ▶ to play` +
+        (!hosted && latin1(head) === 'IMPM' ? ', or ✎ edit to convert it to an editable song' : '');
       buildOrderStrip();
       refreshInstruments();
       dropTyped();
@@ -1565,6 +1594,115 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       return true;
     }, confirmDiscard);
   }
+
+  // ---------- editing a module: conversion to a song ----------
+  // An Impulse Tracker module opens for editing by becoming a song (player/module-edit.js). ✎ edit
+  // on an .it module offers the conversion (the panel says what will happen, or why this module
+  // is not converted, from its headers); confirmed, the module's bytes already in memory convert
+  // in a worker of their own, as a load: a newer load supersedes it (and stops the worker), and
+  // the song replaces what is open only as any load's song does (loadRequest). The song opens in
+  // edit mode exactly as a .json song loads, with the report of what did not carry over shown
+  // above the editor until it is dismissed. Other formats play only. Hosted trackers take songs,
+  // not modules: nothing converts there.
+  const moduleLimits = () => ({ jsonLimit: MAX_SONG_JSON_BYTES, sampleBudget: PUBLIC_MAX_SAMPLE_BYTES16 });
+  const mibText = (bytes) => +(bytes / (1024 * 1024)).toFixed(1);
+  function hideModulePanels() { $('convert').hidden = true; $('report').hidden = true; }
+  // The convert panel with `text`; `go` shows the convert button, `closeLabel` names the other one.
+  function showConvert(text, { go = false, closeLabel = 'cancel' } = {}) {
+    $('convertText').textContent = text;
+    $('convertGo').hidden = !go;
+    $('convertGo').disabled = !go;
+    $('convertCancel').textContent = closeLabel;
+    $('convertCancel').setAttribute('aria-label', closeLabel === 'cancel' ? 'cancel the conversion' : 'close this message');
+    $('convert').hidden = false;
+  }
+  function offerConversion() {
+    if (!binary) { $('meta').textContent = 'edit mode needs a song: load a .json song (e.g. ../songs/lantern_walk.json), or an .it module to convert to one'; return; }
+    const file = binary.name.split('/').pop();
+    const { kind, label } = moduleKind(binary.buf, binary.name);
+    if (kind !== 'it') {
+      $('meta').textContent = `${file} (${label}) plays here but does not open for editing: only Impulse Tracker (.it) ` +
+        'modules convert to an editable song, and .json songs edit as they are';
+      return;
+    }
+    if (hosted) { $('meta').textContent = `${file}: modules are not converted here; open a song to edit it`; return; }
+    if (conversion) { $('convertCancel').focus?.(); return; } // the panel already says it is converting
+    const plan = planItEdit(binary.buf, moduleLimits());
+    if (!plan.ok) {
+      showConvert(`${file} ${plan.reason}`, { closeLabel: 'close' });
+      $('convertCancel').focus?.();
+      return;
+    }
+    showConvert(`${file} plays as it is. Convert it to a song you can edit? Its patterns, samples and instruments ` +
+      `become song JSON in this page (about ${mibText(plan.estimate)} MiB; nothing is uploaded), and what the song ` +
+      'format cannot hold is listed before you edit. Playback stops and mute and solo reset. ⬇ json or ⬇ .it then ' +
+      'saves the song; the module file itself is not changed.', { go: true });
+    $('convertGo').focus?.();
+  }
+  // Convert the open .it module and open the song for editing. Resolves true when it opened.
+  function convertModule() {
+    const b = binary;
+    if (!b || hosted || conversion || moduleKind(b.buf, b.name).kind !== 'it') return Promise.resolve(false);
+    const file = b.name.split('/').pop();
+    showConvert(`converting ${file}…`);
+    return loadRequest(async (current, replaces) => {
+      const job = (converter ??= createModuleConverter()).convert(b.buf, moduleLimits());
+      conversion = job;
+      let r;
+      try { r = await job.promise; } finally { if (conversion === job) conversion = null; }
+      if (!current()) return false;
+      if (!r.ok) {
+        if (r.cancelled) { $('meta').textContent = `conversion of ${file} cancelled`; return false; }
+        const why = `${file} ${r.errors.join(' ')}`;
+        showConvert(why, { closeLabel: 'close' });
+        $('convertCancel').focus?.();
+        $('meta').textContent = why;
+        return false;
+      }
+      let opened;
+      try {
+        opened = await openSong(r.song, { name: file.replace(/\.it$/i, '') + '.json', current, replaces });
+      } catch (e) { // converted, but the song did not compile: say so where the offer was
+        if (current()) showConvert(`${file} converted, but the song did not compile: ${e?.message ?? e}`, { closeLabel: 'close' });
+        throw e;
+      }
+      if (!opened) {
+        if (current()) $('convert').hidden = true; // replaces() refused it and said why
+        return false;
+      }
+      editMode = true;
+      syncStructureControls();
+      syncCellInputs();
+      updateEditState();
+      showReport(file, r.report);
+      return true;
+    });
+  }
+  function showReport(file, items) {
+    $('reportHead').textContent = items.length
+      ? `${file} is now an editable song. ${items.length === 1 ? 'One thing' : `${items.length} things`} in the module ` +
+        'did not carry over or changed, and the song saves without them (⬇ json, ⬇ .it):'
+      : `${file} is now an editable song: everything in the module carried over.`;
+    const list = $('reportList');
+    list.innerHTML = '';
+    for (const line of reportLines(items)) {
+      const li = document.createElement('li');
+      li.textContent = line;
+      list.appendChild(li);
+    }
+    list.hidden = !items.length;
+    $('report').hidden = false;
+    $('report').focus?.(); // read before editing; Tab reaches dismiss, Escape dismisses
+  }
+  function dismissReport() { $('report').hidden = true; patC.focus?.(); }
+  $('convertGo').onclick = () => { convertModule(); };
+  $('convertCancel').onclick = () => {
+    conversion?.cancel();
+    $('convert').hidden = true;
+    patC.focus?.();
+  };
+  $('reportClose').onclick = dismissReport;
+  $('report').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); dismissReport(); } });
 
   // ---------- transport ----------
   // ▶ plays what is loaded (including unsaved edits) from the selected order, compiling first
@@ -1683,7 +1821,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   $('pause').onclick = () => { paused ? doResume() : doPause(); };
   $('stop').onclick = stop;
   $('edit').onclick = () => {
-    if (!doc) { $('meta').textContent = 'edit mode needs a .json song (e.g. ../songs/lantern_walk.json)'; return; }
+    if (!doc) { offerConversion(); return; }
     editMode = !editMode;
     if (editMode) {
       selOrder = started ? cur.order : selOrder;
@@ -1824,6 +1962,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     if (destroyed) return;
     destroyed = true;
     loadGen++; playGen++;
+    converter?.dispose();
     clearTimeout(admissionTimer);
     cancelAnimationFrame(frame);
     removeEventListener('keydown', onKeyDown);
@@ -1841,13 +1980,13 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   }
 
   return {
-    load, loadModule, play, stop, setVolume, destroy,
+    load, loadModule, convertModule, play, stop, setVolume, destroy,
     get doc() { return doc; },
     toolbar: $('toolbar'), // the host page's own controls go here (the public page's song box)
     // Read-only view of the transport and editor, for the host page and tests.
     get state() {
       return { playing: playing(), started, stale: stale(), compiledNode, version, editMode, cursor: { ...cursor }, grid, player,
-        mutes: [...chMute], solo: chSolo,
+        mutes: [...chMute], solo: chSolo, converting: !!conversion,
         admission: admission && { ok: admission.ok, errors: [...admission.errors], checking: admissionChecking } };
     },
   };
