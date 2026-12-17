@@ -15,7 +15,7 @@ import itwriter from "../vendor/itwriter/index.js";
 import { resolveSample, ROOT } from "./resolve-sample.js";
 import { assertSong } from "./validate-song.js";
 import { manifestOf, adaptiveNotes } from "./hosted/adaptive.js";
-import { parseCli, usageError, outputClash, songSampleFiles, fileKey } from "./cli.js";
+import { parseCli, usageError, outputClash, songSampleFiles } from "./cli.js";
 
 const USAGE = "Usage: node tools/json2it.js <song.json> [out.it]";
 const { positionals } = parseCli(USAGE);
@@ -39,19 +39,12 @@ if (clash) {
   process.exit(1);
 }
 // The module and its manifest are one output set: a song without one must not leave the manifest
-// of an earlier build beside the module, where a game and it2json would read it. Only a file that
-// parses as a generated manifest is removed, and never an input or the module itself.
-const stale = !manifest && fs.existsSync(mFile) ? mFile : null;
-if (stale) {
-  const same = [...inputs, outFile].find((f) => fileKey(f) === fileKey(stale));
-  if (same) {
-    console.error(`refusing to remove ${stale}, where the module's adaptive manifest goes: it is ${same}`);
-    process.exit(1);
-  }
-  if (!isGeneratedManifest(stale)) {
-    console.error(`refusing to build ${outFile} without an adaptive manifest: ${stale} is beside it and is not one json2it wrote; move or remove it`);
-    process.exit(1);
-  }
+// of an earlier build (or a hand-made one) beside the module, where a game and it2json would read
+// it. json2it never deletes a file, so it refuses before writing anything.
+if (!manifest && fs.existsSync(mFile)) {
+  console.error(`refusing to build ${outFile}: ${mFile} is beside it, and this song has no adaptive block, ` +
+    `so the module would be left with a manifest that does not belong to it. Delete or move ${mFile}, or build to another path.`);
+  process.exit(1);
 }
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 
@@ -65,20 +58,4 @@ if (manifest) {
   for (const note of adaptiveNotes(song)) console.warn(`manifest note: ${note.message}`);
   fs.writeFileSync(mFile, JSON.stringify(manifest, null, 1));
   console.log(`${mFile} (adaptive manifest: ${manifest.layers.length} layers, ${Object.keys(manifest.sections).length} sections)`);
-}
-if (stale) {
-  fs.unlinkSync(stale);
-  console.log(`removed ${stale} (an adaptive manifest from an earlier build; this song has none)`);
-}
-
-// What manifestOf writes: an object with a layers list and sections of [first, last].
-function isGeneratedManifest(file) {
-  const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-  try {
-    const m = JSON.parse(fs.readFileSync(file, "utf8"));
-    return object(m) && Array.isArray(m.layers) && object(m.sections) &&
-      Object.values(m.sections).every((s) => Array.isArray(s) && s.length === 2 && s.every(Number.isInteger));
-  } catch {
-    return false;
-  }
 }

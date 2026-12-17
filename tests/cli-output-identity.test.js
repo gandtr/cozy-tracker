@@ -180,38 +180,35 @@ test('render refuses a WAV that is the module under another name', (t) => {
   refused(dir, 'render', [mod, path.join(dir, 'linked', 'rn.mod'), '--rate', '8000'], SAME, 'through a linked directory');
 });
 
-test('json2it removes a generated manifest a build without one would leave beside the module', (t) => {
+test('json2it refuses, writing nothing, to build a song without a manifest beside an existing one', (t) => {
   const dir = scratch(t);
   const a = write(dir, 'a.json', song({ adaptive: { sections: { intro: [0, 0] } } }));
   const clock = write(dir, 'clock.json', song());
   const it = path.join(dir, 'reuse.it'), sidecar = path.join(dir, 'reuse.cozy.json');
   assert.equal(run('json2it', [a, it]).status, 0);
   assert.ok(fs.existsSync(sidecar));
-  const r = run('json2it', [clock, it]);
+  // A generated manifest, a hand-edited one with the game's own keys, anything else: never deleted.
+  const handEdited = JSON.stringify({ layers: [], sections: { intro: [0, 0] }, music_bus: 'score', ducking: { dialogue: -6 } });
+  for (const content of [null, handEdited, 'notes, not JSON', '{"hello": 1}']) {
+    if (content !== null) write(dir, 'reuse.cozy.json', content);
+    refused(dir, 'json2it', [clock, it], /reuse\.cozy\.json.*does not belong.*Delete or move/s, String(content));
+  }
+  // Not even when the module itself is gone: no module is written beside it.
+  fs.rmSync(it);
+  refused(dir, 'json2it', [clock, it], /does not belong/, 'no module yet');
+  assert.ok(!fs.existsSync(it));
+  // The identity checks come first: an output over the song is reported as that.
+  fs.linkSync(clock, path.join(dir, 'alias.it'));
+  write(dir, 'alias.cozy.json', handEdited);
+  refused(dir, 'json2it', [clock, path.join(dir, 'alias.it')], /refusing to overwrite the input/, 'output is the song');
+  // Another path builds; a song with an adaptive block still rewrites its own manifest.
+  const other = run('json2it', [clock, path.join(dir, 'other.it')]);
+  assert.equal(other.status, 0, other.stderr);
+  const b = write(dir, 'b.json', song({ adaptive: { sections: { verse: [0, 0] } } }));
+  const r = run('json2it', [b, it]);
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(!fs.existsSync(sidecar), 'the old manifest is gone');
-  assert.match(r.stdout, /removed .*reuse\.cozy\.json/);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(sidecar, 'utf8')).sections), ['verse']);
   const back = run('it2json', [it, path.join(dir, 'back.json')]);
   assert.equal(back.status, 0, back.stderr);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'back.json'), 'utf8')).adaptive, undefined);
-});
-
-test('json2it refuses, writing nothing, when a file that is not a generated manifest sits where the manifest goes', (t) => {
-  const dir = scratch(t);
-  const clock = write(dir, 'clock.json', song());
-  for (const junk of ['notes, not JSON', '{"hello": 1}', '[]', '{"layers": [], "sections": []}']) {
-    write(dir, 'reuse.cozy.json', junk);
-    refused(dir, 'json2it', [clock, path.join(dir, 'reuse.it')], /reuse\.cozy\.json/, junk);
-  }
-  // A song named like the manifest of its own module: never removed.
-  fs.rmSync(path.join(dir, 'reuse.cozy.json'));
-  const named = write(dir, 'named.cozy.json', song());
-  refused(dir, 'json2it', [named, path.join(dir, 'named.it')], /named\.cozy\.json/, 'the input sits where the manifest goes');
-  // A generated manifest hard-linked to the module's own path is not removed either.
-  assert.equal(run('json2it', [clock, path.join(dir, 'self.it')]).status, 0);
-  fs.writeFileSync(path.join(dir, 'm.json'), JSON.stringify({ layers: [], sections: { intro: [0, 0] } }));
-  fs.linkSync(path.join(dir, 'm.json'), path.join(dir, 'self.cozy.json'));
-  fs.rmSync(path.join(dir, 'self.it'));
-  fs.linkSync(path.join(dir, 'm.json'), path.join(dir, 'self.it'));
-  refused(dir, 'json2it', [clock, path.join(dir, 'self.it')], /self\.cozy\.json/, 'the manifest is the module');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(dir, 'back.json'), 'utf8')).adaptive.sections), ['verse']);
 });
