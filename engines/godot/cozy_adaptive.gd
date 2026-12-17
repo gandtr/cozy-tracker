@@ -276,7 +276,9 @@ func _process(_delta: float) -> void:
 	var previous_order := _last_order
 	# An order ends on a new order, or on the same order again from a lower
 	# row (a one-order loop; the poll may see row 1). Adaptive sections use
-	# linear patterns; an SBx loop back is indistinguishable here.
+	# linear patterns; an SBx loop back is indistinguishable here. A row that
+	# jumps to itself (a one-row self-looping section) never changes order or
+	# row, so its end is not seen at all (README: a documented limitation).
 	var row_wrapped := order == previous_order and row < _last_row
 	var boundary := order != previous_order or row_wrapped
 	_last_order = order

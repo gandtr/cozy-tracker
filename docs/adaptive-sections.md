@@ -66,6 +66,19 @@ the pattern's own order, which is how a module loops a section natively). A patt
 SBx, MOD/XM E6x) going back is not an order end: the scheduler counts the loop, and only the pass
 that falls out of it ends the order.
 
+- **A row that jumps to itself** (a one-row pattern with B to its own order, a B and C to the
+  row's own position, or the one row of a one-order song wrapping) starts again at the same order
+  and row, so no change of position shows it. At the row clock's predicted end, when the probe's
+  first frame is still on that row and `libopenmptRows(...).restarts` says the row's own jump leads
+  back to it, the renderer reports the row as started again (`SectionScheduler#observe` with
+  `restart`), and the order ends there: a one-row section hands over to a queued section at its
+  row end, exactly. The destination follows libopenmpt (verified by rendering): a C past the
+  last row of the pattern it leads to goes to row 0 (B00 C01 on a one-row pattern restarts it),
+  and on one IT row a B cancels an SBx loop in an earlier channel (the row restarts at once, the
+  loop is not counted) while an SBx after the B loops first. An untimed row (a row delay, say)
+  just before such a row is stepped through frame by frame, so the clock times the row after it.
+  A self-jumping row which the clock cannot time itself is never seen to end.
+
 - **S00** (IT) repeats the channel's last non-zero S command, so S00 after SB1 is a loop and
   S00 after SE1 a row delay. The scheduler keeps that memory from the rows it sees play. After a
   seek, libopenmpt takes the memory from replaying the song from its start (its GetLength), not
@@ -133,7 +146,10 @@ section's first, where the route changes the channel mutes or, after the last pa
   - a tempo factor set before the first section, and one changed inside an order's last row;
   - a misconfigured, moved or played-ahead probe, faster or slower, on timed rows and on a row
     delay: each change is late by at most a quantum and reported `exact: false`;
-  - silence before the first section.
+  - silence before the first section;
+  - rows that jump to themselves (tests/adaptive-contract.test.js): a one-row section's restarts
+    and its hand-over to a queued section, through SectionRenderer, the worklet processor and
+    `renderRoute`.
 - The hosted route and loop renderers against the worklet on Siege → Night: the same plan gives
   the same section-start frames, the same end frame and the same audio (to 1e-6). A seamless
   loop of Siege → Night, Siege Engine and Night Bus wraps into the worklet's own continuation for a second (to
@@ -149,6 +165,10 @@ section's first, where the route changes the channel mutes or, after the last pa
 - A row that ends earlier than its speed and tempo say (modern tempo mode, or an effect that is
   not modelled) is switched late and reported with `exact: false`.
 - A seek still resets the channels, so audition transition attacks.
+- A row that jumps to itself is seen to end only where the row clock times it: one with a row
+  delay, fine delay or tempo slide on that row itself, any row under a tempo factor other than 1,
+  or after the probe diverged, restarts unseen, and a queued section waits until something moves
+  the module (no change is made, so none is reported, exact or late).
 - The Godot wrapper (engines/godot) polls order/row once per frame, so a change lands on the
   first frame that sees the boundary, not on the boundary's own audio frame. An order ends there
   on a new order, or on the same order again from a lower row; a section start adopts the
@@ -156,6 +176,7 @@ section's first, where the route changes the channel mutes or, after the last pa
   late) without a seek, and seeks otherwise, as `SectionScheduler#_start` does.
   It does not count pattern loops: an SBx loop back looks like an
   order end, so a queued change can fire mid-order and a loop on a section's last order restarts
-  the section.
+  the section. It cannot see a row that jumps to itself (a one-row self-looping section) end, so
+  a change queued there waits; `transition_to(name, "", true)` (now) still jumps.
 - `OfflineAudioContext`: a plan posted right before `startRendering()` can reach the worklet only
   after the render is done. Post it from `ctx.suspend(t)` instead.

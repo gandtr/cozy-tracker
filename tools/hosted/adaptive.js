@@ -14,6 +14,8 @@ export const LIMITS = Object.freeze({ maxLayers: 16, maxSections: 32, maxNameLen
 // Keys a JSON value must not carry anywhere: they reach the prototype chain of whoever copies them.
 const BANNED = new Set(['__proto__', 'constructor', 'prototype']);
 const KNOWN = new Set(['layers', 'sections', 'loop']);
+// The one section manifestOf emits for empty `sections`: the whole order list.
+const WHOLE_SONG = 'song';
 const LAYER_KEYS = ['name', 'channels', 'above'];
 // A hostile value gets a short report.
 const MAX_VALUE_ERRORS = 5;
@@ -44,7 +46,8 @@ function jsonErrors(value, at, errors, depth = 0) {
  *    the song's channel count; above 0..1;
  *  - sections: at most 32, `{ name: [first, last] }` with integers inside the order list,
  *    first <= last, no two overlapping; names 1..64 characters and never an array index ("0",
- *    "1", ...), which JavaScript would list first whatever order manifestOf writes;
+ *    "1", ...), which JavaScript would list first whatever order manifestOf writes; `{}` (layers
+ *    only) is valid, and manifestOf then emits one whole-song section;
  *  - loop (optional) names a section;
  *  - any other key, on the manifest or on a layer, is the game's own: a JSON value, never
  *    `__proto__`, `constructor` or `prototype` at any depth, at most 16384 bytes (16 KiB)
@@ -94,7 +97,7 @@ export function validateAdaptive(song) {
   }
 
   const sections = [];
-  if (!object(a.sections)) errors.push('adaptive.sections: expected an object of name: [first, last]');
+  if (!object(a.sections)) errors.push('adaptive.sections: expected an object of name: [first, last] ({} for layers over the whole song)');
   else {
     const entries = Object.entries(a.sections);
     if (entries.length > LIMITS.maxSections) errors.push(`adaptive.sections: at most ${LIMITS.maxSections} sections (got ${entries.length})`);
@@ -184,7 +187,9 @@ const gameKeys = (o, isKnown) => Object.fromEntries(Object.keys(o).filter((k) =>
  * layer's name, channels, above, then its own game keys alphabetically). Sections come in musical
  * order, by first order, then last, then name, whatever order the song keeps them in: a runtime
  * starts a manifest without a `loop` at its first section, and a canonical (key-sorted) copy of
- * the song, such as the studio's revisions, must start where the author's file does. Null for a
+ * the song, such as the studio's revisions, must start where the author's file does. Empty
+ * `sections` (layers over a song that just loops) become one whole-song section, `song`
+ * [0, order.length - 1], and `loop` names it: every runtime needs a section to play. Null for a
  * song without one; throws, naming the errors, for an invalid one.
  * @param {object} song
  * @returns {object|null}
@@ -194,13 +199,15 @@ export function manifestOf(song) {
   if (a === undefined) return null;
   const errors = validateAdaptive(song);
   if (errors.length) throw new Error(`Invalid adaptive manifest:\n${errors.join('\n')}`);
+  const whole = Object.keys(a.sections).length === 0;
   const out = {
     layers: (a.layers ?? []).map((l) => ({ name: l.name, channels: [...l.channels], above: l.above, ...gameKeys(l, (k) => LAYER_KEYS.includes(k)) })),
-    sections: Object.fromEntries(Object.entries(a.sections)
+    sections: whole ? { [WHOLE_SONG]: [0, Math.max(0, song.order.length - 1)] } : Object.fromEntries(Object.entries(a.sections)
       .sort(([an, [af, al]], [bn, [bf, bl]]) => af - bf || al - bl || (an < bn ? -1 : an > bn ? 1 : 0))
       .map(([name, [first, last]]) => [name, [first, last]])),
   };
-  if (a.loop !== undefined) out.loop = a.loop;
+  if (whole) out.loop = WHOLE_SONG;
+  else if (a.loop !== undefined) out.loop = a.loop;
   Object.assign(out, gameKeys(a, (k) => KNOWN.has(k)));
   return out;
 }

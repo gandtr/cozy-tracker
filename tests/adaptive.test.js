@@ -33,7 +33,8 @@ const refuses = (adaptive, pattern, opts) => {
 test('a well-formed manifest passes, and so does a song without one', () => {
   assert.deepEqual(errorsOf(good()), []);
   assert.deepEqual(validateAdaptive({ ...song(good()), adaptive: undefined }), []);
-  assert.deepEqual(errorsOf({ layers: [], sections: {} }), [], 'an empty manifest is not an error');
+  assert.deepEqual(manifestOf(song({ layers: [], sections: {} })), { layers: [], sections: { song: [0, 3] }, loop: 'song' },
+    'empty sections are valid and emit one whole-song section, which every runtime can play');
   assert.deepEqual(errorsOf({ layers: [], sections: { a: [0, 3] } }), [], 'a section may span the order list');
 });
 
