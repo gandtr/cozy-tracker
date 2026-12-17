@@ -111,3 +111,50 @@ test('the retrigger count carries over from one Q row to the next, as libopenmpt
   for (const [cells, rows, starts] of cases)
     assert.deepEqual(sameAsPlayback(one(0.5, cells, rows), rows, JSON.stringify(cells)).starts, starts);
 });
+
+// ---------------------------------------------------------------------------------------------- SID wavetables
+
+/** The keys a SID song's notes are written on, and the report. */
+function sidKeys(sample, notes = ['C-5']) {
+  const s = { sid: { speed: 5 }, samples: [{ name: 'lead', ...sample }], order: [0],
+    patterns: [{ rows: notes.length, channels: [Object.fromEntries(notes.map((note, i) => [i, { note, instrument: 0 }]))] }] };
+  const { bytes, report } = songToMidi(s);
+  return { keys: midiNotes(bytes).map((n) => n.key), report, approximated: report.approximated.map((d) => d.code) };
+}
+const adsr = [0, 9, 9, 4];
+
+test('a SID wavetable step a number of semitones from the note moves the MIDI key by them', () => {
+  // the repro: one saw step twelve semitones up sounds C-6 for C-5
+  assert.deepEqual(sidKeys({ sid: { adsr, wave: [['saw', 12]] } }).keys, [72]);
+  const bytes = Buffer.from(songToMidi({ sid: { speed: 5 }, samples: [{ sid: { adsr, wave: [['saw', 12]] } }], patterns: [{ rows: 2, channels: [{ 0: { note: 'C-5', instrument: 0 } }] }], order: [0] }).bytes);
+  assert.ok(bytes.includes(Buffer.from([0x90, 0x48, 0x7f])), 'note-on key 72');
+  // with the instrument's transpose, on every note
+  const t = sidKeys({ sid: { adsr, wave: [['saw', 12]], transpose: -2 } }, ['C-5', 'E-5']);
+  assert.deepEqual(t.keys, [70, 74]);
+  assert.equal(t.report.tracks[0].transpose, 10);
+  // a table that does not loop holds its last step: the steps before it are an attack (a scoop up to the note)
+  assert.deepEqual(sidKeys({ sid: { adsr, wave: [['pulse', -4], ['pulse', -1], ['pulse', 7]] } }).keys, [67]);
+  assert.deepEqual(sidKeys({ sid: { adsr, wave: [['pulse', -4], ['pulse', 0]] } }).approximated.filter((c) => c.startsWith('sid')), []);
+  // a looping table whose noise step comes first sounds its first tonal step
+  const n = sidKeys({ sid: { adsr, wave: [['pulse', 0], ['noise', 30], ['pulse', 5]], loop: 1 } });
+  assert.deepEqual([n.keys, n.approximated.filter((c) => c.startsWith('sid'))], [[65], []]);
+});
+
+test('a SID arpeggio table is written at the pitch its cycle starts on, and reported', () => {
+  const a = sidKeys({ sid: { adsr, wave: [['pulse', 4], ['pulse', 7], ['pulse', 12]], loop: 0 } }, ['C-5', 'A-4']);
+  assert.deepEqual(a.keys, [64, 61]);
+  const e = a.report.approximated.find((d) => d.code === 'sid-wavetable');
+  assert.deepEqual([e.count, e.first], [1, { order: null, row: null, channel: null, instrument: 0 }]);
+  assert.ok(!a.report.dropped.some((d) => d.code === 'sid-wavetable'));
+  // a looping table of one pitch is no arpeggio (only the waveform changes)
+  assert.ok(!sidKeys({ sid: { adsr, wave: [['pulse', 3], ['saw', 3]], loop: 0 } }).approximated.includes('sid-wavetable'));
+});
+
+test('a pitched SID instrument whose sounding step is a fixed note is written on that note, whatever the row\'s note', () => {
+  // the driver plays the fixed note plus the instrument's transpose
+  const f = sidKeys({ role: 'pitched', sid: { adsr, wave: [['pulse', 12], ['pulse', 'A-4']], transpose: 12 } }, ['C-5', 'E-3']);
+  assert.deepEqual(f.keys, [69, 69]);
+  // a drum (every step a fixed note) keeps its General MIDI key
+  const d = sidKeys({ name: 'snare', sid: { adsr, wave: [['noise', 'C-6'], ['noise', 'C-5']] } });
+  assert.deepEqual(d.keys, [38]);
+});

@@ -190,6 +190,18 @@ function describeInstruments(song, sampleMeta, say) {
       if (natural) cents += 1200 * Math.log2(s.c5speed / natural);
     }
     out.transpose = (info.transpose ?? 0) + Math.round(cents / 100);
+    // A SID wavetable sounds its step's pitch, not the row's note: the pitch the analysis gives the note (info.cycle[0],
+    // sid/FORMAT.md Wavetable). A table that does not loop holds its last step; a looping one starts its cycle on the
+    // loop step, or on the first tonal step after it when that is noise. A step a number of semitones from the note
+    // moves every key by them. A step at a fixed note sounds that note (plus sid.transpose, as the driver adds it)
+    // whatever the row's note, so a pitched instrument whose sounding step is one is written on it.
+    if (info.sid) {
+      const wave = s.sid.wave, noisy = (step) => { const w = Array.isArray(step) ? step[0] : step; return typeof w === 'string' ? w.includes('noise') : (w & 0x80) !== 0; };
+      const looped = s.sid.loop === undefined ? [wave.at(-1)] : wave.slice(s.sid.loop);
+      const step = noisy(looped[0]) ? looped.find((x) => !noisy(x)) ?? looped[0] : looped[0];
+      if (Array.isArray(step) && typeof step[1] === 'string') out.fixedKey = pitch(step[1]) + out.transpose;
+      else out.transpose += info.cycle[0];
+    }
     // A tuning that moves notes by more than MIDI's whole key range has no key to land on (and octave folding would be meaningless).
     if (!(Math.abs(out.transpose) <= 127))
       throw new Error(`samples[${i}] (${name}): its tuning (detune, c5speed) moves notes by ${out.transpose} semitones, more than MIDI's whole 0..127 key range`);
@@ -200,7 +212,7 @@ function describeInstruments(song, sampleMeta, say) {
     if (s.instrument != null) say('dropped', 'it-instrument', 'IT instrument settings (envelopes, NNA, fadeout): notes last as the plain sample does', at);
     if (info.sid) {
       say('dropped', 'sid-instrument', 'SID instruments (ADSR, pulse width, filter, wavetable): only the notes are written', at);
-      if (info.cycle.length > 1) say('dropped', 'sid-wavetable', 'SID wavetable arpeggios: the note is written at the table\'s first pitch', at);
+      if (new Set(info.cycle).size > 1) say('approximated', 'sid-wavetable', 'SID wavetable arpeggios (a looping table of several pitches): notes are written at the pitch the cycle starts on', at);
     }
     return out;
   });
@@ -282,7 +294,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
     end(c, mt);
     const volume = sidVol ?? s.volume;
     if (volume <= 0) { say('dropped', 'silent-note', 'notes that start at volume 0: not written', at); return; }
-    let key = t.drums ? t.drum.key ?? TOMS.find(([below]) => semi < below)[1] : semi + t.transpose;
+    let key = t.drums ? t.drum.key ?? TOMS.find(([below]) => semi < below)[1] : t.fixedKey ?? semi + t.transpose;
     if (key < 0 || key > 127) { say('approximated', 'range', 'notes outside MIDI\'s 0..127: moved by octaves into range', at); key = key < 0 ? ((key % 12) + 12) % 12 : 116 + ((key - 116) % 12); }
     const info = t.info;
     const remaining = info.sid ? (sidVol !== undefined ? sidSeconds(info, Math.round(sidVol * 15 / 64)) : info.seconds)
