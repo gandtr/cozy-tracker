@@ -18,8 +18,9 @@ import { compileSid, report, DRIVER_FILES } from './sid-compile.js';
 import { loadCrsid, loadTune, playFrames, cycleStats, renderWav } from './sid-run.js';
 import { isMain, parseCli, usageError, outputClash } from './cli.js';
 
-const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-export const readDriver = () => DRIVER_FILES.map((f) => fs.readFileSync(path.join(ROOT, 'sid', f), 'utf8')).join('\n');
+// The driver sources are the package's own (sid/ beside tools/), whatever the working directory.
+const PACKAGE_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+export const readDriver = () => DRIVER_FILES.map((f) => fs.readFileSync(path.join(PACKAGE_ROOT, 'sid', f), 'utf8')).join('\n');
 
 const USAGE = 'Usage: node tools/json2sid.js <song.json> [out.sid] [--org 0x1000] [--prg out.prg] [--measure seconds] [--wav out.wav --seconds S [--order N] [--model 6581|8580]]';
 
@@ -51,8 +52,8 @@ if (isMain(import.meta.url)) {
   const opts = parseOptions(process.argv.slice(2));
   const [inFile, outArg] = opts.files;
   if (!inFile) usageError(USAGE);
-  const outFile = outArg || path.join(ROOT, 'build', path.basename(inFile, path.extname(inFile)) + '.sid');
-  const clash = outputClash([inFile, ...DRIVER_FILES.map((f) => path.join(ROOT, 'sid', f))], [outFile, opts.prg, opts.wav]);
+  const outFile = outArg || path.resolve('build', path.basename(inFile, path.extname(inFile)) + '.sid');
+  const clash = outputClash([inFile, ...DRIVER_FILES.map((f) => path.join(PACKAGE_ROOT, 'sid', f))], [outFile, opts.prg, opts.wav]);
   if (clash) {
     console.error(clash);
     process.exit(1);

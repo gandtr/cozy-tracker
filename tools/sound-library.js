@@ -3,7 +3,8 @@
  * sound-library — browse and audition the synth presets (tools/synth-presets.js).
  *
  *   node tools/sound-library.js                      print the catalog (Markdown)
- *   node tools/sound-library.js --write              regenerate docs/sound-library.md
+ *   node tools/sound-library.js --write              regenerate docs/sound-library.md under the
+ *                                                    working directory (run it from the repository root)
  *   node tools/sound-library.js --audition bass.pluck [out.it]
  *                                                    build a short audition module
  *                                                    (default build/audition/<preset>.it);
@@ -177,8 +178,9 @@ const runAsScript = Boolean(process.argv[1]) && await (async () => {
 if (runAsScript) {
   const fs = await import('node:fs');
   const path = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  // Outputs go under the working directory, never into the package: from the repository root,
+  // --write updates this repository's docs/sound-library.md.
+  const root = process.cwd();
   // Strict, like tools/cli.js parseCli (inlined for the same reason as above): the mode flag
   // first, then its positionals; any other dash argument is an error, not a file name, unless
   // it follows `--`.

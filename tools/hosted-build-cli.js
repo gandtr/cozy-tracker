@@ -38,7 +38,6 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildHosted } from './hosted/build.js';
 import { POLICY } from './hosted/policy.js';
@@ -50,7 +49,6 @@ import { songToMod } from './json2mod.js';
 import { parseMod, checkMod } from './mod-check.js';
 import { songToMidi } from './json2midi.js';
 
-const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const USAGE = "Usage: node tools/hosted-build-cli.js <song.json> [--assets <dir>] [--out <dir>] [--rate 48000] [--model 6581|8580] [--recipe '<json>'] [--emit mod,mid]";
 const fail = (text) => { console.error(text); process.exit(1); };
 
@@ -82,7 +80,7 @@ const recipe = parseRecipe(values.recipe);
 const EXPORTS = ['mod', 'mid'];
 const emit = values.emit === undefined ? [] : [...new Set(values.emit.split(','))];
 if (values.emit !== undefined && (!emit.length || emit.some((e) => !EXPORTS.includes(e)))) fail(`--emit takes ${EXPORTS.join(' and/or ')}, separated by commas\n${USAGE}`);
-const outDir = values.out ?? path.join(ROOT, 'build', 'hosted', path.basename(songFile, path.extname(songFile)));
+const outDir = values.out ?? path.resolve('build', 'hosted', path.basename(songFile, path.extname(songFile)));
 // Every file this CLI writes in outDir. A run removes them all before anything else, so no earlier
 // run's module, render, export or report can pass for this run's.
 const REPORT_TMP = '.report.json.tmp';
