@@ -15,7 +15,9 @@
  * (tools/hosted/assets.js MAX_MANIFEST_BYTES, MAX_MANIFEST_ENTRIES, MAX_ASSET_FILE_BYTES).
  *
  * --out (default build/hosted/<song>) receives song.it or song.sid, song.wav (the render; nothing
- * is played), lint.json and report.json. Exits 0 only when the build is ok.
+ * is played), lint.json and report.json. A run first removes every file of those names (and the
+ * exports'), so the directory holds only what this run wrote; other files there are left alone.
+ * Exits 0 only when the build is ok.
  *
  * --recipe renders what an export would (buildHosted's `recipe`) instead of the song
  * played once: `{"id":"route-v1","steps":[{"section","repeats","intensity"}],"ending":"fade"|
@@ -80,6 +82,12 @@ const EXPORTS = ['mod', 'mid'];
 const emit = values.emit === undefined ? [] : [...new Set(values.emit.split(','))];
 if (values.emit !== undefined && (!emit.length || emit.some((e) => !EXPORTS.includes(e)))) fail(`--emit takes ${EXPORTS.join(' and/or ')}, separated by commas\n${USAGE}`);
 const outDir = values.out ?? path.join(ROOT, 'build', 'hosted', path.basename(songFile, path.extname(songFile)));
+// Every file this CLI writes in outDir. A run removes them all before anything else, so no earlier
+// run's module, render, export or report can pass for this run's.
+const OUTPUTS = ['song.it', 'song.sid', 'song.wav', ...EXPORTS.map((kind) => `song.${kind}`), 'lint.json', 'report.json'];
+for (const name of OUTPUTS) {
+  try { fs.rmSync(path.join(outDir, name), { force: true }); } catch (e) { fail(`${outDir}: ${e.message}`); }
+}
 
 /** A regular file's bytes, refused from its size (fstat) before any of it is read when that is over `limit`. */
 function readBounded(file, limit) {
@@ -207,7 +215,6 @@ for (const kind of emit) {
     : kind === 'mod' ? await exportMod(song, assets) : exportMidi(song, assets);
   const { buffer, ...rest } = made;
   if (made.ok) write(file, buffer);
-  else fs.rmSync(path.join(outDir, file), { force: true }); // an earlier build's file would pass for this one's
   exportsOut[kind] = { ...rest, ...(made.ok ? { file } : {}) };
   exportLines.push(!made.ok ? `${kind}: not written: ${made.reasons.join('; ')}`
     : kind === 'mod' ? `mod: ${file} (${made.bytes} bytes, ${made.patterns} patterns, ${made.warnings.length} conversion notes, mod-check ok)`

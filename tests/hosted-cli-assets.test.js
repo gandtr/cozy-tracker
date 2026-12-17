@@ -149,3 +149,25 @@ test('the manifest is bounded in bytes and in entries', (t) => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, new RegExp(`assets\\.json: ${MAX_MANIFEST_ENTRIES + 1} assets \\(limit ${MAX_MANIFEST_ENTRIES}\\)`));
 });
+
+test('a run leaves only its own files in --out: a failed build removes the previous build\'s, other files stay', (t) => {
+  const dir = tmpDir(t), out = path.join(dir, 'out');
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, 'notes.txt'), 'mine');
+  const good = run(dir, writeJson(path.join(dir, 'song.json'), synthSong()), out, ['--emit', 'mid']);
+  assert.equal(good.status, 0, good.stderr);
+  assert.deepEqual(good.files, ['lint.json', 'notes.txt', 'report.json', 'song.it', 'song.mid', 'song.wav']);
+
+  const failed = run(dir, writeJson(path.join(dir, 'empty.json'), {}), out);
+  assert.equal(failed.status, 1);
+  assert.equal(failed.report.ok, false);
+  assert.deepEqual(failed.files, ['lint.json', 'notes.txt', 'report.json'], 'the first build\'s song.it, song.mid and song.wav are gone');
+
+  // a run that stops before building (here at the asset manifest) leaves no earlier report either
+  run(dir, path.join(dir, 'song.json'), out, ['--emit', 'mid']);
+  const stopped = run(dir, path.join(dir, 'song.json'), out, ['--assets', path.join(dir, 'missing')]);
+  assert.equal(stopped.status, 1);
+  assert.match(stopped.stderr, /assets\.json/);
+  assert.deepEqual(stopped.files, ['notes.txt']);
+  assert.equal(fs.readFileSync(path.join(out, 'notes.txt'), 'utf8'), 'mine');
+});
