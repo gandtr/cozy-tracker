@@ -161,12 +161,25 @@
             }
           }
         }
+      },
+      "else": {
+        "properties": {
+          "samples": {
+            "items": {
+              "not": {
+                "required": [
+                  "sid"
+                ]
+              }
+            }
+          }
+        }
       }
     }
   ],
   "$defs": {
     "sample": {
-      "description": "A sample: exactly one of synth, file, channels (raw PCM), asset, sid or buffer.",
+      "description": "A sample: exactly one of synth, file, channels (raw PCM), asset or sid.",
       "type": "object",
       "properties": {
         "name": {
@@ -201,9 +214,6 @@
           "description": "A hosted sample: an asset id the host resolves to audio it stores.",
           "type": "string",
           "minLength": 1
-        },
-        "buffer": {
-          "description": "An AudioBuffer handed to the browser compiler; song JSON cannot carry one."
         },
         "sid": {
           "$ref": "#/$defs/sidInstrument"
@@ -292,11 +302,6 @@
         },
         {
           "required": [
-            "buffer"
-          ]
-        },
-        {
-          "required": [
             "asset"
           ]
         },
@@ -307,6 +312,13 @@
         }
       ],
       "allOf": [
+        {
+          "not": {
+            "required": [
+              "buffer"
+            ]
+          }
+        },
         {
           "if": {
             "required": [
@@ -3368,7 +3380,7 @@
       ]
     },
     "sidInstrument": {
-      "description": "A SID instrument (sid/FORMAT.md). Plays only through tools/json2sid.js; a song with any is a SID song.",
+      "description": "A SID instrument (sid/FORMAT.md). Plays only through tools/json2sid.js, in a song with the top-level `sid` object.",
       "type": "object",
       "required": [
         "adsr",

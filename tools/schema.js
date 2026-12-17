@@ -372,7 +372,7 @@ function sidDefs() {
       ],
     },
     sidInstrument: {
-      description: 'A SID instrument (sid/FORMAT.md). Plays only through tools/json2sid.js; a song with any is a SID song.',
+      description: 'A SID instrument (sid/FORMAT.md). Plays only through tools/json2sid.js, in a song with the top-level `sid` object.',
       type: 'object',
       required: ['adsr', 'wave'],
       properties: {
@@ -452,9 +452,10 @@ function sampleDef() {
       end: int(1, 0xffffffff),
     },
   });
-  const sources = ['synth', 'file', 'channels', 'buffer', 'asset', 'sid'];
+  // (`buffer`, an AudioBuffer, is a sample source only for code calling the browser compiler.)
+  const sources = ['synth', 'file', 'channels', 'asset', 'sid'];
   return {
-    description: 'A sample: exactly one of synth, file, channels (raw PCM), asset, sid or buffer.',
+    description: 'A sample: exactly one of synth, file, channels (raw PCM), asset or sid.',
     type: 'object',
     properties: {
       name: { description: 'Sample name, written into the module.', type: 'string' },
@@ -466,7 +467,6 @@ function sampleDef() {
       },
       samplerate: { description: 'Raw PCM: the sample rate in Hz, above 0.' },
       asset: str('A hosted sample: an asset id the host resolves to audio it stores.', { minLength: 1 }),
-      buffer: { description: 'An AudioBuffer handed to the browser compiler; song JSON cannot carry one.' },
       sid: { $ref: '#/$defs/sidInstrument' },
       volume: int(0, 64, 'Default volume 0..64 (a note\'s vNN replaces it).'),
       c5speed: int(1, 9999999, 'The playback rate in Hz at which C-5 plays the sample\'s own pitch.'),
@@ -480,6 +480,7 @@ function sampleDef() {
     },
     oneOf: sources.map((k) => ({ required: [k] })),
     allOf: [
+      { not: { required: ['buffer'] } },
       { if: { required: ['channels'] }, then: { required: ['samplerate'], properties: { samplerate: { type: 'number', exclusiveMinimum: 0 } } } },
       {
         if: { required: ['loop'], properties: { loop: { const: 'cycle' } } },
@@ -586,6 +587,8 @@ function songSchemaFrom(d) {
       adaptive: { $ref: '#/$defs/adaptive' },
       sid: { $ref: '#/$defs/sid' },
     },
+    // SID instruments and the `sid` object come together: every tool validates with
+    // { sid: song.sid !== undefined }, and json2sid refuses a song without the object.
     allOf: [{
       if: { required: ['sid'] },
       then: {
@@ -594,6 +597,7 @@ function songSchemaFrom(d) {
           patterns: { items: { properties: { channels: { maxItems: 3 } } } },
         },
       },
+      else: { properties: { samples: { items: { not: { required: ['sid'] } } } } },
     }],
     $defs: defs,
   };
@@ -652,9 +656,8 @@ if (isMain(import.meta.url)) {
     const stale = staleSchemas();
     if (stale.length) {
       console.error(`out of date: ${stale.join(', ')}. Run node tools/schema.js and commit the result.`);
-      process.exit(1);
-    }
-    console.log(`${Object.values(SCHEMA_FILES).join(' and ')} match the code`);
+      process.exitCode = 1;
+    } else console.log(`${Object.values(SCHEMA_FILES).join(' and ')} match the code`);
   } else {
     for (const [file, text] of Object.entries(schemaTexts())) {
       fs.mkdirSync(path.dirname(path.join(ROOT, file)), { recursive: true });

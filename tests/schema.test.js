@@ -27,9 +27,11 @@ const read = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
 const SONG = read(SCHEMA_FILES.song);
 const MANIFEST = read(SCHEMA_FILES.manifest);
 const json = (v) => JSON.parse(JSON.stringify(v));
-// The validator in its most permissive mode: SID instruments allowed (json2sid's mode).
-const rejects = (song) => validateSong(song, { sid: true }).length > 0;
-const errorsOf = (song) => validateSong(song, { sid: true });
+// The validator as every tool calls it: SID instruments allowed in a song with the `sid` object
+// (lint, hosted admission, the browser compiler, json2midi; json2sid also refuses a song without it).
+const sidMode = (song) => ({ sid: song !== null && typeof song === 'object' && song.sid !== undefined });
+const errorsOf = (song) => validateSong(song, sidMode(song));
+const rejects = (song) => errorsOf(song).length > 0;
 const def = (name, root = SONG) => ({ $defs: root.$defs, $ref: `#/$defs/${name}` });
 
 // ---------------------------------------------------------------- the evaluator
@@ -511,6 +513,11 @@ const CASES = [
   ['sid sfx without frames', () => drop(sidSong(), ['sid', 'sfx', 0, 'frames']), true],
   ['sid sfx instrument beyond the samples', () => set(sidSong(), ['sid', 'sfx', 0, 'instrument'], 1), false],
   ['sid song with a synth sample', () => set(sidSong(), ['samples', 1], { synth: {} }), true],
+  ['sid instrument without the sid object', () => drop(sidSong(), ['sid']), true],
+  ['sid instrument beside synth samples, no sid object', () => set(itSong(), ['samples', 2], sidSong().samples[0]), true],
+  ['buffer in JSON', () => set(itSong(), ['samples', 1], { buffer: {} }), true],
+  ['buffer object without getChannelData', () => set(itSong(), ['samples', 1], { buffer: { numberOfChannels: 1, length: 4, sampleRate: 8000 } }), true],
+  ['buffer beside a synth', () => set(itSong(), ['samples', 1, 'buffer'], {}), true],
   ['sid song with 4 channels', () => set(sidSong(), ['patterns', 0, 'channels'], [{}, {}, {}, {}]), true],
   ['sid song with 33 samples', () => set(sidSong(), ['samples'], Array(33).fill(sidSong().samples[0])), true],
   ['adaptive not an object', () => set(itSong(), ['adaptive'], []), true],
@@ -706,4 +713,56 @@ test('a song may carry "$schema": the validator, the lint and the compilers igno
     }
     if (name === 'adaptive') assert.equal(fs.readFileSync(path.join(dir, 'adaptive.cozy.json'), 'utf8'), fs.readFileSync(path.join(dir, 'adaptive-s.cozy.json'), 'utf8'));
   }
+});
+
+// ---------------------------------------------------------------- review findings
+
+test('a buffer sample in JSON is refused with a message by the validator, json2it and the lint, and the schema does not offer it', (t) => {
+  assert.ok(!Object.hasOwn(SONG.$defs.sample.properties, 'buffer'), 'the schema does not offer buffer');
+  const song = set(itSong(), ['samples', 1], { buffer: {} });
+  assert.ok(!valid(SONG, song));
+  assert.deepEqual(errorsOf(song).filter((e) => /buffer/.test(e)),
+    ['samples[1]: buffer must be an AudioBuffer passed from code (an object with getChannelData); song JSON cannot carry one']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-schema-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'buffer.json');
+  fs.writeFileSync(file, JSON.stringify(song));
+  for (const [tool, args] of [['json2it.js', [file, path.join(dir, 'b.it')]], ['lint.js', [file]]]) {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'tools', tool), ...args], { cwd: ROOT, encoding: 'utf8' });
+    assert.notEqual(r.status, 0, tool);
+    assert.match(r.stdout + r.stderr, /samples\[1\]: buffer must be an AudioBuffer/, tool);
+    assert.doesNotMatch(r.stderr, /TypeError/, tool);
+  }
+  assert.ok(!fs.existsSync(path.join(dir, 'b.it')));
+  // From code, an AudioBuffer-like object still passes (player/compile.js turns it into PCM).
+  const code = set(itSong(), ['samples', 1], { buffer: { numberOfChannels: 1, length: 4, sampleRate: 8000, getChannelData: () => new Float32Array(4) } });
+  assert.deepEqual(errorsOf(code), []);
+});
+
+test('SID instruments need the sid object, and the sid object needs SID instruments, in the schema as in the tools', (t) => {
+  const noObject = drop(sidSong(), ['sid']);
+  assert.ok(!valid(SONG, noObject));
+  assert.match(errorsOf(noObject).join('\n'), /^samples\[0\]: sid instruments play only through tools\/json2sid\.js$/m);
+  const mixed = set(sidSong(), ['samples', 1], { synth: {} });
+  assert.ok(!valid(SONG, mixed));
+  assert.match(errorsOf(mixed).join('\n'), /^samples\[1\]: a SID song needs sid instruments only$/m);
+  assert.ok(valid(SONG, sidSong()));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-schema-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'nosid.json');
+  fs.writeFileSync(file, JSON.stringify(noObject));
+  for (const [tool, args] of [['lint.js', [file]], ['json2it.js', [file, path.join(dir, 'x.it')]], ['json2sid.js', [file, path.join(dir, 'x.sid')]]]) {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'tools', tool), ...args], { cwd: ROOT, encoding: 'utf8' });
+    assert.notEqual(r.status, 0, tool);
+  }
+});
+
+test('tools/schema.js --check reports through a pipe and sets the exit code without cutting its output', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-schema-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ok = spawnSync('/bin/sh', ['-c', `"${process.execPath}" tools/schema.js --check | cat`], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(ok.status, 0);
+  assert.equal(ok.stdout, `${SCHEMA_FILES.song} and ${SCHEMA_FILES.manifest} match the code\n`);
+  const source = fs.readFileSync(path.join(ROOT, 'tools/schema.js'), 'utf8');
+  assert.doesNotMatch(source, /process\.exit\(/, 'sets process.exitCode instead of exiting');
 });

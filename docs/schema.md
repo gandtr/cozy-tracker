@@ -60,8 +60,15 @@ The song schema covers every key the validator knows: the top-level keys and the
 that preset's own parameters, a `file`, raw PCM `channels`, a hosted `asset`, a SID instrument)
 with `volume`, `c5speed`, `detune`, `loop`, `susloop` and the IT `instrument` envelopes;
 patterns, channels and events with the exact `note`, `vol` and `fx` syntax; `order`; the
-`adaptive` block; and the `sid` object. A song that has a `sid` object is held to the SID
-limits: at most 32 samples, all of them SID instruments, and at most 3 channels.
+`adaptive` block; and the `sid` object. SID instruments and the `sid` object come together, as
+in every tool: a song with a SID instrument needs the `sid` object, and a song with the `sid`
+object is held to the SID limits (at most 32 samples, all of them SID instruments, and at most 3
+channels).
+
+A `buffer` sample is not part of the JSON format. It is a WebAudio AudioBuffer that code hands to
+the browser compiler (`compileSong` in `player/compile.js`); JSON cannot carry one. The schema
+refuses a `buffer` key on a sample, and the validator refuses any `buffer` that is not an object
+with `getChannelData`, so a song file that has one gets a message from `json2it` and the lint.
 
 The manifest schema covers what `manifestOf` in
 [tools/hosted/adaptive.js](../tools/hosted/adaptive.js) writes: `layers`, `sections` (at least
@@ -69,7 +76,7 @@ one), `loop`, and the game's own keys.
 
 Three things are wider than you might expect, because the validator is:
 
-- **Unknown keys are accepted** on the song, on samples, patterns, events, layers, SID
+- **Unknown keys are accepted** on the song, on samples (except `buffer`), patterns, events, layers, SID
   instruments and the `sid` object, and on the original synth waves (`sine` … `pluck`). The tools
   ignore them, so the schema does too. The sound library's voices (`membrane` … `noiseloop`) and
   the IT `instrument` settings refuse a key they do not have, and so does the schema.
