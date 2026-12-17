@@ -240,7 +240,34 @@ export class LoudnessMeter {
     return false;
   }
 
-  /** The measurement so far. Loudness in LUFS, range in LU, peaks in dBTP / dBFS; −Infinity when there is none. */
+  // The interpolator's output for the 11 windows that still hold the last samples after the
+  // input ends, as if zeros followed (silence after the signal, as before it: the history starts
+  // at zero, so the first samples are already seen against the silence before them). Computed on
+  // the side, so the meter can be fed on after a result().
+  #flushedPeak() {
+    let peak = this.overPeak;
+    const taps = this.taps, at = this.historyAt;
+    for (const h of this.history) {
+      for (let shift = 1; shift < TAPS; shift++) {
+        for (let p = 0; p < 4; p++) {
+          let s = 0;
+          for (let t = 0; t < TAPS - shift; t++) s += taps[p * TAPS + t] * h[at + shift + t];
+          const m = Math.abs(s);
+          if (m > peak) peak = m;
+        }
+      }
+    }
+    return peak;
+  }
+
+  /**
+   * The measurement so far. Loudness in LUFS, range in LU, peaks in dBTP / dBFS; −Infinity when
+   * there is none. The measurement interval ends at the last frame given: BS.1770 drops an
+   * incomplete 400 ms gating block at the end (eq. (3)), the windows are whole windows inside the
+   * input, and the K-weighting's ringing after the last frame is not signal and is not counted.
+   * Only the true peak looks past the end, since the waveform between the last samples needs the
+   * interpolator's delay line flushed.
+   */
   result() {
     const blocks = this.blocks.values();
     const { integrated, gated } = gatedLoudness(blocks);
@@ -251,7 +278,7 @@ export class LoudnessMeter {
       momentaryMax: this.haveM ? lufs(this.maxM / this.momentaryFrames) : -Infinity,
       shortTermMax: this.haveS ? lufs(this.maxS / this.shortTermFrames) : -Infinity,
       range,
-      truePeak: db(Math.max(this.overPeak, this.samplePeak)),
+      truePeak: db(Math.max(this.#flushedPeak(), this.samplePeak)),
       samplePeak: db(this.samplePeak),
       seconds: this.frames / this.rate,
       gatedBlocks: gated,

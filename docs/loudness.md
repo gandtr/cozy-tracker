@@ -58,7 +58,10 @@ The texts worked from are ITU-R BS.1770-5 (11/2023), EBU Tech 3341 (2023) and EB
   100 ms, gated at −70 LUFS and at −20 LU relative, then the 95th minus the 10th percentile.
 - **True peak**, BS.1770-5 Annex 2: 4× oversampling with the Annex's 48-tap, 4-phase FIR, in
   floating point (so without its 12.04 dB headroom step). The reported true peak is never below
-  the sample peak, since the waveform passes through its samples.
+  the sample peak, since the waveform passes through its samples. The signal is taken to have
+  silence before its first sample and after its last, so an over between the final samples (or the
+  first ones) is counted; everything else ends at the last frame, and an incomplete 400 ms block
+  there is dropped, as BS.1770 says.
 
 Not implemented: the 5.1 and object-based parts of BS.1770 (Annexes 3 and 4) and the BS.1771
 exponential "momentary" meter. The input is mono or stereo.

@@ -149,6 +149,38 @@ test('Tech 3341 cases 15 to 19: true peak with inter-sample overs', () => {
   near(measureLoudness(sine(1 / 4, 0.5, 45, 44100), 44100).truePeak, -6, 0.3, '44.1 kHz');
 });
 
+test('true peak sees the waveform past the last sample and before the first', (t) => {
+  const pad = (x, before, after) => { const y = new Float32Array(before + x.length + after); y.set(x, before); return y; };
+  const tp = (x) => measureLoudness([x, x], 48000).truePeak;
+  // Two samples at 0.85 FS after silence, then the end: the samples read −1.41 dBFS, the waveform
+  // between them and after them rises over full scale (+0.49 dBTP with this filter). The interpolator
+  // runs 11 samples behind, so its delay line has to be flushed with the silence that follows.
+  const ending = pad(new Float32Array([0.85, 0.85]), 100, 0);
+  assert.ok(tp(ending) > 0.4, `the ending: ${tp(ending)} dBTP`);
+  assert.equal(tp(ending), tp(pad(ending, 0, 12)), 'the same with 12 silent samples after it');
+  // The mirror image: a signal that begins at 0.85, against silence before it.
+  const start = pad(new Float32Array([0.85, 0.85]), 0, 100);
+  assert.ok(tp(start) > 0.4, `the start: ${tp(start)} dBTP`);
+  assert.equal(tp(start), tp(pad(start, 12, 0)), 'the same with 12 silent samples before it');
+  // Asking for a result does not disturb the meter: fed on, it ends where one call ends.
+  const meter = new LoudnessMeter(48000, 1);
+  meter.push([ending.subarray(0, 101)]);
+  meter.result();
+  meter.push([ending.subarray(101)]);
+  assert.equal(meter.result().truePeak, measureLoudness([ending], 48000).truePeak);
+  // The Tech 3341 true-peak signals: silence before or after changes nothing.
+  for (const [fraction, amp, degrees] of [[1 / 4, 0.5, 0], [1 / 4, 0.5, 45], [1 / 6, 0.5, 60], [1 / 8, 0.5, 67.5], [1 / 4, 1.41, 45]]) {
+    const x = new Float32Array(4800).map((_, i) => Math.min(1, i / 480, (4799 - i) / 480) * amp * Math.sin(2 * Math.PI * fraction * i + (degrees * Math.PI) / 180));
+    for (const [before, after] of [[0, 12], [12, 0], [0, 1000], [1000, 1000]])
+      assert.equal(tp(pad(x, before, after)), tp(x), `fs·${fraction}, ${degrees}°, ${before} before, ${after} after`);
+  }
+  // Through the CLI: the reviewer's ending as a 16-bit PCM WAV.
+  const { write, run } = cliFixture(t);
+  const file = write('ending.wav', wav16([ending, ending], 48000));
+  const report = JSON.parse(run([file, '--json']).stdout);
+  assert.ok(report.cues[0].truePeak > 0.4 && report.cues[0].samplePeak < -1.4, JSON.stringify(report.cues[0]));
+});
+
 test('Tech 3342 cases 1 to 4: loudness range', () => {
   for (const [levels, expected] of [[[-20, -30], 10], [[-20, -15], 5], [[-40, -20], 20], [[-50, -35, -20, -35, -50], 15]]) {
     const r = measureLoudness(tones(levels.map((l) => [20, l])), 48000);
