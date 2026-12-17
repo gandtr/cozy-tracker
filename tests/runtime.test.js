@@ -1324,6 +1324,85 @@ test('a superseded demo load does not drop the page\'s reference to the newer on
   demoIdle(page);
 });
 
+// Every interleaving of up to three overlapping demo loads: starts (S), the fake creations
+// resolving (+) or rejecting (-) in every order, and at most one interruption anywhere:
+// the jukebox starting (J), the demo's Stop (X), or the section and intensity controls (C).
+function demoInterleavings() {
+  const permutations = (xs) => xs.length < 2 ? [xs]
+    : xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((p) => [x, ...p]));
+  const merges = (starts, settles, started = 0) => {
+    if (!starts.length && !settles.length) return [[]];
+    const out = [];
+    if (starts.length) {
+      for (const rest of merges(starts.slice(1), settles, started + 1)) out.push([starts[0], ...rest]);
+    }
+    if (settles.length && settles[0].k < started) {
+      for (const rest of merges(starts, settles.slice(1), started)) out.push([settles[0], ...rest]);
+    }
+    return out;
+  };
+  const words = [];
+  for (let n = 1; n <= 3; n++) {
+    const starts = Array.from({ length: n }, (_, k) => ({ op: 'S', k }));
+    for (const order of permutations([...starts.keys()])) {
+      for (let outcomes = 0; outcomes < 1 << n; outcomes++) {
+        const settles = order.map((k) => ({ op: 'R', k, ok: !(outcomes >> k & 1) }));
+        for (const base of merges(starts, settles)) {
+          words.push(base);
+          for (let at = 0; at <= base.length; at++) {
+            for (const op of ['J', 'X', 'C']) words.push([...base.slice(0, at), { op }, ...base.slice(at)]);
+          }
+        }
+      }
+    }
+  }
+  return words;
+}
+const wordLabel = (word) => word.map((a) => a.op === 'S' ? `S${a.k}` : a.op === 'R' ? `${a.ok ? '+' : '-'}${a.k}` : a.op).join(' ');
+
+test('every interleaving of demo loads, the jukebox and Stop leaves at most one source and a working Stop', async () => {
+  const words = demoInterleavings();
+  const failures = [];
+  for (const word of words) {
+    const page = landingDemos();
+    const made = []; // start k -> the creation it made, if any (a start while playing is ignored)
+    let lastCreate = null, lastCancel = -1;
+    const check = (cond, what) => { if (!cond) throw new Error(what); };
+    try {
+      for (const [i, a] of word.entries()) {
+        if (a.op === 'S') {
+          const before = page.creates.length;
+          page.$('dStart').click();
+          if (page.creates.length > before) { made[a.k] = page.creates[before]; lastCreate = { c: made[a.k], at: i }; }
+        } else if (a.op === 'R') {
+          if (made[a.k]) await page.settle(made[a.k], a.ok);
+        } else if (a.op === 'J') { page.jukeboxPlay(); lastCancel = i; }
+        else if (a.op === 'X') { page.$('dStop').click(); lastCancel = i; }
+        else { page.section('combat'); page.intensity(0.3); }
+        const playing = page.sounding();
+        check(playing.length + (page.jukeboxOn ? 1 : 0) <= 1, `two sources after step ${i}`);
+        check(page.creates.every((c) => !c.settled || c.music.disposed || c.music === page.current()),
+          `a sounding demo the page no longer holds after step ${i}`);
+        check(page.creates.every((c) => c.music.drivenAfterDispose === 0), `controls drove a disposed demo after step ${i}`);
+      }
+      const current = page.current();
+      const winner = lastCreate && lastCreate.at > lastCancel && lastCreate.c.settled ? lastCreate.c : null;
+      check(current === (winner?.music ?? null), 'the page holds the wrong demo');
+      check(page.creates.filter((c) => c.settled && !c.music.disposed).length === (winner ? 1 : 0), 'wrong demo sounding');
+      check(page.$('dControls').style.display === (winner ? 'block' : 'none'), 'controls do not match playback');
+      page.$('dStop').click();
+      check(page.sounding().length === 0, 'something sounds after Stop');
+      check(page.current() === null, 'the page still holds a demo after Stop');
+      check(page.$('dControls').style.display === 'none', 'controls still shown after Stop');
+      check(page.$('dStart').disabled === false, 'Start still disabled after Stop');
+    } catch (e) {
+      failures.push(`${wordLabel(word)}: ${e.message}`);
+    }
+  }
+  assert.equal(words.length, 2852); // 1 + 3 + 15 start/settle orders × outcomes × interruption slots
+  assert.deepEqual(failures.slice(0, 10), [], `${failures.length} of ${words.length} interleavings failed`);
+});
+
 test('the jukebox starting cancels a pending adaptive demo', async () => {
   const page = landingDemos();
   page.$('dStart').click();

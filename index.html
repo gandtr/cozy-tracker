@@ -2179,11 +2179,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     showCall(`music.<span class="fn">setIntensity</span>(${v.toFixed(2)});  <span class="cmt">// ${activeNames.join(' + ') || 'all layers muted'}</span>`);
   });
 
-  $('dStop').addEventListener('click', () => {
-    if (!music) return;
-    owner++;
-    idleDemo1();
-  });
+  $('dStop').addEventListener('click', silenceDemos);
 
   function drawScope() {
     if (!music) return;
