@@ -17,7 +17,7 @@ game a small runtime that mutes layers and jumps between sections while the musi
   and Godot adaptive runtimes, the SID driver) is MIT-0: no attribution required.
 
 cozy-tracker is part of [Cozy Audio](https://coze.org/). If you would rather describe the music
-and get the score, [Cozy Studio](https://studio.tracker.coze.org/) is the hosted product built on
+and get the score, [Cozy Studio](https://studio.coze.org/) is the hosted product built on
 this engine, and [Cozy DAW](https://daw.coze.org/) is where a mix gets finished.
 
 ## Quickstart
@@ -59,8 +59,13 @@ songs/*.gen.js       ├─ tools/lint.js    ├→ Schism Tracker / OpenMPT (hu
 
 1. Keep song sources in your repo: plain JSON, or a small generator script
    (`songs/lantern_walk.gen.js`) that writes the JSON with helpers from `songs/lib.js`.
-2. Have your agent write or revise them. [AGENTS.md](AGENTS.md) describes the format and the
-   commands for an agent such as Claude Code or Codex.
+2. Have your agent write or revise them. [AGENTS.md](AGENTS.md) (also `CLAUDE.md`, a symlink)
+   describes the format and the commands for an agent such as Claude Code or Codex, and
+   [docs/composing.md](docs/composing.md) is the included starter guide to composing: planning
+   a form, harmony, register, mix balance, 4-channel MOD arrangement and the build loop. The
+   showcase tracks on [tracker.coze.org](https://tracker.coze.org/) were composed with the
+   deeper genre-specific composer skills built for [Cozy Studio](https://studio.coze.org/); build
+   your own skills on top of this open-source engine, or use Studio directly.
 3. Build, lint and render in CI. A clean lint and healthy levels do not prove a good tune:
    listen before you ship.
 4. Ship the `.it`, its `.cozy.json` manifest and a runtime.
@@ -322,7 +327,8 @@ waveforms in six of them. Open any of them in the tracker: `player/?song=../demo
 - `listen/` — the jukebox
 - `engines/godot/` — CozyAdaptive for Godot 4
 - `demos/` — prebuilt modules and manifests
-- `docs/` — [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),
+- `docs/` — [composing.md](docs/composing.md) (the starter composing guide),
+  [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),
   [sound-library.md](docs/sound-library.md) (the preset catalog)
 - `vendor/` — itwriter and the cRSID source
 - `tests/` — `npm test` (Node's test runner; nothing is played aloud)

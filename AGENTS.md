@@ -4,6 +4,10 @@ You are working in a repository that keeps its soundtrack as code. Songs are JSO
 `tools/` compile, check and render them. This file is the working contract: the format, the
 commands, and what to report. Run everything from the repository root.
 
+Before composing a new song, read [docs/composing.md](docs/composing.md) (planning, harmony,
+register, mix and the build loop). When choosing synth presets, read
+[docs/sound-library.md](docs/sound-library.md) for each one's range and articulation.
+
 ## Rules
 
 - A song with a generator (`songs/<name>.gen.js`) is authored there. Edit the generator, run it
