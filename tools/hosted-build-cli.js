@@ -33,6 +33,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildHosted } from './hosted/build.js';
+import { POLICY } from './hosted/policy.js';
 import { describeAsset } from './hosted/assets.js';
 import { resolveHostedSamples } from './hosted/resolve.js';
 import { readDriver } from './json2sid.js';
@@ -144,7 +145,9 @@ async function exportMod(song, assets) {
 function exportMidi(song, assets) {
   const sampleMeta = (s) => (s.asset !== undefined && Object.hasOwn(assets, s.asset) ? { frames: assets[s.asset].frames, samplerate: assets[s.asset].samplerate } : null);
   try {
-    const { bytes, report } = songToMidi(song, { sampleMeta });
+    // The walk plays pattern loops and row delays out and goes past jumps back, which admission does not count: hold it to
+    // the policy's music length and channel ticks (events and bytes keep json2midi's own budgets).
+    const { bytes, report } = songToMidi(song, { sampleMeta, maxSeconds: POLICY.maxAudioSeconds, maxWork: POLICY.maxAnalysisWork });
     return { ok: true, bytes: bytes.length, report, buffer: bytes };
   } catch (e) {
     return { ok: false, reasons: [e?.message ?? String(e)] };

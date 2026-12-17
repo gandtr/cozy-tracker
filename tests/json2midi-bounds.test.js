@@ -92,6 +92,26 @@ test('the hosted CLI reports the refusal under exports.mid and still builds', (t
   assert.ok(!fs.existsSync(path.join(out, 'song.mid')));
 });
 
+test('the hosted CLI holds the walk to the policy\'s music length', (t) => {
+  // Behind the jump back: 64 rows at speed 31, looped 16 times: about 635 s walked, which admission never counts.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-midi-bounds-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const song = {
+    title: 'long loop', bpm: 125, ticks: 6, samples: [{ name: 'lead', synth: { wave: 'square' } }],
+    patterns: [{ rows: 1, channels: [{ 0: { note: 'C-5', instrument: 0, fx: 'B00' } }] },
+      { rows: 64, channels: [{ 0: { note: 'E-5', instrument: 0, fx: 'SB0' }, 63: { fx: 'SBF' } }, { 0: { fx: 'A1F' } }] }],
+    order: [0, 1],
+  };
+  assert.ok(songToMidi(song).report.seconds > 600, 'the default budget walks it');
+  const file = path.join(dir, 'long.json'), out = path.join(dir, 'out');
+  fs.writeFileSync(file, JSON.stringify(song));
+  const r = spawnSync(process.execPath, [HEAP, CLI, file, '--out', out, '--emit', 'mid'], { encoding: 'utf8', timeout: 90000 });
+  assert.equal(r.status, 0, r.stderr);
+  const report = JSON.parse(fs.readFileSync(path.join(out, 'report.json'), 'utf8'));
+  assert.equal(report.exports.mid.ok, false);
+  assert.match(report.exports.mid.reasons.join('\n'), /MIDI export walks more than 360 seconds/);
+});
+
 test('a SID instrument\'s detune is ignored and reported, however large', () => {
   const r = midiInChild(SID_DETUNE, {}, 4000);
   assert.ok(r.result, `the child finished (status ${r.status}, signal ${r.signal}, ${r.ms} ms)`);
