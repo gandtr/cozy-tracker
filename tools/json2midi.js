@@ -322,6 +322,7 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
 
     // Speed, tempo and flow from the row's cells (a SID song under sid.speed takes neither A nor T, and no S effect at all).
     let passes = 1, fine = 0, delayed = false, loopTo = null, b = null, brk = null, slide = 0;
+    const loops = [];
     const fxs = cells.map((ev, c) => {
       const fx = typeof ev.fx === 'string' ? ev.fx.toUpperCase() : '', L = fx[0], P = parseInt(fx.slice(1), 16) || 0;
       if (!fx) return null;
@@ -340,15 +341,19 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
         s.smem = a;
         if (a >> 4 === 0xe && !delayed) { passes = 1 + x; delayed = true; }
         else if (a >> 4 === 6) fine += x;
-        else if (a >> 4 === 0xb) {
-          if (!x) s.target = row;
-          else if (s.count && --s.count === 0) s.target = row + 1;
-          else { if (!s.count) s.count = x; loopTo = s.target; }
-        }
+        else if (a >> 4 === 0xb) loops.push([s, x]);
         return { L, P: a };
       }
       return { L, P };
     });
+    // Pattern loops (SBx), channel by channel, once for each time a row delay (SEx) plays the row, as libopenmpt plays
+    // them: a loop that runs out sends the next one to the row after it, and the count a later repetition sets stays.
+    // The row goes on where the last jump in the row's repetitions sends it.
+    for (let p = 0; p < passes; p++) for (const [s, x] of loops) {
+      if (!x) s.target = row;
+      else if (s.count && --s.count === 0) s.target = row + 1;
+      else { if (!s.count) s.count = x; loopTo = s.target; }
+    }
     const ticks = (speed + fine) * passes;
     if (slide) say('approximated', 'tempo-slide', 'tempo slides (T0x, T1x): one tempo per row, the row\'s length kept', at(null));
     // The row's ticks in seconds (a tempo slide moves the tempo on every tick but the row's first).

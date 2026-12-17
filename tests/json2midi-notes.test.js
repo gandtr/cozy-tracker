@@ -158,3 +158,49 @@ test('a pitched SID instrument whose sounding step is a fixed note is written on
   const d = sidKeys({ name: 'snare', sid: { adsr, wave: [['noise', 'C-6'], ['noise', 'C-5']] } });
   assert.deepEqual(d.keys, [38]);
 });
+
+// ---------------------------------------------------------------------------------------------- row delay with pattern loop
+
+/** The rows libopenmpt plays, looping the song for ever, as [row, first tick] (bpm 125: 960 frames a tick), until `ticks`. */
+function rowStarts(song, ticks) {
+  const bytes = itBytes(song), CHUNK = 16;
+  const p = lib._malloc(bytes.length);
+  lib.HEAPU8.set(bytes, p);
+  const m = lib._openmpt_module_create_from_memory(p, bytes.length, 0, 0, 0);
+  lib._free(p);
+  // (repeat for ever: with a single pass libopenmpt may take a pattern loop's jump back for the song's end and stop there)
+  lib._openmpt_module_set_repeat_count(m, -1);
+  const l = lib._malloc(CHUNK * 4), r = lib._malloc(CHUNK * 4), rows = [];
+  for (let frame = 0, last = null; frame < ticks * TICK; frame += lib._openmpt_module_read_float_stereo(m, RATE, CHUNK, l, r)) {
+    const at = `${lib._openmpt_module_get_current_order(m)}:${lib._openmpt_module_get_current_row(m)}`;
+    if (at !== last) rows.push([lib._openmpt_module_get_current_row(m), Math.round(frame / TICK)]);
+    last = at;
+  }
+  lib._free(l); lib._free(r);
+  lib._openmpt_module_destroy(m);
+  return rows;
+}
+
+test('a row delay (SEx) and a pattern loop (SBx) on one row play as libopenmpt plays them', () => {
+  // Every row has a note on channel 2 whose key is 48 + its row, so the MIDI notes say which row played when.
+  const marks = { 0: { note: 'C-4', instrument: 0 }, 1: { note: 'C#4' }, 2: { note: 'D-4' }, 3: { note: 'D#4' } };
+  const fx = (row, f) => (f ? { [row]: { fx: f } } : {});
+  const cases = [];
+  for (const [se, sb] of [['SE1', 'SB1'], ['SE2', 'SB1'], ['SE1', 'SB3'], ['SE2', 'SB2'], ['SE3', 'SB5'], ['SE1', null], [null, 'SB2']])
+    cases.push([fx(2, se), fx(2, sb)], [fx(2, sb), fx(2, se)]);
+  // a loop start (SB0) of its own
+  cases.push([{ ...fx(1, 'SB0'), ...fx(2, 'SE1') }, fx(2, 'SB3')]);
+  for (const [a, b] of cases) {
+    // the pattern twice in the order list: a loop's count and target carry over to its second play
+    const s = { bpm: 125, ticks: 6, samples: [{ name: 'sine', synth: { wave: 'sine' } }], order: [0, 0],
+      patterns: [{ rows: 4, channels: [a, b, marks] }] };
+    const what = JSON.stringify([a, b]);
+    const { bytes, report } = songToMidi(s);
+    const got = midiNotes(bytes).map((n) => [n.key - 48, n.on / MIDI_TICK]);
+    const ticks = Math.round(report.seconds / 0.02);
+    const want = rowStarts(s, ticks + 1);
+    assert.deepEqual(got, want.slice(0, got.length), `${what}: rows and the ticks they start on`);
+    // the walk ends where libopenmpt, looping the song, starts the order list again
+    assert.deepEqual(want[got.length], [0, ticks], `${what}: ${ticks} ticks`);
+  }
+});
