@@ -8,7 +8,8 @@ import { readWav, readWavHeader } from '../tools/wav.js';
 import { report as sidReport } from '../tools/sid-compile.js';
 import { gridFromSong, updateGridCell } from '../player/pattern-grid.js';
 import { TrackerDoc } from '../player/tracker-doc.js';
-import { resolvePreviewSample, compileSong, prgFromPsid, hostedAdmission } from '../player/compile.js';
+import { resolvePreviewSample, compileSong, prgFromPsid, hostedAdmission, PUBLIC_MAX_SAMPLE_BYTES16 } from '../player/compile.js';
+import { moduleKind, planItEdit, reportLines, handleConvertMessage } from '../player/module-edit.js';
 import { readBounded, readSongJson, tooLarge, MAX_SONG_JSON_BYTES, MAX_MODULE_BYTES } from '../player/read-bounded.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
 
@@ -43,10 +44,15 @@ const moduleMeta = { title: 'Module', tracker: 'Impulse Tracker', song: { channe
 // routes: what the server answers before the page script runs ({ body } or { pending }).
 // spyStringify: record the length of every value the page passes to JSON.stringify (strings
 // and arrays by length, objects by key count) in `stringified`.
+// Module conversions run handleConvertMessage in this realm, as the worker would, after a task;
+// holdConversions(true) keeps each one pending until its release(). `conversions` lists them
+// ({ options, cancelled, release }).
 export function trackerPage({ confirmAnswer = true, search = '', routes: initialRoutes = {}, jsonLimit = MAX_SONG_JSON_BYTES,
   moduleLimit = MAX_MODULE_BYTES, policy, spyStringify = false } = {}) {
   const elements = new Map(), listeners = new Map(), engines = [], confirms = [], downloads = [], fetched = [], sources = [];
-  const sampleRequests = [], stringified = [];
+  const sampleRequests = [], stringified = [], conversions = [];
+  let holdConversions = false, holdCompiles = false;
+  const compileRequests = [];
   let lastBlob = null; // the Blob of the newest download link
   let holdSamples = false;
   const routes = new Map(Object.entries(initialRoutes));
@@ -152,7 +158,14 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   };
   // The preview worker, run in this realm: the request copies the JSON when it is posted.
   const createPreviewCompiler = () => ({
-    compile(j, o) { const json = structuredClone(j); return compileSong(json, { policy, ...o, fetch }); },
+    // holdCompiles(true): a compile waits for its release() (listed in compileRequests).
+    compile(j, o) {
+      const json = structuredClone(j), run = () => compileSong(json, { policy, ...o, fetch });
+      if (!holdCompiles) return run();
+      const pending = deferred();
+      compileRequests.push({ json, release: () => pending.resolve(run()) });
+      return pending.promise;
+    },
     // A held request waits for its release() (holdSamples(true)).
     sample(d, o) {
       const request = { def: structuredClone(d), options: o };
@@ -166,6 +179,21 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     admit(j, o) { return Promise.resolve(hostedAdmission(structuredClone(j), { policy, ...o })); },
     dispose() {},
   });
+  // The module converter (player/module-edit.js createModuleConverter): the worker's handler in
+  // this realm, its reply copied as posting would copy it.
+  const createModuleConverter = () => ({
+    convert(buf, options) {
+      const bytes = new Uint8Array(buf).slice();
+      const pending = deferred();
+      const request = { options: structuredClone(options), cancelled: false, settled: false };
+      const settle = (reply) => { if (!request.settled) { request.settled = true; pending.resolve(reply); } };
+      request.release = () => settle(structuredClone(handleConvertMessage({ id: conversions.length, op: 'convert', bytes, options: request.options })));
+      conversions.push(request);
+      if (!holdConversions) setImmediate(request.release);
+      return { promise: pending.promise, cancel: () => { request.cancelled = true; settle({ ok: false, cancelled: true, errors: ['conversion cancelled'] }); } };
+    },
+    dispose() {},
+  });
   const timers = new Map();
   let nextTimer = 1;
   const context = vm.createContext({
@@ -176,6 +204,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
       setModel(model) { this.calls.push(['model', model]); }
     },
     readWav, readWavHeader, sidReport, prgFromPsid, TrackerDoc, gridFromSong, updateGridCell, createPreviewCompiler,
+    PUBLIC_MAX_SAMPLE_BYTES16, moduleKind, planItEdit, reportLines, createModuleConverter,
     gainFromPos, posFromGain, VOLUME_DEFAULT_POS,
     readBounded, readSongJson: (r) => readSongJson(r, jsonLimit), tooLarge, MAX_SONG_JSON_BYTES: jsonLimit, MAX_MODULE_BYTES: moduleLimit,
     window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } } },
@@ -218,5 +247,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   // An event on the window (drop, dragover...): runs the page's listeners for `type`.
   const windowEvent = async (type, ev = {}) => Promise.all((listeners.get(type) ?? []).map((fn) => fn({ type, preventDefault() {}, ...ev })));
   return { tracker: page.tracker, state, $, key, document: doc, mousedown, windowEvent, engines, serve, load, play, settled, confirms, downloads, mount, fetched,
-    runTimers, sources, sampleRequests, stringified, holdSamples: (on) => { holdSamples = on; } };
+    runTimers, sources, sampleRequests, stringified, holdSamples: (on) => { holdSamples = on; },
+    conversions, holdConversions: (on) => { holdConversions = on; },
+    compileRequests, holdCompiles: (on) => { holdCompiles = on; } };
 }
