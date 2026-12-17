@@ -31,7 +31,7 @@ test('a serialized buffer sample is refused by validation before anything is all
   assert.equal(r.ok, false);
   assert.equal(r.it, null);
   assert.doesNotMatch(r.errors.join('\n'), /guard/);
-  assert.match(r.errors.join('\n'), /^samples\[0\]: buffer must be an AudioBuffer/);
+  assert.match(r.errors.join('\n'), /^samples\[0\]: buffer must be an AudioBuffer/m);
   for (const buffer of [{ numberOfChannels: 1, length: 4, sampleRate: 8000 }, 'x', null, [1, 2]]) {
     const again = await guardArrays(() => compileSong(song([{ buffer }])));
     assert.equal(again.ok, false, JSON.stringify(buffer));

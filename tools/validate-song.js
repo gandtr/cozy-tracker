@@ -110,6 +110,10 @@ export function validateSong(song, opts = {}) {
       else pushError(`${at}: sid instruments play only through tools/json2sid.js`);
     }
     if (s.file !== undefined) check(typeof s.file === 'string' && s.file.length > 0, at, 'file must be a path');
+    // An AudioBuffer handed to the browser compiler from code (player/compile.js): song JSON
+    // cannot carry one, so a buffer read from a file is refused here, not by the IT writer.
+    if (s.buffer !== undefined) check(object(s.buffer) && typeof s.buffer.getChannelData === 'function', at,
+      'buffer must be an AudioBuffer passed from code (an object with getChannelData); song JSON cannot carry one');
     // A hosted sample: an id the host resolves to audio it stores (tools/hosted/assets.js).
     if (s.asset !== undefined) check(typeof s.asset === 'string' && s.asset.length > 0, at, 'asset must be an asset id');
     if (s.name !== undefined) check(typeof s.name === 'string', at, 'name must be a string');
