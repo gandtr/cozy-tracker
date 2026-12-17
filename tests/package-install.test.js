@@ -172,10 +172,8 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
     run('cozy-lint', ['adaptive.json']);
   });
 
-  // tools/song-analysis.js (lint's sample lengths) still reads `file` samples relative to the
-  // package's directory; it is outside this change. This passes once it uses the working directory.
-  test('cozy-lint on a song with a file sample', { todo: 'tools/song-analysis.js resolves file samples against the package' }, () => {
-    run('cozy-lint', ['tone.json']);
+  test('cozy-lint reads a song\'s file samples from the working directory', () => {
+    assert.match(run('cozy-lint', ['tone.json']), /tone\.json: \d+ warning/);
   });
 
   test('cozy-render --stats-only, and a WAV under ./build by default', () => {
@@ -236,6 +234,19 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
   test('cozy-hosted-build', () => {
     run('cozy-hosted-build', ['song.json']);
     wrote('build/hosted/song/song.it', 'build/hosted/song/report.json');
+  });
+
+  test('cozy-hosted-build refuses a song stored as one of its own outputs, and deletes nothing', () => {
+    // The default --out for build/hosted/report/report.json is build/hosted/report, which owns report.json.
+    const song = path.join(project, 'build/hosted/report/report.json');
+    fs.mkdirSync(path.dirname(song), { recursive: true });
+    fs.copyFileSync(path.join(project, 'song.json'), song);
+    const r = spawnSync(path.join(project, 'node_modules', '.bin', 'cozy-hosted-build'), ['build/hosted/report/report.json'],
+      { cwd: project, env: ENV, encoding: 'utf8', timeout: 30_000 });
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.match(r.stderr, /refusing to overwrite the input/);
+    assert.deepEqual(fs.readFileSync(song), fs.readFileSync(path.join(project, 'song.json')));
+    assert.deepEqual(fs.readdirSync(path.dirname(song)), ['report.json']);
   });
 
   test('every exports entry that loads under Node imports from the installed package', () => {
