@@ -10,6 +10,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { songToMidi } from '../tools/json2midi.js';
+import { analyzeSongCore } from '../tools/analysis-core.js';
+import { POLICY } from '../tools/hosted/policy.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const MIDI = pathToFileURL(path.join(ROOT, 'tools', 'json2midi.js')).href;
@@ -151,4 +153,24 @@ test('the budgets are options: seconds, channel ticks, events and bytes', () => 
   assert.ok(report.bytes <= 4096);
   for (const bad of [0, -1, NaN, '10'])
     assert.throws(() => songToMidi(small(), { maxEvents: bad }), /maxEvents/);
+});
+
+test('a song exactly at the seconds budget is not refused for rounding', () => {
+  // 2,352 rows at 98 BPM, speed 6: 360 s exactly, which admission accepts; summed row by row the float lands just above.
+  const song = { title: 'edge', bpm: 98, ticks: 6, samples: [{ name: 'lead', synth: { wave: 'square' } }],
+    patterns: [{ rows: 48, channels: [{ 0: { note: 'C-5', instrument: 0 }, 24: { note: 'G-5' } }] }], order: Array(49).fill(0) };
+  const admitted = analyzeSongCore(song, { maxSeconds: POLICY.maxAudioSeconds });
+  assert.deepEqual(admitted.errors, []);
+  assert.equal(admitted.metrics.seconds, POLICY.maxAudioSeconds);
+  const { report } = songToMidi(song, { maxSeconds: POLICY.maxAudioSeconds });
+  assert.equal(report.seconds, POLICY.maxAudioSeconds);
+  // One row more is past it.
+  song.order.push(0);
+  assert.throws(() => songToMidi(song, { maxSeconds: POLICY.maxAudioSeconds }), /MIDI export walks more than 360 seconds/);
+});
+
+test('a song exactly at the channel-tick budget is not refused', () => {
+  const song = small(), work = 2 * 16 * 6 * 1; // two orders of 16 rows at speed 6 on one channel
+  assert.doesNotThrow(() => songToMidi(song, { maxWork: work }));
+  assert.throws(() => songToMidi(song, { maxWork: work - 1 }), /channel ticks/);
 });

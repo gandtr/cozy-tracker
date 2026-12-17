@@ -348,7 +348,8 @@ export function songToMidi(song, { sampleMeta = () => null, ppq = 480, rowsPerBe
       dts.push(dt);
       rowSeconds += dt;
     }
-    if (seconds + rowSeconds > maxSeconds)
+    // (a fixed slack of a microsecond and a part in a billion, so a song summed to exactly the budget is not refused for float rounding)
+    if (seconds + rowSeconds > maxSeconds * (1 + 1e-9) + 1e-6)
       throw new Error(`the MIDI export walks more than ${maxSeconds} seconds of music (maxSeconds; pattern loops and row delays played out, at order ${order} row ${row})`);
     if ((work += ticks * nCh) > maxWork)
       throw new Error(`the MIDI export walks more than ${maxWork} channel ticks (maxWork; ticks x ${nCh} channels, at order ${order} row ${row})`);
