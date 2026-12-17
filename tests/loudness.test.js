@@ -318,3 +318,23 @@ test('the cue CLI refuses what it does not take, and a silent cue is an outlier'
   const json = JSON.parse(run([silent, '--json']).stdout);
   assert.equal(json.cues[0].integrated, null, 'JSON has no −Infinity: null');
 });
+
+test('render.js keeps its stats line and adds the loudness line after it', async (t) => {
+  const { write } = cliFixture(t);
+  const file = write('tone.it', sineSong(64, 48));
+  const r = spawnSync(process.execPath, [RENDER_CLI, file, '--stats-only'], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  // The first two lines, byte for byte as before the loudness line existed.
+  const { frames, stats: { peak, rms, clipped }, left, right } = await renderModule(sineSong(64, 48), { rate: 48000, maxFrames: 48000 * 1800 });
+  const db = (v) => (20 * Math.log10(v || 1e-9)).toFixed(1);
+  const lines = r.stdout.split('\n');
+  assert.equal(lines[0], `${file}: ${(frames / 48000).toFixed(2)}s @ 48000Hz, ${frames} frames`);
+  assert.equal(lines[1], `peak ${peak.toFixed(3)} (${db(peak)} dBFS), rms ${rms.toFixed(4)} (${db(rms)} dBFS), clipped samples: ${clipped}`);
+  const m = measureLoudness([left, right], 48000);
+  assert.equal(lines[2], `loudness: integrated ${m.integrated.toFixed(1)} LUFS, short-term max ${m.shortTermMax.toFixed(1)} LUFS, true peak ${m.truePeak.toFixed(1)} dBTP`);
+  const skipped = spawnSync(process.execPath, [RENDER_CLI, file, '--stats-only', '--no-loudness'], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(skipped.stdout, lines.slice(0, 2).join('\n') + '\n', '--no-loudness prints what render printed before');
+  // Under 3 s: no short-term window, said so.
+  const short = spawnSync(process.execPath, [RENDER_CLI, write('short.it', sineSong(64, 8)), '--stats-only'], { encoding: 'utf8', timeout: 30000 });
+  assert.match(short.stdout, /^loudness: integrated -?\d+\.\d LUFS, short-term max -inf LUFS \(under 3 s\), true peak -?\d+\.\d dBTP$/m);
+});
