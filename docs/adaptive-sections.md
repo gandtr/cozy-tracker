@@ -72,7 +72,12 @@ that falls out of it ends the order.
   first frame is still on that row and `libopenmptRows(...).restarts` says the row's own jump leads
   back to it, the renderer reports the row as started again (`SectionScheduler#observe` with
   `restart`), and the order ends there: a one-row section hands over to a queued section at its
-  row end, exactly. A row like that which the clock cannot time (see above) is never seen to end.
+  row end, exactly. The destination follows libopenmpt (verified by rendering): a C past the
+  last row of the pattern it leads to goes to row 0 (B00 C01 on a one-row pattern restarts it),
+  and on one IT row a B cancels an SBx loop in an earlier channel (the row restarts at once, the
+  loop is not counted) while an SBx after the B loops first. An untimed row (a row delay, say)
+  just before such a row is stepped through frame by frame, so the clock times the row after it.
+  A self-jumping row which the clock cannot time itself is never seen to end.
 
 - **S00** (IT) repeats the channel's last non-zero S command, so S00 after SB1 is a loop and
   S00 after SE1 a row delay. The scheduler keeps that memory from the rows it sees play. After a
@@ -161,8 +166,9 @@ section's first, where the route changes the channel mutes or, after the last pa
   not modelled) is switched late and reported with `exact: false`.
 - A seek still resets the channels, so audition transition attacks.
 - A row that jumps to itself is seen to end only where the row clock times it: one with a row
-  delay, fine delay or tempo slide, under a tempo factor other than 1, or after the probe
-  diverged, restarts unseen, and a queued section waits until something moves the module.
+  delay, fine delay or tempo slide on that row itself, any row under a tempo factor other than 1,
+  or after the probe diverged, restarts unseen, and a queued section waits until something moves
+  the module (no change is made, so none is reported, exact or late).
 - The Godot wrapper (engines/godot) polls order/row once per frame, so a change lands on the
   first frame that sees the boundary, not on the boundary's own audio frame. An order ends there
   on a new order, or on the same order again from a lower row; a section start adopts the

@@ -216,3 +216,30 @@ test('row facts say which rows restart at their own position', async () => {
   assert.deepEqual(brief(renderSections(built.it, { sections: built.manifest.sections, loop: 'song', seconds: 2.5 * ROW / RATE })),
     [['song', 1, 0, 0, false, true], ['song', 2, 0, 0, false, true]]);
 });
+
+// Section a is pattern 0 (`channels`), b a two-row pattern after it.
+const twoSections = (rows, channels) => ({ bpm: 125, samples: [square],
+  patterns: [{ rows, channels }, { rows: 2, channels: [{ 0: note }] }], order: [0, 1], adaptive: { sections: { a: [0, 0], b: [1, 1] } } });
+
+test('self-jumping rows hand over where libopenmpt restarts them: clamped breaks, loops beside jumps, after untimed rows', async () => {
+  const cases = [
+    // B00 C01 on a one-row pattern: the break row is past the pattern, so libopenmpt goes to row 0.
+    ['break past the pattern', twoSections(1, [{ 0: { ...note, fx: 'B00' } }, { 0: { fx: 'C01' } }]), 1],
+    // SB0 on row 0; SBF, B00, C01 on row 1: the jump cancels the loop beside it, so row 1 restarts at once.
+    ['jump after a loop', twoSections(2, [{ 0: { ...note, fx: 'SB0' }, 1: { fx: 'SBF' } }, { 1: { fx: 'B00' } }, { 1: { fx: 'C01' } }]), 2],
+    // B00, C01, SB2: the loop goes back twice first (rows 0-1 three times), then row 1 restarts.
+    ['loop after a jump', twoSections(2, [{ 0: { ...note, fx: 'SB0' }, 1: { fx: 'B00' } }, { 1: { fx: 'C01' } }, { 1: { fx: 'SB2' } }]), 6],
+    // SE1 on row 0 (two rows long, untimed), then row 1 restarts itself (B00 C01).
+    ['after an untimed row', twoSections(2, [{ 0: { ...note, fx: 'SE1' }, 1: { fx: 'B00' } }, { 1: { fx: 'C01' } }]), 3],
+  ];
+  for (const [name, song, rows] of cases) {
+    const built = await buildHosted(song, { render: false });
+    assert.equal(built.ok, true, `${name}: ${JSON.stringify(built.errors)}`);
+    const r = await renderRoute(built.it, built.manifest, aThenB, { rate: RATE, maxFrames: 2 * RATE });
+    assert.deepEqual(r.stats.switches, [{ section: 'a', frame: 0 }, { section: 'b', frame: rows * ROW }], name);
+    assert.equal(r.stats.exact, true, name);
+    const sections = built.manifest.sections;
+    const started = renderSections(built.it, { sections, loop: 'a', plans: { 0: { sections, queue: ['b'], next: true } }, seconds: (rows + 0.5) * ROW / RATE });
+    assert.deepEqual(brief(started), [['b', rows, 1, 0, true, true]], name);
+  }
+});

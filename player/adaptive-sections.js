@@ -82,22 +82,39 @@ export function libopenmptRows(lib, mod) {
     const key = pattern * 65536 + row;
     let info = cache.get(key);
     if (info) return info;
-    let jump = false, loop = 0, irregular = false;
+    // IT: a position jump cancels an SBx loop in an earlier channel (libopenmpt jumps, it does
+    // not loop), and a later SBx loop goes back before the jump is taken.
+    let jump = false, loop = 0, sbLoop = 0, irregular = false;
     const sets = [], recall = [];
     for (let ch = 0; ch < channels; ch++) {
       const fx = command(pattern, row, ch, COMMAND_EFFECT);
       const param = command(pattern, row, ch, COMMAND_PARAMETER);
       const sub = param >> 4;
       if (fx === CMD_S3MCMDEX) (param ? sets.push([ch, param]) : recall.push(ch));
-      if (fx === CMD_POSITIONJUMP || fx === CMD_PATTERNBREAK) jump = true;
-      else if ((fx === CMD_S3MCMDEX && sub === 0xB) || (fx === CMD_MODCMDEX && sub === 0x6)) loop = Math.max(loop, param & 15);
+      if (fx === CMD_POSITIONJUMP || fx === CMD_PATTERNBREAK) { jump = true; if (fx === CMD_POSITIONJUMP) sbLoop = 0; }
+      else if (fx === CMD_S3MCMDEX && sub === 0xB) sbLoop = Math.max(sbLoop, param & 15);
+      else if (fx === CMD_MODCMDEX && sub === 0x6) loop = Math.max(loop, param & 15);
       if ((fx === CMD_S3MCMDEX && param && (sub === 0xE || sub === 0x6)) || (fx === CMD_MODCMDEX && sub === 0xE) ||
           (fx === CMD_TEMPO && param < 0x20)) irregular = true;
     }
-    info = { last: row >= rowsOf(pattern) - 1, jump, loop, irregular };
+    info = { last: row >= rowsOf(pattern) - 1, jump, loop: Math.max(loop, sbLoop), irregular };
     if (recalls) Object.assign(info, { sets, recall });
     cache.set(key, info);
     return info;
+  };
+
+  // Where a row's own position jump and pattern break lead, [order, row], or null for neither.
+  // A break past the last row of the pattern it leads to goes to row 0, as libopenmpt does.
+  const flow = (order, row, pattern = patternOf(order)) => {
+    let to = null, at = null;
+    for (let ch = 0; ch < channels; ch++) {
+      const fx = command(pattern, row, ch, COMMAND_EFFECT);
+      if (fx === CMD_POSITIONJUMP) to = command(pattern, row, ch, COMMAND_PARAMETER);
+      else if (fx === CMD_PATTERNBREAK) at = command(pattern, row, ch, COMMAND_PARAMETER);
+    }
+    if (to === null && at === null) return null;
+    const target = to ?? order + 1;
+    return [target, at !== null && target < orders && at < rowsOf(patternOf(target)) ? at : 0];
   };
 
   // The S memory at the first entry to each order on the song's path from its start.
@@ -108,18 +125,12 @@ export function libopenmptRows(lib, mod) {
     while (o < orders && !seen.has(o * 65536 + r)) {
       seen.add(o * 65536 + r);
       const pattern = patternOf(o), rows = rowsOf(pattern);
-      if (r >= rows) { o++; r = 0; continue; } // a separator, or a break past the pattern's end
+      if (r >= rows) { o++; r = 0; continue; } // a separator
       if (!entries.has(o)) entries.set(o, { row: r, memory: new Map(memory) });
       let next = null;
       for (; r < rows && !next; r++) {
-        let to = null, at = null;
         for (const [ch, param] of facts(pattern, r).sets) memory.set(ch, param);
-        for (let ch = 0; ch < channels; ch++) {
-          const fx = command(pattern, r, ch, COMMAND_EFFECT);
-          if (fx === CMD_POSITIONJUMP) to = command(pattern, r, ch, COMMAND_PARAMETER);
-          else if (fx === CMD_PATTERNBREAK) at = command(pattern, r, ch, COMMAND_PARAMETER);
-        }
-        if (to !== null || at !== null) next = [to ?? o + 1, at ?? 0];
+        next = flow(o, r, pattern);
       }
       [o, r] = next ?? [o + 1, 0];
     }
@@ -132,15 +143,9 @@ export function libopenmptRows(lib, mod) {
    * one-order song wrapping. Its position then never changes, so only the row clock sees it end.
    */
   rowInfo.restarts = (order, row) => {
-    const pattern = patternOf(order), rows = rowsOf(pattern);
-    let to = null, at = null;
-    for (let ch = 0; ch < channels; ch++) {
-      const fx = command(pattern, row, ch, COMMAND_EFFECT);
-      if (fx === CMD_POSITIONJUMP) to = command(pattern, row, ch, COMMAND_PARAMETER);
-      else if (fx === CMD_PATTERNBREAK) at = command(pattern, row, ch, COMMAND_PARAMETER);
-    }
-    if (to === null && at === null) return orders === 1 && rows === 1;
-    return (to ?? (order + 1) % orders) === order && (at ?? 0) === row;
+    const next = flow(order, row);
+    if (!next) return orders === 1 && rowsOf(patternOf(order)) === 1;
+    return (next[0] < orders ? next[0] : 0) === order && next[1] === row;
   };
   /** The S memory (channel -> param) libopenmpt has on arriving at order/row by a seek. */
   rowInfo.memoryAt = (order, row) => {
@@ -412,7 +417,7 @@ export class SectionRenderer {
         if (!same(position(lib, this.mod), pos)) this._late(base, started); // the row ended early
         continue;
       }
-      if (this.rowEnd === this.now || (this.rowEnd === null && scheduler.exact)) {
+      if (this.rowEnd === this.now || (this.rowEnd === null && (scheduler.exact || this._beforeRestart(pos)))) {
         // A prediction is only as good as the probe: check it is in step before using one.
         if (!this._synced(pos)) {
           this.diverged = true;
@@ -495,6 +500,13 @@ export class SectionRenderer {
     const { lib, mod, probe, rate } = this;
     if (!lib._openmpt_module_get_position_seconds) return false;
     return Math.abs(lib._openmpt_module_get_position_seconds(mod) - lib._openmpt_module_get_position_seconds(probe)) * rate < 0.5;
+  }
+
+  // An untimed row before a row that jumps to itself: the probe steps through it to find where
+  // it ends, so the clock can time the next row and see it start again.
+  _beforeRestart(pos) {
+    const info = this.scheduler.info(pos.order, pos.row);
+    return this.tempoFactor === 1 && !info.last && !info.jump && !!this.scheduler.rowInfo.restarts?.(pos.order, pos.row + 1);
   }
 
   // Frame the playing row ends on, or null when the clock cannot time it.
