@@ -13,10 +13,14 @@
  * extension's own render settings) is reported as unknown.
  */
 import { loadLib, setCtl } from './render-core.js';
+import { libopenmptRows } from '../player/adaptive-sections.js';
 
 export const WRAPPER = 'engines/godot/cozy_adaptive.gd';
 export const README = 'engines/godot/README.md';
 export const DEFAULT_FPS = 60;
+
+/** A test seam: `beforeProfile`, when set, is called as the profile starts (tests make it throw). */
+export const godotHooks = { beforeProfile: null };
 
 /**
  * The rules the profile evaluates: an id, what it reports, the wrapper lines it follows from (and
@@ -191,7 +195,7 @@ export function godotSection(name, [first, last], pass, { rate, fps }) {
     }
     // unseen-wrap: the module comes round to where the last poll was, at a row no lower
     const pass_ = tl.at(-1).frame - tl[0].frame;
-    const longest = Math.max(...rowsOut.map((r) => r.frames));
+    const longest = rowsOut.reduce((n, r) => Math.max(n, r.frames), 0);
     if (adopted && !wrapInvisible && poll > pass_ - longest) {
       find('unseen-wrap', 'warn', `section "${name}": a pass lasts ${ms(pass_, rate)} ms and its longest row ${ms(longest, rate)} ms; at ${fps} fps (${ms(poll, rate)} ms) ` +
         'the poll can come back round to the order it saw at a row no lower, so the wrap is not seen and a change requested there waits another pass');
@@ -281,6 +285,66 @@ export function seekVoiceFindings(starts) {
   return out;
 }
 
+/**
+ * Every row of every section whose own jump leads back to the same order and row (the web
+ * scheduler's `restarts` fact, libopenmptRows in player/adaptive-sections.js), whether or not a
+ * pass from the section's first row plays it: { [section]: [{ order, row }] }. Such a row never
+ * changes the position the wrapper polls, so it never sees the row end.
+ */
+export async function selfJumpRows(bytes, sections) {
+  const lib = await loadLib();
+  const ptr = lib._malloc(bytes.length);
+  lib.HEAPU8.set(bytes, ptr);
+  const mod = lib._openmpt_module_create_from_memory2(ptr, bytes.length, 0, 0, 0, 0, 0, 0, 0);
+  lib._free(ptr);
+  if (!mod) throw new Error('libopenmpt could not load the module');
+  try {
+    const rowInfo = libopenmptRows(lib, mod);
+    const out = {};
+    for (const [name, [first, last]] of Object.entries(sections)) {
+      const list = [];
+      for (let o = first; o <= last; o++) {
+        const rows = lib._openmpt_module_get_pattern_num_rows(mod, lib._openmpt_module_get_order_pattern(mod, o));
+        for (let r = 0; r < rows; r++) if (rowInfo.restarts(o, r)) list.push({ order: o, row: r });
+      }
+      out[name] = list;
+    }
+    return out;
+  } finally {
+    lib._openmpt_module_destroy(mod);
+  }
+}
+
+/**
+ * invisible-end findings for the rows selfJumpRows found that the section's pass did not report:
+ * `played` is the set of "order:row" the pass played. Adds them to entry.invisibleEnds.
+ */
+export function selfJumpFindings(name, list, entry, played) {
+  const out = [];
+  entry.invisibleEnds ??= [];
+  for (const { order, row } of list) {
+    if (entry.invisibleEnds.some((e) => e.order === order && e.from === row && e.to === row)) continue;
+    const reached = played.has(`${order}:${row}`);
+    entry.invisibleEnds.push({ order, from: row, to: row, times: 0, wrap: false, reachedByRender: reached });
+    out.push({ severity: 'warn', check: 'godot', rule: 'invisible-end', section: name, order, row,
+      message: `section "${name}": ${at(order, row)} jumps to itself (its own position jump and break lead back to it)` +
+        `${reached ? '' : ', reached only by a jump (the pass from the section\'s first row never plays it)'}: the poll can never see it end, ` +
+        'so once the module is there (the wrapper adopts an arrival at row 0 or 1 of a section\'s first order without a seek) no queued transition starts; ' +
+        'only transition_to(name, "", true) moves it' });
+  }
+  return out;
+}
+
+/** The runtime entry of a profile that failed: one failed check, and the reason. */
+export function godotFailure(fps, error) {
+  return {
+    name: 'godot', fps, frameMs: Math.round((1000 / fps) * 10) / 10, wrapper: WRAPPER, runInGodot: false, error: String(error?.message ?? error),
+    rules: [], sections: [],
+    findings: [{ severity: 'fail', check: 'godot', rule: 'profile', message: `godot profile failed: ${error?.message ?? error}` }],
+    unknowns: [...UNKNOWNS], summary: { failed: 1, warnings: 0, notes: 0, renderedSeconds: 0 },
+  };
+}
+
 /** The text report's Godot section. */
 export function formatGodot(rt, width) {
   const lines = [];
@@ -292,10 +356,10 @@ export function formatGodot(rt, width) {
       `a change up to ${s.latency.ms} ms + mix block late (${s.latency.rowsAtFastest} rows at its fastest)  wrap ${s.wrap ?? 'not reached'}` +
       `${s.seekStart && s.seekStart.maxDiff >= 0.001 ? `  start after a seek differs by ${s.seekStart.maxDiff}` : ''}`);
   }
-  lines.push(`  rules checked: ${rt.rules.map((r) => r.id).join(', ')}`);
+  lines.push(`  rules checked: ${rt.rules.length ? rt.rules.map((r) => r.id).join(', ') : 'none (the profile failed)'}`);
   lines.push('  findings:');
   if (!rt.findings.length) lines.push('    none');
-  for (const f of rt.findings) lines.push(`    ${f.severity === 'warn' ? 'WARN' : 'note'}  ${f.message}`);
-  lines.push(`  godot: warnings ${rt.summary.warnings}, notes ${rt.summary.notes}; unknown: the audio server's mix block, the output latency, the game's real frame rate (docs/adaptive-check.md)`);
+  for (const f of rt.findings) lines.push(`    ${{ fail: 'FAIL', warn: 'WARN', note: 'note' }[f.severity]}  ${f.message}`);
+  lines.push(`  godot: ${rt.summary.failed ? `failed ${rt.summary.failed}, ` : ''}warnings ${rt.summary.warnings}, notes ${rt.summary.notes}; unknown: the audio server's mix block, the output latency, the game's real frame rate (docs/adaptive-check.md)`);
   return lines;
 }

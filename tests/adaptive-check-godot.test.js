@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkAdaptive, formatReport, InputError } from '../tools/adaptive-check.js';
-import { GODOT_RULES } from '../tools/adaptive-godot.js';
+import { GODOT_RULES, godotHooks } from '../tools/adaptive-godot.js';
 
 const TOOL = fileURLToPath(new URL('../tools/adaptive-check.js', import.meta.url));
 const tone = { name: 'tone', synth: { wave: 'sine' } };
@@ -171,7 +171,7 @@ test('the JSON shape, and the text report\'s heading and footer', async () => {
   for (const rule of r.runtime.rules) assert.deepEqual(Object.keys(rule).filter((k) => k !== 'readmeLines'), ['id', 'title', 'wrapperLines', 'threshold', 'severity', 'findings']);
   for (const f of r.runtime.findings) assert.ok(['warn', 'note'].includes(f.severity) && f.check === 'godot' && f.rule);
   assert.ok(r.runtime.unknowns.some((u) => /mix block/.test(u)));
-  assert.deepEqual(Object.keys(r.runtime.summary), ['warnings', 'notes', 'renderedSeconds']);
+  assert.deepEqual(Object.keys(r.runtime.summary), ['failed', 'warnings', 'notes', 'renderedSeconds']);
   assert.deepEqual(Object.keys(r.runtime.sections[0]), ['section', 'measured', 'ended', 'wrap', 'rows', 'shortestRow', 'rowsUnderFrame', 'latency',
     'firstOrderMs', 'lastOrderMs', 'rows01Ms', 'invisibleEnds', 'loopBacks', 'seekStart']);
   const text = formatReport(r);
@@ -236,4 +236,56 @@ test('the cited wrapper and README lines still say what the rules follow from', 
   assert.match(readme.slice(96, 104).join(' '), /an SBx loop back to an earlier row/);
   assert.match(readme.slice(105, 112).join(' '), /A row that jumps to itself is invisible to the poll/);
   assert.match(readme.slice(52, 59).join(' '), /sync_samples = false/);
+});
+
+test('invisible-end, found without rendering: a row that jumps to itself which only a jump reaches', async () => {
+  // explore's last row jumps to combat's O1 R1 (B01 C01); O1 R1 jumps to itself (B01 C01), and the
+  // pass from combat's row 0 never plays it (row 0 breaks to O2 with C00)
+  const s = song([
+    { rows: 4, channels: [{ 0: note(), 3: { vol: 'v00' } }, { 3: { fx: 'B01' } }, { 3: { fx: 'C01' } }] },
+    { rows: 2, channels: [{ 0: note() }, { 0: { fx: 'C00' }, 1: { fx: 'B01' } }, { 1: { fx: 'C01' } }] },
+    plain(),
+  ], { explore: [0, 0], combat: [1, 2] });
+  const r = await godot(s);
+  const f = r.runtime.findings.filter((x) => x.rule === 'invisible-end');
+  assert.equal(f.length, 1, JSON.stringify(f));
+  assert.equal(f[0].section, 'combat');
+  assert.equal(f[0].severity, 'warn');
+  assert.match(f[0].message, /O1 R1 jumps to itself .*reached only by a jump/);
+  const combat = r.runtime.sections.find((x) => x.section === 'combat');
+  assert.deepEqual(combat.invisibleEnds, [{ order: 1, from: 1, to: 1, times: 0, wrap: false, reachedByRender: false }]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-trap-'));
+  try {
+    const file = path.join(dir, 'song.json');
+    fs.writeFileSync(file, JSON.stringify(s));
+    const strict = spawnSync(process.execPath, [TOOL, file, '--runtime', 'godot', '--strict'], { encoding: 'utf8' });
+    assert.equal(strict.status, 1, '--strict fails the song that traps the wrapper');
+    assert.match(strict.stdout, /WARN {2}section "combat": O1 R1 jumps to itself/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a long section: 131,072 rows in one pass, and the profile completes', async () => {
+  // 256 orders of 512 rows at speed 1, tempo 255 (9.8 ms rows): 1284 s in one pass
+  const patterns = [{ rows: 512, channels: [{ 0: note() }] }];
+  const s = { title: 'long', bpm: 255, ticks: 1, samples: [tone], patterns, order: Array(256).fill(0), adaptive: { sections: { all: [0, 255] } } };
+  const r = await checkAdaptive(s, { runtime: 'godot', maxPassSeconds: 1400 });
+  assert.equal(r.runtime.error, undefined, r.runtime.error);
+  assert.equal(r.runtime.summary.failed, 0);
+  assert.equal(r.runtime.sections[0].rows, 131072);
+  assert.ok(r.runtime.findings.some((f) => f.rule === 'short-row'));
+});
+
+test('a failure inside the profile keeps the web result and is a failed check', async () => {
+  const s = song([plain(), plain()], { a: [0, 1] });
+  const webOnly = await checkAdaptive(s);
+  godotHooks.beforeProfile = () => { throw new Error('boom'); };
+  let r;
+  try { r = await godot(s); } finally { godotHooks.beforeProfile = null; }
+  assert.equal(web(r), web(webOnly));
+  assert.equal(r.runtime.summary.failed, 1);
+  assert.equal(r.runtime.error, 'boom');
+  assert.deepEqual(r.runtime.findings.map((f) => [f.severity, f.message]), [['fail', 'godot profile failed: boom']]);
+  assert.match(formatReport(r), /FAIL {2}godot profile failed: boom/);
 });

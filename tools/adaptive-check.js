@@ -28,7 +28,8 @@ import { resolveSample, ROOT } from './resolve-sample.js';
 import { assertSong } from './validate-song.js';
 import { itToSong } from './it2json.js';
 import { isMain, outputClash, songSampleFiles, parseCli, usageError } from './cli.js';
-import { GODOT_RULES, UNKNOWNS, DEFAULT_FPS, WRAPPER, recordRows, godotSection, seekStarts, seekVoiceFindings, formatGodot } from './adaptive-godot.js';
+import { GODOT_RULES, UNKNOWNS, DEFAULT_FPS, WRAPPER, godotHooks, recordRows, godotSection, seekStarts, seekVoiceFindings, selfJumpRows, selfJumpFindings,
+  godotFailure, formatGodot } from './adaptive-godot.js';
 
 const QUANTUM = 128; // the AudioWorklet render quantum, as the worklet and renderRoute render
 
@@ -412,12 +413,12 @@ export async function checkAdaptive(input, options = {}) {
         if (rows) godotPasses.set(name, { rows, ended, wrapSeek: pass.wrapSeek, firstOrderSeconds: pass.ends.length ? pass.ends[0].frame / rate : null });
         const marks = [0, ...pass.ends.map((e) => e.frame)];
         const secs = pass.ends.map((e, i) => (e.frame - marks[i]) / rate);
-        const done = secs.length ? Math.max(...secs) : 0;
+        const done = secs.reduce((a, b) => Math.max(a, b), 0);
         const open = ended ? null : (pass.audio.frames - marks.at(-1)) / rate;
         const worst = ended ? done : Math.max(done, open);
         const exact = pass.ends.every((e) => e.exact);
         timing.push({ section: name, ended, measured: ended, orders: secs.length, distinctOrders: new Set(pass.ends.map((e) => e.order)).size,
-          shortest: secs.length ? round(Math.min(...secs)) : null, mean: secs.length ? round(secs.reduce((a, b) => a + b, 0) / secs.length) : null,
+          shortest: secs.length ? round(secs.reduce((a, b) => Math.min(a, b), Infinity)) : null, mean: secs.length ? round(secs.reduce((a, b) => a + b, 0) / secs.length) : null,
           longest: ended ? round(done) : null, atLeast: ended ? null : round(worst), openSeconds: ended ? null : round(open),
           passSeconds: ended ? round(pass.endFrame / rate) : null, stoppedSeconds: ended ? null : stoppedAt, exact, orderSeconds: secs.map((x) => round(x)) });
         if (!exact) find('warn', 'wait', `section "${name}": some order ends were found late (the probe could not follow the module), so its order times are approximate`, { section: name });
@@ -536,7 +537,11 @@ export async function checkAdaptive(input, options = {}) {
   if (!checked) find('fail', 'summary', 'no check ran: nothing was rendered, so nothing about this song is known');
   const failed = findings.filter((f) => f.severity === 'fail').length;
   const warnings = findings.filter((f) => f.severity === 'warn').length;
-  const runtime = godot ? await godotProfile({ bytes, manifest, names, godotPasses, rate, fps: t.fps }) : null;
+  // A failure inside the profile is its own failed check: the web result above is kept whole.
+  let runtime = null;
+  if (godot) {
+    try { runtime = await godotProfile({ bytes, manifest, names, godotPasses, rate, fps: t.fps }); } catch (e) { runtime = godotFailure(t.fps, e); }
+  }
   return {
     title, rate, thresholds: { silenceDb: t.silenceDb, jumpDb: t.jumpDb, seamMs: t.seamMs, clickMin: t.clickMin, clickRatio: t.clickRatio,
       maxWait: t.maxWait, maxSeconds: t.maxSeconds, maxWallSeconds: t.maxWallSeconds, maxPassSeconds: t.maxPassSeconds },
@@ -560,19 +565,28 @@ export async function checkAdaptive(input, options = {}) {
  * Its findings stay here, apart from the web checks' findings and summary.
  */
 async function godotProfile({ bytes, manifest, names, godotPasses, rate, fps }) {
+  godotHooks.beforeProfile?.();
   const sections = [], found = [];
+  const add = (list) => { for (const f of list) found.push(f); };
+  const selfJumps = await selfJumpRows(bytes, Object.fromEntries(names.map((n) => [n, manifest.sections[n]])));
   for (const name of names) {
     const pass = godotPasses.get(name);
-    if (!pass) { sections.push({ section: name, measured: false }); continue; }
-    const { entry, findings: f } = godotSection(name, manifest.sections[name], pass, { rate, fps });
+    let entry = { section: name, measured: false };
+    if (pass) {
+      const result = godotSection(name, manifest.sections[name], pass, { rate, fps });
+      entry = result.entry;
+      add(result.findings);
+    }
+    const played = new Set();
+    for (const x of pass?.rows ?? []) played.add(`${x.order}:${x.row}`);
+    add(selfJumpFindings(name, selfJumps[name] ?? [], entry, played));
     sections.push(entry);
-    found.push(...f);
   }
   const firstOrders = Object.fromEntries([...godotPasses].map(([n, p]) => [n, p.firstOrderSeconds]));
   const measured = Object.fromEntries(names.filter((n) => godotPasses.has(n)).map((n) => [n, manifest.sections[n]]));
   const { starts, rendered } = await seekStarts(bytes, measured, firstOrders, rate);
   for (const s of sections) if (Object.hasOwn(starts, s.section)) s.seekStart = starts[s.section];
-  found.push(...seekVoiceFindings(starts));
+  add(seekVoiceFindings(starts));
   const frameMs = round(1000 / fps, 1);
   if (sections.some((s) => s.measured)) {
     found.push({ severity: 'note', check: 'godot', rule: 'latency', message: `every change lands up to ${frameMs} ms (one frame at ${fps} fps) after its order boundary, ` +
@@ -585,7 +599,7 @@ async function godotProfile({ bytes, manifest, names, godotPasses, rate, fps }) 
     rules: GODOT_RULES.map((r) => ({ id: r.id, title: r.title, wrapperLines: r.lines, ...(r.readme ? { readmeLines: r.readme } : {}), threshold: r.threshold, severity: r.severity,
       findings: found.filter((f) => f.rule === r.id).length })),
     sections, findings: found, unknowns: [...UNKNOWNS],
-    summary: { warnings: found.filter((f) => f.severity === 'warn').length, notes: found.filter((f) => f.severity === 'note').length, renderedSeconds: round(rendered, 1) },
+    summary: { failed: 0, warnings: found.filter((f) => f.severity === 'warn').length, notes: found.filter((f) => f.severity === 'note').length, renderedSeconds: round(rendered, 1) },
   };
 }
 
@@ -682,7 +696,7 @@ export function formatReport(r, { source } = {}) {
   lines.push('');
   const s = r.summary;
   if (r.runtime) {
-    lines.push(...formatGodot(r.runtime, width));
+    for (const line of formatGodot(r.runtime, width)) lines.push(line);
     lines.push('');
   }
   lines.push(`summary: checked ${s.checked}, failed ${s.failed}, warnings ${s.warnings}, notes ${s.notes}, skipped ${s.skipped}; ` +
@@ -779,7 +793,7 @@ async function main() {
   }
   // Set the status and let the process end: process.exit() right after a large write to a pipe
   // can cut the output short.
-  process.exitCode = result.summary.failed || (v.strict && (result.summary.warnings || result.runtime?.summary.warnings)) ? 1 : 0;
+  process.exitCode = result.summary.failed || result.runtime?.summary.failed || (v.strict && (result.summary.warnings || result.runtime?.summary.warnings)) ? 1 : 0;
 }
 
 if (isMain(import.meta.url)) await main();

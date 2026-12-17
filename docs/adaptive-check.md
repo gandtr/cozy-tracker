@@ -267,7 +267,7 @@ the JSON's `shortestRow.exact` says which. `P` is one poll interval, `1 / fps`.
 | `short-last-order` | warning | 276, 298 | the last order shorter than `P`, in a section the module loops by its own jump | the wrapper can miss the section's end: a via route's next section waits another pass, `section_changed` does not fire |
 | `unseen-wrap` | warning | 276-285 | a section the module loops by its own jump whose pass, less its longest row, is shorter than `P` | the poll can come back round to the order it saw at a row no lower: the wrap is not seen |
 | `adopt-window` | warning (note when the section's own wrap is a seek) | 250-259 | rows 0 and 1 of the section's first order shorter than `P` together | an arrival seen at row 2 or later is re-seeked to row 0: what played plays again |
-| `invisible-end` | warning | 277-283; README 106-112 | an order end on which the order stays and the row does not go down | a self-jumping row or a jump forward in the same order: never seen; a queued change waits (never starts, when the section has no boundary the poll can see) |
+| `invisible-end` | warning | 277-283; README 106-112 | an order end on which the order stays and the row does not go down; and, without rendering, every row of a section whose own jump leads back to it (the web scheduler's `restarts` fact) | a self-jumping row or a jump forward in the same order: never seen; a queued change waits (never starts, when the section has no boundary the poll can see). A self-jumping row the pass from row 0 never plays is reported "reached only by a jump": a jump from another section can land the module there (the wrapper adopts row 0 or 1 of a first order), and it stays |
 | `pattern-loop` | warning | 277-283, 298; README 97-104 | a row going back in an order without an order end (the web scheduler counted a loop) | a queued request can fire mid-order; on the section's last order the wrapper seeks back to the section's first order instead of playing the loop |
 | `adopt-row-1` | note | 254-259 | the module arriving by itself at row 1 of the section's first order | the web runtime seeks to row 0; the wrapper adopts row 1 |
 | `seek-voices` | note | 32-34, 94-95, 106-108; README 53-59 | the section's first order (at most 4 s) after a seek differing by 0.001 or more between sample sync on and off | rendered both ways with this repository's libopenmpt, every channel sounding: the most the two differ, and the RMS of the difference |
@@ -286,7 +286,9 @@ arrives at by a jump keeps the speed the order before set, which can differ.
 `adopted` or `seek`, `shortestRow`, `rowsUnderFrame`, `latency`, `firstOrderMs`, `lastOrderMs`,
 `rows01Ms`, `invisibleEnds`, `loopBacks`, `seekStart`), `findings` (`severity`, `check: "godot"`,
 `rule`, `message`), `unknowns`, and `summary` (`warnings`, `notes`, `renderedSeconds` for the
-seek renders). The web `findings` and `summary` do not include the profile's.
+seek renders). The web `findings` and `summary` do not include the profile's. If the profile itself
+fails, the web result is kept whole and `runtime` carries `error` and one failed check
+(`godot profile failed: <reason>`), which makes the exit status 1.
 
 ### Unknowns
 
