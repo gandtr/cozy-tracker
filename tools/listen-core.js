@@ -14,6 +14,9 @@ import { assertSong } from './validate-song.js';
 import { manifestOf } from './hosted/adaptive.js';
 import { compileSid } from './sid-compile.js';
 import { readDriver } from './json2sid.js';
+import { readWav } from './wav.js';
+import { applySampleDef } from './sample-overrides.js';
+import { canonical } from './song-diff-core.js';
 
 /** The keys of a ledger line, in the order they are written. */
 export const LEDGER_KEYS = Object.freeze(['song', 'build', 'what', 'verdict', 'note', 'by', 'at', 'commit']);
@@ -29,11 +32,24 @@ const HASH = /^[0-9a-f]{64}$/;
 export const isSong = (v) => object(v) && (object(v.sid) || (Array.isArray(v.patterns) && Array.isArray(v.order)));
 
 /**
+ * The build identity: the SHA-256 of everything that decides what is played. The module bytes,
+ * and for an adaptive song (or a module with a .cozy.json beside it) the manifest in canonical
+ * form (sorted keys), since its sections, layers and loop decide what a game plays.
+ */
+export function buildHash(bytes, manifest = null) {
+  const h = crypto.createHash('sha256').update(bytes);
+  if (manifest != null) h.update('\0cozy-manifest\0').update(canonical(manifest));
+  return h.digest('hex');
+}
+
+/**
  * Compiles a song object as json2it (or json2sid, for a song with a `sid` object) does, without
  * writing anything: { kind: 'it' | 'sid', bytes, manifest (the adaptive manifest or null), build
- * (the SHA-256 of the bytes) }. Throws with the validator's or compiler's message.
+ * (buildHash) }. `readSample(path)`, when given, supplies the bytes of each `file` sample (a
+ * path relative to the repository root) instead of the working tree. Throws with the validator's
+ * or compiler's message.
  */
-export function compileSong(song) {
+export function compileSong(song, { readSample = null } = {}) {
   const copy = structuredClone(song);
   if (object(copy.sid)) {
     const { psid } = compileSid(copy, { driver: readDriver() });
@@ -42,10 +58,12 @@ export function compileSong(song) {
   }
   assertSong(copy);
   const manifest = manifestOf(copy);
-  const compiled = { ...copy, samples: (copy.samples ?? []).map(resolveSample) };
+  const sample = (def) => (readSample && def.file
+    ? applySampleDef({ name: path.basename(def.file), ...readWav(readSample(def.file)) }, def) : resolveSample(def));
+  const compiled = { ...copy, samples: (copy.samples ?? []).map(sample) };
   assertSong(compiled);
   const bytes = new Uint8Array(itwriter(compiled));
-  return { kind: 'it', bytes, manifest, build: sha256(bytes) };
+  return { kind: 'it', bytes, manifest, build: buildHash(bytes, manifest) };
 }
 
 /** The sidecar manifest beside a module (`x.it` → `x.cozy.json`), parsed, or null when there is none. */
@@ -69,7 +87,8 @@ export function buildOf(file) {
   if (!MODULE_EXT.test(file)) throw new Error(`${file}: expected a song .json or a module (.it, .xm, .s3m, .mod, .mptm, .sid)`);
   const bytes = new Uint8Array(fs.readFileSync(file));
   const kind = /\.sid$/i.test(file) ? 'sid' : 'module';
-  return { kind, bytes, manifest: kind === 'sid' ? null : sidecarOf(file)?.manifest ?? null, build: sha256(bytes), song: null, source: 'module' };
+  const manifest = kind === 'sid' ? null : sidecarOf(file)?.manifest ?? null;
+  return { kind, bytes, manifest, build: buildHash(bytes, manifest), song: null, source: 'module' };
 }
 
 // ---------------------------------------------------------------- what
@@ -185,6 +204,10 @@ const git = (dir, args) => {
 export const gitHead = (dir) => git(dir, ['rev-parse', '--short', 'HEAD'])?.trim() || null;
 /** `git config user.name` there, or null. */
 export const gitUserName = (dir) => git(dir, ['config', 'user.name'])?.trim() || null;
+/** The top folder of the git work tree that holds `dir`, or null. */
+export const gitTop = (dir) => git(dir, ['rev-parse', '--show-toplevel'])?.trim() || null;
+/** A function reading a file (relative to `top`, a work tree's top folder) at revision `rev` as bytes; it throws when git has none. */
+export const gitReader = (top, rev) => (rel) => execFileSync('git', ['-C', top, 'show', `${rev}:${rel.split(path.sep).join('/')}`], { stdio: ['ignore', 'pipe', 'pipe'] });
 /** The text of `file` at revision `rev` (resolved by git, so `HEAD~1` works), or null. */
 export function gitShow(file, rev) {
   const dir = path.dirname(path.resolve(file));

@@ -7,10 +7,10 @@
 
 /**
  * The verdict file the page saves, from its form state. Pure: the page and the tests call it.
- * `meta` is { song, build }; `items` is [{ what, choice: 'ok' | 'issue' | null, note }] in page
- * order; `at` (optional) is stamped on every verdict. An excerpt with no choice is left out, and
+ * `meta` is { song, build, review? (the review folder) }; `items` is [{ what, choice: 'ok' | 'issue'
+ * | null, note, files? (the excerpt's files) }] in page order; `at` (optional) is stamped on every verdict. An excerpt with no choice is left out, and
  * listed in `unanswered`, even when it has a note.
- * @returns {{ file: { format, version, song, build, verdicts: { what, verdict, note, at? }[] }, unanswered: string[] }}
+ * @returns {{ file: { format, version, song, build, review?, verdicts: { what, verdict, note, at?, files? }[] }, unanswered: string[] }}
  */
 export function verdictsFrom(meta, items, at = null) {
   const verdicts = [], unanswered = [];
@@ -18,10 +18,13 @@ export function verdictsFrom(meta, items, at = null) {
     if (item.choice === 'ok' || item.choice === 'issue') {
       const v = { what: item.what, verdict: item.choice, note: String(item.note ?? '').trim() };
       if (at) v.at = at;
+      if (item.files?.length) v.files = item.files;
       verdicts.push(v);
     } else unanswered.push(item.what);
   }
-  return { file: { format: 'cozy-listen-verdicts', version: 1, song: meta.song, build: meta.build, verdicts }, unanswered };
+  const file = { format: 'cozy-listen-verdicts', version: 1, song: meta.song, build: meta.build };
+  if (meta.review) file.review = meta.review;
+  return { file: { ...file, verdicts }, unanswered };
 }
 
 // The page's behaviour, run in the browser as `wire(document, META)`. Kept free of anything from
@@ -58,6 +61,7 @@ function wire(doc, meta) {
       what: f.dataset.what,
       choice: f.querySelector('input[type="radio"]:checked')?.value ?? null,
       note: f.querySelector('textarea').value,
+      files: (f.dataset.files || '').split(' ').filter(Boolean),
     }));
     const { file, unanswered } = verdictsFrom(meta, items, new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'));
     if (!file.verdicts.length) { status.textContent = 'Nothing to save: choose OK or Issue for at least one excerpt.'; return; }
@@ -105,7 +109,7 @@ ${x.diffLine ? `<p class="diff"><code>${esc(x.diffLine)}</code></p>\n` : ''}<p>B
 <h2 id="${id}-h">${esc(x.title)}</h2>
 <p class="detail">${esc(x.detail)}</p>
 ${body}
-<fieldset data-what="${esc(x.what)}"><legend>Your verdict on: ${esc(x.title)}</legend>
+<fieldset data-what="${esc(x.what)}" data-files="${esc(x.files.map((f) => f.file).join(' '))}"><legend>Your verdict on: ${esc(x.title)}</legend>
 <label><input type="radio" name="${id}-v" value="ok"> OK</label>
 <label><input type="radio" name="${id}-v" value="issue"> Issue</label>
 <label class="note" for="${id}-n">Note (optional)</label>
@@ -145,7 +149,7 @@ button { font: inherit; color: var(--bg); background: var(--accent); border: 0; 
  * [{ what, title, reason, seconds }]. Deterministic: no dates or times.
  */
 export function pageHtml(meta, excerpts, leftOut) {
-  const META = JSON.stringify({ song: meta.song, build: meta.build }).replace(/</g, '\\u003c');
+  const META = JSON.stringify({ song: meta.song, build: meta.build, ...(meta.review ? { review: meta.review } : {}) }).replace(/</g, '\\u003c');
   const facts = [
     ['Song', `<code>${esc(meta.song)}</code>`],
     ['Build', `<code>${esc(meta.build)}</code> (SHA-256 of the compiled ${esc(meta.kind)} module: the build you hear)`],

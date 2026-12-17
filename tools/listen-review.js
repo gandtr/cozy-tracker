@@ -21,6 +21,8 @@ export const DEFAULTS = Object.freeze({ maxSeconds: 600, maxWallSeconds: 120, le
 const MAX_PASS_SECONDS = 300;
 /** A before or after excerpt is cut at this length. */
 const MAX_CHANGE_SECONDS = 30;
+/** What is offered of a start section that never finishes a pass. */
+const PARTIAL_SECONDS = 30;
 
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'x';
@@ -83,7 +85,7 @@ function estimateSeconds(song, first, last) {
  * `diff`: diffSongs(old.song, song) or null. Returns { excerpts, leftOut, notes, seconds }.
  */
 export async function renderReview(input, { old = null, diff = null, maxSeconds = DEFAULTS.maxSeconds, maxWallSeconds = DEFAULTS.maxWallSeconds,
-  levelMatch: match = DEFAULTS.levelMatch, write, encode } = {}) {
+  levelMatch: match = DEFAULTS.levelMatch, prefix = '', write, encode } = {}) {
   const begun = performance.now();
   const remaining = () => maxWallSeconds * 1000 - (performance.now() - begun);
   const { song, bytes, manifest } = input;
@@ -93,8 +95,10 @@ export async function renderReview(input, { old = null, diff = null, maxSeconds 
   let used = 0;
   const excerpts = [], leftOut = [], notes = [], names = new Set();
   const fileName = (base) => {
-    let name = `${base}.wav`;
-    for (let i = 2; names.has(name); i++) name = `${base}-${i}.wav`;
+    // The build's hash leads every name: a page left open on another build cannot load these files.
+    const stem = prefix ? `${prefix}-${base}` : base;
+    let name = `${stem}.wav`;
+    for (let i = 2; names.has(name); i++) name = `${stem}-${i}.wav`;
     names.add(name);
     return name;
   };
@@ -175,17 +179,24 @@ export async function renderReview(input, { old = null, diff = null, maxSeconds 
   }
 
   // ---- the render that gives the seam and the whole song
-  let main = null;
+  let main = null, partial = null;
   const mainTitle = adaptive ? `The start section, ${start}, once through at full intensity` : 'The whole song, once through';
   const seamTitle = adaptive ? `Loop seam: ${start} into itself` : 'Loop seam: the end into the start again';
   if (adaptive) {
     const r = await attempt('loop-seam', seamTitle, () => route([{ section: start, repeats: 2, intensity: 1 }], 2 * barFrames, est(start)));
-    if (r) {
-      const seam = r.stats.switches[1]?.frame ?? null;
-      main = { r, pass: seam ?? r.stats.endFrame ?? r.frames };
-      if (seam === null) notes.push(`The start section ${start} did not come round again within the render, so there is no loop seam.`);
-    }
-  } else {
+    // A pass is whole only when the section came round again: one that never reaches its boundary
+    // (position jumps cycling inside it) has no whole pass and no seam.
+    const seam = r?.stats.switches[1]?.frame ?? null;
+    if (seam !== null) main = { r, pass: seam };
+    else if (r) partial = r;
+  }
+  const UNFINISHED = `the start section ${start} never finished a pass (it did not reach its boundary within the render)`;
+  if (partial) {
+    skip('loop-seam', seamTitle, UNFINISHED);
+    skip('whole', mainTitle, UNFINISHED);
+    notes.push(`${UNFINISHED[0].toUpperCase()}${UNFINISHED.slice(1)}: there is no whole pass to hear; what was rendered is offered as a section excerpt.`);
+  }
+  if (!adaptive) {
     const r = await attempt('loop-seam', seamTitle, () => renderTimeline(bytes, { repeat: 1, extraSeconds: 2 * bar + 0.5, deadline: remaining() }));
     if (r) main = { r, pass: r.passFrames };
   }
@@ -225,7 +236,7 @@ export async function renderReview(input, { old = null, diff = null, maxSeconds 
       ? `One pass of ${start}, where a game starts, with every layer sounding; it ends where the section would loop.`
       : `One pass, as the player plays it before it loops (${clock(main.pass / RATE)}).`,
     [{ role: 'single', audio: cut(main.r, 0, main.pass), base: 'whole' }]);
-  } else skip('whole', mainTitle, leftOut.find((l) => l.what === 'loop-seam')?.reason ?? 'the render failed');
+  } else if (!partial) skip('whole', mainTitle, leftOut.find((l) => l.what === 'loop-seam')?.reason ?? 'the render failed');
 
   // ---- 5. sections at their lowest and highest intensity
   if (adaptive) {
@@ -233,9 +244,16 @@ export async function renderReview(input, { old = null, diff = null, maxSeconds 
     const levels = layers.some((l) => (l.above ?? 0) > 0) ? [0, 1] : [1];
     const sounding = (level) => layers.filter((l) => level >= (l.above ?? 0)).map((l) => l.name ?? '(unnamed)');
     for (const name of sectionNames) for (const level of levels) {
-      if (name === start && level === 1) continue; // that is the whole-song excerpt
       const what = sectionWhat(name, fmtLevel(level));
       const title = `Section ${name} at intensity ${fmtLevel(level)}`;
+      if (name === start && level === 1) { // the whole-song excerpt, unless its pass never finished
+        if (partial) {
+          const n = Math.min(partial.frames, PARTIAL_SECONDS * RATE);
+          offer(what, `${title}: the first ${clock(n / RATE)}, not a whole pass`, `${name} never finished a pass, so this is not the whole song: the first ${clock(n / RATE)} of what it plays, all layers on.`,
+            [{ role: 'single', audio: cut(partial, 0, n), base: `section-${slug(name)}-at-1-partial` }]);
+        }
+        continue;
+      }
       const r = await attempt(what, title, () => route([{ section: name, repeats: 1, intensity: level }], 0, est(name)));
       if (!r) continue;
       if (r.truncated) { skip(what, title, `the section did not end within ${MAX_PASS_SECONDS} s`); continue; }

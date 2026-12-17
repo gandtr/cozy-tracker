@@ -17,7 +17,7 @@ import path from 'path';
 import { ROOT } from './resolve-sample.js';
 import { isMain, parseCli, usageError, outputClash, songSampleFiles } from './cli.js';
 import { diffSongs } from './song-diff-core.js';
-import { buildOf, compileSong, isSong, whatError, parseLedger, ledgerLine, songStatus, sidecarOf, gitHead, gitUserName, gitShow, MODULE_EXT, LEDGER_KEYS } from './listen-core.js';
+import { buildOf, compileSong, isSong, whatError, parseLedger, ledgerLine, songStatus, sidecarOf, gitHead, gitUserName, gitShow, gitTop, gitReader, sha256, MODULE_EXT, LEDGER_KEYS } from './listen-core.js';
 import { renderReview, DEFAULTS } from './listen-review.js';
 import { encodeWav, RATE } from './listen-render.js';
 import { pageHtml } from './listen-page.js';
@@ -32,7 +32,13 @@ const ALL_USAGE = `Usage: node tools/listen.js <review | record | status> ...\n$
 const DEFAULT_LEDGER = path.join(ROOT, 'listening.jsonl');
 const string = { type: 'string' }, flag = { type: 'boolean', default: false };
 
-class Refusal extends Error {}
+class Refusal extends Error {
+  constructor(message, exitCode = 1) { super(message); this.exitCode = exitCode; }
+}
+/** The manifest a review folder is owned by: written by this tool only, with format MANIFEST_FORMAT. */
+export const MANIFEST = 'cozy-listen-review.json';
+const MANIFEST_FORMAT = 'cozy-listen-review';
+const sameFile = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; } };
 const posix = (p) => p.split(path.sep).join('/');
 /** A song's key in the ledger: its path relative to the ledger's folder, with forward slashes. */
 const keyOf = (file, ledger) => posix(path.relative(path.dirname(path.resolve(ledger)), path.resolve(file)));
@@ -73,7 +79,24 @@ async function review(args) {
     }
     const oldSong = JSON.parse(text);
     if (!isSong(oldSong)) throw new Refusal('the old version is not a song');
-    const compiled = compileSong(oldSong);
+    // The old version's sample files come from the same place as the old song: the revision for
+    // --since, the working tree for --against (which must still have them).
+    const sampleFiles = (oldSong.samples ?? []).map((x) => x?.file).filter((f) => typeof f === 'string' && f);
+    let readSample = null;
+    if (v.since !== undefined && sampleFiles.length) {
+      const top = gitTop(path.dirname(path.resolve(file)));
+      if (!top || !sameFile(top, gitTop(ROOT) ?? ROOT))
+        throw new Refusal(`--since: the old song has file samples, which must be read as they were at ${v.since}, and ${file} is not in this repository's git work tree, so they cannot be. Use --against with a copy of the old song whose sample files are in place.`);
+      const read = gitReader(top, v.since);
+      readSample = (rel) => {
+        try { return read(posix(path.relative(top, path.resolve(ROOT, rel)))); } catch { throw new Refusal(`--since: git has no sample file ${rel} at ${v.since}`); }
+      };
+    }
+    if (v.against !== undefined) {
+      const missing = sampleFiles.filter((f) => !fs.existsSync(path.resolve(ROOT, f)));
+      if (missing.length) throw new Refusal(`--against: the old song names sample files that are not there (${missing.join(', ')}), so its sound cannot be built`);
+    }
+    const compiled = compileSong(oldSong, { readSample });
     if (compiled.kind === 'sid') throw new Refusal('the old version builds a SID tune; review compares IT builds');
     old = { song: oldSong, bytes: compiled.bytes, build: compiled.build };
     inputs.push(...songSampleFiles(oldSong, ROOT));
@@ -81,44 +104,32 @@ async function review(args) {
 
   const name = path.basename(file).replace(/(\.cozy)?\.[^.]+$/, '');
   const out = v.out ?? path.join(ROOT, 'build', 'review', name);
-  // A folder this tool did not make is never written into; one it made is cleaned of files the
-  // last review wrote and this one does not.
-  const manifestFile = path.join(out, 'review.json');
-  let previous = [];
-  if (fs.existsSync(out)) {
-    if (!fs.statSync(out).isDirectory()) throw new Refusal(`${out} is a file, not a folder`);
-    if (fs.readdirSync(out).length) {
-      if (!fs.existsSync(manifestFile)) throw new Refusal(`${out} is not empty and has no review.json: refusing to write a review into a folder this tool did not make`);
-      previous = JSON.parse(fs.readFileSync(manifestFile, 'utf8')).files ?? [];
-    }
-  }
+  const manifestFile = path.join(out, MANIFEST);
+  const previous = ownedFiles(out);
   const clashWith = (target) => { const c = outputClash(inputs, [target]); if (c) throw new Refusal(c); };
-  for (const f of ['index.html', 'review.json']) clashWith(path.join(out, f));
+  for (const f of ['index.html', MANIFEST]) clashWith(path.join(out, f));
   fs.mkdirSync(out, { recursive: true });
 
   const sameBuild = old && old.build === b.build;
   const diff = old ? diffSongs(old.song, b.song) : null;
   const bpm = b.song?.bpm ?? (() => { try { return itToSong(b.bytes).song.bpm; } catch { return 120; } })();
   const written = [];
+  const put = (f, data) => { const target = path.join(out, f); clashWith(target); fs.writeFileSync(target, data); written.push({ name: f, size: data.length, sha256: sha256(data) }); };
   const result = await renderReview({ song: b.song, bytes: b.bytes, manifest: b.manifest, bpm }, {
     old: sameBuild ? null : old, diff: sameBuild ? null : diff, maxSeconds, maxWallSeconds, levelMatch: !v['no-level-match'],
-    encode: (audio, o) => encodeWav(audio, { rate: RATE, ...o }),
-    write: (f, data) => { const target = path.join(out, f); clashWith(target); fs.writeFileSync(target, data); written.push(f); },
+    prefix: b.build.slice(0, 8), encode: (audio, o) => encodeWav(audio, { rate: RATE, ...o }), write: put,
   });
   if (sameBuild) result.notes.unshift('Both versions build the same module, byte for byte: nothing sounding changed, so there is nothing to compare.');
+  else if (diff?.identical) result.notes.unshift('The two versions are the same song JSON but build differently: a sample file\'s audio changed (the song diff does not compare sample audio). Listen to the whole song.');
 
   const meta = { title: b.song?.title || name, song: keyOf(file, ledger), build: b.build, kind: b.kind === 'module' ? path.extname(file).slice(1).toUpperCase() : 'IT',
-    against, summary: diff ? diff.summary : null, notes: result.notes, maxSeconds, seconds: result.seconds };
-  fs.writeFileSync(path.join(out, 'index.html'), pageHtml(meta, result.excerpts, result.leftOut));
-  const files = [...written, 'index.html', 'review.json'];
-  fs.writeFileSync(manifestFile, `${JSON.stringify({ format: 'cozy-listen-review', version: 1, song: meta.song, build: b.build, against,
+    review: keyOf(out, ledger), against, summary: diff ? diff.summary : null, notes: result.notes, maxSeconds, seconds: result.seconds };
+  put('index.html', Buffer.from(pageHtml(meta, result.excerpts, result.leftOut)));
+  const files = written.map((f) => f.name);
+  fs.writeFileSync(manifestFile, `${JSON.stringify({ format: MANIFEST_FORMAT, version: 1, song: meta.song, build: b.build, against,
     summary: meta.summary, rate: RATE, maxSeconds, seconds: Math.round(result.seconds * 1000) / 1000, notes: result.notes,
-    excerpts: result.excerpts, leftOut: result.leftOut, files }, null, 1)}\n`);
-  for (const f of previous) {
-    if (typeof f !== 'string' || files.includes(f) || f.includes('/') || f.includes('\\')) continue;
-    const target = path.join(out, f);
-    if (fs.existsSync(target) && !outputClash(inputs, [target])) fs.unlinkSync(target);
-  }
+    excerpts: result.excerpts, leftOut: result.leftOut, files: written }, null, 1)}\n`);
+  for (const f of previous) if (!files.includes(f)) fs.unlinkSync(path.join(out, f));
 
   console.log(`${path.join(out, 'index.html')}: ${result.excerpts.length} excerpts, ${result.seconds.toFixed(1)} s of audio (limit ${maxSeconds} s), build ${short(b.build)}`);
   for (const n of result.notes) console.log(`note: ${n}`);
@@ -126,10 +137,36 @@ async function review(args) {
   console.log('Open the page in a browser, listen, save verdicts.json, then: node tools/listen.js record verdicts.json');
 }
 
+/**
+ * The files of a review folder this tool may replace or remove: none for a folder that does not
+ * exist or is empty. Otherwise the folder must hold this tool's manifest (MANIFEST, with its
+ * format), and every other entry must be a file that manifest lists with the size and SHA-256 it
+ * was written with. Anything else, and the tool refuses (exit 2) before touching anything.
+ */
+function ownedFiles(out) {
+  if (!fs.existsSync(out)) return [];
+  const no = (why) => new Refusal(`refusing to write a review into ${out}: ${why}. Nothing was touched.`, 2);
+  if (!fs.statSync(out).isDirectory()) throw no('it is a file, not a folder');
+  const present = fs.readdirSync(out);
+  if (!present.length) return [];
+  if (!present.includes(MANIFEST)) throw no(`it is not empty and has no ${MANIFEST}, so this tool did not make it`);
+  let m;
+  try { m = JSON.parse(fs.readFileSync(path.join(out, MANIFEST), 'utf8')); } catch { throw no(`its ${MANIFEST} does not parse`); }
+  if (m?.format !== MANIFEST_FORMAT || !Array.isArray(m.files)) throw no(`its ${MANIFEST} is not one this tool wrote`);
+  const listed = new Map(m.files.filter((f) => typeof f?.name === 'string').map((f) => [f.name, f]));
+  for (const name of present) {
+    if (name === MANIFEST) continue;
+    const f = listed.get(name), st = fs.lstatSync(path.join(out, name));
+    if (!f || !st.isFile() || st.size !== f.size || sha256(fs.readFileSync(path.join(out, name))) !== f.sha256)
+      throw no(`${name} is not a file the last review wrote, or it changed since`);
+  }
+  return present.filter((n) => n !== MANIFEST);
+}
+
 // ---------------------------------------------------------------- record
 
-const VERDICT_KEYS = ['what', 'verdict', 'note', 'at'];
-const FILE_KEYS = ['format', 'version', 'song', 'build', 'verdicts'];
+const VERDICT_KEYS = ['what', 'verdict', 'note', 'at', 'files'];
+const FILE_KEYS = ['format', 'version', 'song', 'build', 'review', 'verdicts'];
 
 /** Errors in a verdict file's shape (before the song is looked at). */
 export function verdictFileErrors(f) {
@@ -140,6 +177,7 @@ export function verdictFileErrors(f) {
   if (f.format !== 'cozy-listen-verdicts' || f.version !== 1) errors.push('format must be "cozy-listen-verdicts" and version 1 (the file the review page saves)');
   if (typeof f.song !== 'string' || !f.song) errors.push('song must be the song\'s path');
   if (typeof f.build !== 'string' || !/^[0-9a-f]{64}$/.test(f.build)) errors.push('build must be a SHA-256 in lowercase hex');
+  if (f.review !== undefined && (typeof f.review !== 'string' || !f.review)) errors.push('review must be the review folder\'s path');
   if (!Array.isArray(f.verdicts) || !f.verdicts.length) errors.push('verdicts must be a non-empty list');
   else f.verdicts.forEach((x, i) => {
     const at = `verdicts[${i}]`;
@@ -150,6 +188,7 @@ export function verdictFileErrors(f) {
     if (x.verdict !== 'ok' && x.verdict !== 'issue') errors.push(`${at}.verdict must be ok or issue`);
     if (x.note !== undefined && typeof x.note !== 'string') errors.push(`${at}.note must be a string`);
     if (x.at !== undefined && (typeof x.at !== 'string' || Number.isNaN(Date.parse(x.at)))) errors.push(`${at}.at must be an ISO 8601 date and time`);
+    if (x.files !== undefined && !(Array.isArray(x.files) && x.files.every((n) => typeof n === 'string'))) errors.push(`${at}.files must be a list of file names`);
   });
   return errors;
 }
@@ -173,6 +212,21 @@ function record(args) {
   }
   const bad = f.verdicts.map((x) => whatError(x.what, b.manifest)).filter(Boolean);
   if (bad.length) throw new Refusal(`${vfile}: unknown what:\n  ${bad.join('\n  ')}`);
+  // While the review folder the page came from is still there, its manifest must list these
+  // excerpts, with these files, for this build: a folder reused for another build means the open
+  // page may have played other audio.
+  const folder = f.review === undefined ? null : path.resolve(dir, f.review);
+  if (folder && fs.existsSync(path.join(folder, MANIFEST))) {
+    let m = null;
+    try { m = JSON.parse(fs.readFileSync(path.join(folder, MANIFEST), 'utf8')); } catch { /* refused below */ }
+    if (m?.build !== f.build) throw new Refusal(`the review folder ${f.review} now holds ${m?.build ? `build ${m.build}` : 'no readable review'}, not build ${f.build}: the page these verdicts came from was replaced, so what was heard is not certain. Nothing was recorded.`);
+    for (const x of f.verdicts) {
+      const e = (m.excerpts ?? []).find((y) => y.what === x.what);
+      const names = e?.files?.map((y) => y.file) ?? [];
+      if (!e || (x.files && x.files.join('\n') !== names.join('\n')))
+        throw new Refusal(`${x.what}: the review folder ${f.review} lists no such excerpt${x.files ? ` with the files ${x.files.join(', ')}` : ''} for build ${f.build}. Nothing was recorded.`);
+    }
+  }
   const by = v.by ?? gitUserName(dir);
   if (!by || !by.trim()) throw new Refusal('who listened? Give --by <name> (git config user.name is not set)');
   const entries = readLedger(ledger);
@@ -180,7 +234,8 @@ function record(args) {
   const fresh = [], dup = [];
   for (const x of f.verdicts) {
     const e = { song: f.song, build: f.build, what: x.what, verdict: x.verdict, note: x.note ?? '', by: by.trim(), at: x.at ?? now, commit };
-    const same = (y) => LEDGER_KEYS.every((k) => k === 'commit' || y[k] === e[k]);
+    // A time filled in here is not the listener's: the same verdict recorded again is a duplicate whenever it was.
+    const same = (y) => LEDGER_KEYS.every((k) => k === 'commit' || (k === 'at' && x.at === undefined) || y[k] === e[k]);
     if (entries.some(same) || fresh.some(same)) dup.push(e); else fresh.push(e);
   }
   if (fresh.length) {
@@ -210,8 +265,9 @@ export function findSongs(paths) {
       return;
     }
     if (/\.json$/i.test(p) && !/\.cozy\.json$/i.test(p)) {
+      // A JSON file that cannot be read or parsed may be a broken song: list it, and status says why it cannot be built.
       if (named) { out.push(p); return; }
-      try { if (isSong(JSON.parse(fs.readFileSync(p, 'utf8')))) out.push(p); } catch { /* not JSON: not a song */ }
+      try { if (isSong(JSON.parse(fs.readFileSync(p, 'utf8')))) out.push(p); } catch { out.push(p); }
     } else if (MODULE_EXT.test(p) && (named || !fs.existsSync(p.replace(/\.[^./\\]+$/, '.json')))) out.push(p);
   };
   for (const p of paths) walk(p, true);
@@ -227,7 +283,7 @@ function status(args) {
   const rows = findSongs(paths).map((file) => {
     const song = keyOf(file, ledger);
     let b;
-    try { b = buildOf(file); } catch (e) { return { song, state: 'error', error: e.message }; }
+    try { b = buildOf(file); } catch (e) { return { song, state: 'unbuildable', error: e.message }; }
     const s = songStatus(entries, song, b.build);
     const row = { song, build: b.build, state: s.state, parts: s.parts };
     if (s.state === 'heard') Object.assign(row, { by: s.whole.by, at: s.whole.at });
@@ -249,14 +305,14 @@ function status(args) {
     return row;
   });
   const count = (st) => rows.filter((r) => r.state === st).length;
-  const summary = { songs: rows.length, heard: count('heard'), stale: count('stale'), issue: count('issue'), unheard: count('unheard'), error: count('error') };
+  const summary = { songs: rows.length, heard: count('heard'), stale: count('stale'), issue: count('issue'), unheard: count('unheard'), unbuildable: count('unbuildable') };
   if (v.json) console.log(JSON.stringify({ ledger: posix(path.relative(process.cwd(), path.resolve(ledger))) || ledger, songs: rows, summary }, null, 1));
   else {
     const day = (at) => at.slice(0, 10);
     for (const r of rows) {
-      const head = `${r.state.padEnd(8)} ${r.song}${r.build ? `  build ${short(r.build)}` : ''}`;
+      const head = `${r.state.padEnd(r.state === 'unbuildable' ? 11 : 8)} ${r.song}${r.build ? `  build ${short(r.build)}` : ''}`;
       let tail = '';
-      if (r.state === 'error') tail = `: ${r.error}`;
+      if (r.state === 'unbuildable') tail = `: cannot be built: ${r.error}`;
       else if (r.state === 'heard') tail = `: whole ok by ${r.by} on ${day(r.at)}; heard: ${r.parts.join(', ')}`;
       else if (r.state === 'issue') tail = `: ${r.issues.length} open issue${r.issues.length === 1 ? '' : 's'} at this build: ${r.issues.map((i) => `${i.what}${i.note ? ` (${JSON.stringify(i.note)})` : ''}`).join('; ')}`;
       else if (r.state === 'stale') tail = `: heard build ${short(r.earlier.build)} on ${day(r.earlier.at)}${r.earlier.commit ? ` (commit ${r.earlier.commit})` : ''}` +
@@ -266,7 +322,7 @@ function status(args) {
       console.log(head + tail);
     }
     console.log(`summary: ${summary.heard} heard, ${summary.stale} heard an earlier build, ${summary.issue} with an open issue, ${summary.unheard} never heard` +
-      `${summary.error ? `, ${summary.error} that do not build` : ''} (${summary.songs} song${summary.songs === 1 ? '' : 's'})`);
+      `${summary.unbuildable ? `, ${summary.unbuildable} cannot be built` : ''} (${summary.songs} song${summary.songs === 1 ? '' : 's'})`);
   }
   if (v.require && summary.heard !== summary.songs) process.exitCode = 1;
 }
@@ -284,7 +340,7 @@ async function main() {
     // A bug shows its stack; anything else (a refusal, a file that is missing, a song that does not build) its message.
     if (e instanceof TypeError || e instanceof ReferenceError) throw e;
     console.error(e.message);
-    process.exitCode = cmd === 'status' ? 2 : 1;
+    process.exitCode = e instanceof Refusal ? e.exitCode : cmd === 'status' ? 2 : 1;
   }
 }
 
