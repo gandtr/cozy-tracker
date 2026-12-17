@@ -11,9 +11,11 @@ try {
     if (a === '--strict') strict = true;
     else if (a === '--json') json = true;
     else if (a === '--allow-partial') {
-      // effect letters whose missing simulation --strict accepts, because a render checked them
+      // effect letters (and pitchenv, filterenv for IT instrument envelopes) whose missing simulation
+      // --strict accepts, because a render checked them
       const value = args[++i] ?? '';
-      if (!/^[A-Z](,[A-Z])*$/.test(value)) throw new Error('--allow-partial takes effect letters, e.g. --allow-partial H,G');
+      if (!/^(?:[A-Z]|pitchenv|filterenv)(?:,(?:[A-Z]|pitchenv|filterenv))*$/.test(value))
+        throw new Error('--allow-partial takes effect letters, e.g. --allow-partial H,G (pitchenv and filterenv for instrument envelopes)');
       for (const letter of value.split(',')) allowed.add(letter);
     }
     else if (a === '--max-ring' || a === '--max-voices') {
@@ -25,7 +27,8 @@ try {
   }
   if (!file) throw new Error('Usage: node tools/lint.js <song.json> [--strict] [--allow-partial H,G] [--json] [--max-ring N] [--max-voices N]');
   const report = analyzeSong(JSON.parse(fs.readFileSync(file, 'utf8')), options);
-  const isAllowed = (note) => allowed.has(/^Effect (\w) is not simulated/.exec(note)?.[1]);
+  const isAllowed = (note) => allowed.has(/^Effect (\w) is not simulated/.exec(note)?.[1] ??
+    { Pitch: 'pitchenv', Filter: 'filterenv' }[/^(Pitch|Filter) envelope \(samples\[\d+\]\) is not simulated/.exec(note)?.[1]]);
   const open = report.limitations.filter((note) => !isAllowed(note));
   if (json) console.log(JSON.stringify(report, null, 2));
   else {
