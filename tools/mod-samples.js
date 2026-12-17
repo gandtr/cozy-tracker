@@ -227,18 +227,18 @@ export function renderSample(s, plan, budget = { left: RESYNTH_WORK }) {
   const size = whole ? shape.L : 2 + Math.max(1, Math.round(n * plan.ratio));
   if (size > MAX_BYTES)
     throw new Error(`${s.name}: ${size} bytes after resampling; a MOD sample holds ${MAX_BYTES} (shorten it or narrow its note range)`);
+  // Harmonic k at the lowest note's rate images at f0 x (S - k), S samples a
+  // cycle: a single-cycle loop keeps those whose images land above BAND_HZ
+  const S = whole && shape.L / shape.c, single = whole && n <= SINGLE_CYCLE;
+  const cap = single && plan.lowRate ? Math.floor(S * (1 - BAND_HZ / plan.lowRate) - 1e-9) : Infinity;
+  const work = whole ? resynthWork(n, shape.L, shape.c, cap, single) : 0;
+  if (work > budget.left)
+    throw new Error(`${s.name}: resynthesizing its ${n}-frame whole-sample loop as ${shape.L} bytes takes ${work} steps, ` +
+      `over the ${budget.left} left of the ${RESYNTH_WORK} a MOD export allows (shorten the loop, or loop only part of the sample)`);
+  budget.left -= work;
   const x = mono(s);
   let y, loop = null;
   if (whole) {
-    // Harmonic k at the lowest note's rate images at f0 x (S - k), S samples a
-    // cycle: a single-cycle loop keeps those whose images land above BAND_HZ
-    const S = shape.L / shape.c, single = n <= SINGLE_CYCLE;
-    const cap = single && plan.lowRate ? Math.floor(S * (1 - BAND_HZ / plan.lowRate) - 1e-9) : Infinity;
-    const work = resynthWork(n, shape.L, shape.c, cap, single);
-    if (work > budget.left)
-      throw new Error(`${s.name}: resynthesizing its ${n}-frame whole-sample loop as ${shape.L} bytes takes ${work} steps, ` +
-        `over the ${budget.left} left of the ${RESYNTH_WORK} a MOD export allows (shorten the loop, or loop only part of the sample)`);
-    budget.left -= work;
     const energy = {};
     y = resynth(x, shape.L, shape.c, cap, single ? energy : null);
     if (single) {
