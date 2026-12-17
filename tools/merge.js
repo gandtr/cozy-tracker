@@ -223,6 +223,8 @@ export function mergeSongs(a, b, opts = {}) {
   b = { ...b, bpm: b.bpm ?? 120, ticks: b.ticks ?? 6, mixvol: b.mixvol ?? 48 };
   const nameA = opts.nameA || "a";
   const nameB = opts.nameB || "b";
+  // Equal prefixes would let B's sections and layers overwrite A's.
+  if (nameA === nameB) throw new Error(`nameA and nameB are both "${nameA}"; give the two songs different names`);
   const chCount = (s) => Math.max(...s.patterns.map((p) => p.channels.length));
   const chA = chCount(a);
   const chB = chCount(b);
@@ -382,14 +384,36 @@ export function mergeSongs(a, b, opts = {}) {
     ...layoutB.index.map((p) => p + bPatBase),
   ];
 
+  if (bridge.adaptive !== undefined) warn(`the bridge's adaptive block is ignored; the bridge is one section, "bridge"`);
+  // A name containing the separator can reach a name the other song has ("x" + "y:z", "x:y" + "z").
+  const unique = (what, name, seen) => {
+    if (seen.has(name)) throw new Error(`merged ${what} "${name}" comes from both songs; choose nameA and nameB so their names stay apart`);
+    seen.add(name);
+    return name;
+  };
   const sections = {};
-  for (const [n, [s, e]] of Object.entries(a.adaptive?.sections || {})) sections[`${nameA}:${n}`] = [s, e];
+  const sectionNames = new Set();
+  for (const [n, [s, e]] of Object.entries(a.adaptive?.sections || {})) sections[unique('section', `${nameA}:${n}`, sectionNames)] = [s, e];
   if (brOrdLen) sections.bridge = [aOrdLen, aOrdLen + brOrdLen - 1];
-  for (const [n, [s, e]] of Object.entries(b.adaptive?.sections || {})) sections[`${nameB}:${n}`] = [s + aOrdLen + brOrdLen, e + aOrdLen + brOrdLen];
+  for (const [n, [s, e]] of Object.entries(b.adaptive?.sections || {})) sections[unique('section', `${nameB}:${n}`, sectionNames)] = [s + aOrdLen + brOrdLen, e + aOrdLen + brOrdLen];
+  const layerNames = new Set();
   const layers = [
-    ...(a.adaptive?.layers || []).map((l) => ({ ...l, name: `${nameA}:${l.name}` })),
-    ...(b.adaptive?.layers || []).map((l) => ({ ...l, name: `${nameB}:${l.name}`, channels: l.channels.map((c) => c + chA) })),
+    ...(a.adaptive?.layers || []).map((l) => ({ ...l, name: unique('layer', `${nameA}:${l.name}`, layerNames) })),
+    ...(b.adaptive?.layers || []).map((l) => ({ ...l, name: unique('layer', `${nameB}:${l.name}`, layerNames), channels: l.channels.map((c) => c + chA) })),
   ];
+  // One start section: opts.loop, else A's, else B's. B's own loop is reported when A's wins.
+  const loopA = a.adaptive?.loop !== undefined ? `${nameA}:${a.adaptive.loop}` : undefined;
+  const loopB = b.adaptive?.loop !== undefined ? `${nameB}:${b.adaptive.loop}` : undefined;
+  const loop = opts.loop || loopA || loopB;
+  if (!opts.loop && loopA && loopB) warn(`B's loop section "${b.adaptive.loop}" ("${loopB}") is not the merged start section; the merged loop is A's, "${loopA}"`);
+  // The game's own manifest keys, from both songs; on a conflict A's value is kept.
+  const gameKeys = {};
+  for (const [label, s] of [['A', a], ['B', b]]) for (const [k, v] of Object.entries(s.adaptive || {})) {
+    if (k === 'layers' || k === 'sections' || k === 'loop') continue;
+    if (!Object.hasOwn(gameKeys, k)) gameKeys[k] = v;
+    else if (JSON.stringify(gameKeys[k]) !== JSON.stringify(v)) warn(`adaptive.${k} differs (A ${JSON.stringify(gameKeys[k])}, ${label} ${JSON.stringify(v)}); kept A's`);
+  }
+  const titleA = a.title || nameA, titleB = b.title || nameB;
 
   // Initial channel pan and volume: A's channels, then B's; the control channels keep the defaults.
   const perChannel = (key, def) => (a[key] || b[key]) && {
@@ -397,8 +421,8 @@ export function mergeSongs(a, b, opts = {}) {
   };
 
   const merged = {
-    title: opts.title || `${a.title} -> ${b.title}`,
-    message: opts.message || `${a.title} + bridge + ${b.title}\nOne adaptive module, two songs, generated transition.`,
+    title: opts.title || (a.title && b.title ? `${a.title} -> ${b.title}` : `${titleA} -> ${titleB}`.slice(0, 25)),
+    message: opts.message || `${titleA} + bridge + ${titleB}\nOne adaptive module, two songs, generated transition.`,
     bpm: a.bpm,
     ticks: a.ticks,
     mixvol,
@@ -412,11 +436,12 @@ export function mergeSongs(a, b, opts = {}) {
     ...perChannel('channelvol', 64),
     order,
     patterns: [...aPats, ...bridgePats, ...bPats],
-    ...(Object.keys(sections).length > 0 || layers.length > 0 ? {
+    ...(Object.keys(sections).length > 0 || layers.length > 0 || Object.keys(gameKeys).length > 0 ? {
       adaptive: {
         layers,
         sections,
-        loop: opts.loop || (a.adaptive?.loop ? `${nameA}:${a.adaptive.loop}` : undefined),
+        loop,
+        ...gameKeys,
       },
     } : {}),
   };
