@@ -25,6 +25,9 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
   `cozy-tracker/schema/*`. See [docs/schema.md](docs/schema.md).
 - `examples/adaptive-starter/`: a small browser scene with its adaptive cue, the cue's generator
   and the built files.
+- `mountJukebox(el, { tracks })` (`cozy-tracker/jukebox`) takes a page's own playlist. The
+  built-in playlist plays the repository's `demos/`, which the package leaves out; without them a
+  track fails with a message that says to pass `tracks` and `base`.
 - `SectionRenderer#onOrderEnd` in the web adaptive runtime, and `openSections` in the hosted route
   code, for tools that follow section playback.
 - The package now lists the files it ships (`files` in `package.json`): the tools, runtimes,
@@ -38,8 +41,8 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 - **Default outputs go under `./build/` of the directory you run a command in**, not under the
   package's own directory (`json2it`, `json2mod`, `json2midi`, `json2sid`, `render`,
   `sound-library --audition`, `hosted-build-cli`). A song's relative `file` samples resolve
-  against the working directory too, and `sound-library --write` writes `docs/sound-library.md`
-  there. Run from the repository root, as the docs say, nothing changes; run from an installed
+  against the working directory too, in the compilers and in `lint`, and `sound-library --write`
+  writes `docs/sound-library.md` there. Run from the repository root, as the docs say, nothing changes; run from an installed
   package, the commands no longer try to write inside `node_modules`.
 - `render` prints a loudness line (integrated LUFS, short-term maximum, true peak) after the peak
   and RMS line; `--no-loudness` skips it on long renders.
@@ -60,6 +63,10 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Fixed
 
+- `hosted-build-cli` no longer deletes its own input: a song, assets manifest or asset file that is
+  one of the files it writes in `--out` (for example a song saved as
+  `build/hosted/report/report.json`, whose default `--out` owns `report.json`) is refused before
+  anything is removed.
 - MOD export refuses an oversized or too costly sample before it allocates or resynthesizes
   anything (it could ask for gigabytes or run for minutes before refusing).
 - `json2midi`: no refusal of a song exactly at the length budget; the walk and pitch folding are

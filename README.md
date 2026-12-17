@@ -60,7 +60,9 @@ Each `node tools/<tool>.js` in this README is also a command named `cozy-<tool>`
 `cozy-json2midi`, `cozy-lint`, `cozy-render`, `cozy-analyze`, `cozy-adaptive-check`,
 `cozy-loudness`, `cozy-sound-library`, plus `cozy-diff` (`tools/song-diff.js`) and
 `cozy-hosted-build` (`tools/hosted-build-cli.js`). The browser and Godot runtimes are in the
-package too (`import { CozyAdaptive } from 'cozy-tracker/adaptive'`).
+package too (`import { CozyAdaptive } from 'cozy-tracker/adaptive'`). The prebuilt demos are not:
+a page that embeds `cozy-tracker/jukebox` passes its own playlist,
+`mountJukebox(el, { base: 'music/', tracks: [{ file: 'theme.it', title: 'Theme' }] })`.
 
 The commands work on the directory you run them in. Relative paths, including a song's `file`
 samples, resolve against the working directory, and default outputs go under `./build/` there.

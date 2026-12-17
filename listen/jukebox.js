@@ -5,6 +5,8 @@
  *   import { mountJukebox } from './listen/jukebox.js';
  *   mountJukebox(document.querySelector('#jukebox'), { base: 'demos/', collapsedPlaylist: true });
  *
+ * opts.tracks replaces the built-in playlist (the site's demos, which the npm package leaves out):
+ *   mountJukebox(el, { base: "music/", tracks: [{ file: "theme.it", title: "Theme", note: "title screen" }] });
  * opts.onPlay() runs whenever a track starts, e.g. to stop other audio on the page.
  *
  * No autostart: audio begins only on an explicit user click.
@@ -41,7 +43,7 @@ const TRACKS = [
   { file: 'crypt_lanterns.it', title: 'Crypt Lanterns', note: '12/8 dungeon gallop · gated hats, phrygian turn', ...OPUS55_SEP },
   { file: 'skyline_relay.it', title: 'Skyline Relay', note: 'G minor chase · octave bass, harmonised chorus', ...OPUS55_SEP },
 ];
-const credit = (t) => `${t.model} · ${t.date}`;
+const credit = (t) => [t.model, t.date].filter(Boolean).join(' · ');
 
 const CSS = `
 .jb { background:var(--panel,#14171f); border:1px solid var(--line,#2a3040); border-radius:14px; overflow:hidden;
@@ -97,6 +99,9 @@ const CSS = `
 
 export function mountJukebox(container, opts = {}) {
   const base = opts.base ?? '../demos/';
+  // opts.tracks: [{ file, title, note?, model?, date? }], files relative to base. The default is the
+  // site's showcase, which plays from the repository's demos/ (not in the npm package).
+  const tracks = Array.isArray(opts.tracks) && opts.tracks.length ? opts.tracks : TRACKS;
   if (!document.getElementById('jb-css')) {
     const st = document.createElement('style');
     st.id = 'jb-css';
@@ -129,7 +134,7 @@ export function mountJukebox(container, opts = {}) {
         <span class="jb-hint">every track composed by a model</span>
       </div>
       <details class="jb-list"${opts.collapsedPlaylist ? '' : ' open'}>
-        <summary>playlist · ${TRACKS.length} tracks</summary>
+        <summary>playlist · ${tracks.length} tracks</summary>
         <div class="jb-rows"></div>
       </details>
     </div>`;
@@ -137,8 +142,8 @@ export function mountJukebox(container, opts = {}) {
   const q = (sel) => container.querySelector(sel);
   const rows = q('.jb-rows');
   const trackRows = []; // playlist rows by track index (group headings are not tracks)
-  TRACKS.forEach((t, i) => {
-    if (i === 0 || credit(t) !== credit(TRACKS[i - 1])) {
+  tracks.forEach((t, i) => {
+    if (credit(t) && (i === 0 || credit(t) !== credit(tracks[i - 1]))) {
       const heading = document.createElement('div');
       heading.className = 'jb-group';
       heading.textContent = credit(t);
@@ -255,7 +260,7 @@ export function mountJukebox(container, opts = {}) {
       // An end posted by the previous track can arrive just after a new start.
       player.onEnded(() => {
         if (disposed || state !== 'playing' || Date.now() - lastStart < 1500) return;
-        playTrack((cur + 1) % TRACKS.length);
+        playTrack((cur + 1) % tracks.length);
       });
     });
     // A failed start must not stay cached: close it and let the next click retry.
@@ -273,20 +278,20 @@ export function mountJukebox(container, opts = {}) {
     player?.stop();
     state = 'stopped'; pos = 0;
     syncPlay();
-    q('.jb-title').textContent = `could not play ${TRACKS[cur].title} (${e?.type ?? 'error'})`;
+    q('.jb-title').textContent = `could not play ${tracks[cur].title} (${e?.type ?? 'error'})`;
     updateNow(); markRows();
   }
 
   async function playTrack(i) {
     if (disposed) return;
-    if (!Number.isInteger(i) || !TRACKS[i]) throw new RangeError('unknown track index');
+    if (!Number.isInteger(i) || !tracks[i]) throw new RangeError('unknown track index');
     const request = ++generation;
     const current = () => !disposed && request === generation;
     cur = i;
     state = 'loading';
     pos = 0; dur = 0;
     syncPlay();
-    q('.jb-title').textContent = `loading ${TRACKS[i].title}…`;
+    q('.jb-title').textContent = `loading ${tracks[i].title}…`;
     updateNow(); markRows();
     try {
       await ensurePlayer();
@@ -294,7 +299,7 @@ export function mountJukebox(container, opts = {}) {
       player.stop();
       if (player.context.state === 'suspended') await player.context.resume();
       if (!current()) return;
-      const response = await fetch(base + TRACKS[i].file);
+      const response = await fetch(base + tracks[i].file);
       if (!current()) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const buf = await response.arrayBuffer();
@@ -304,14 +309,16 @@ export function mountJukebox(container, opts = {}) {
       player.play(buf);
       opts.onPlay?.();
       syncPlay();
-      q('.jb-title').textContent = TRACKS[i].title;
-      q('.jb-hint').textContent = credit(TRACKS[i]);
+      q('.jb-title').textContent = tracks[i].title;
+      q('.jb-hint').textContent = credit(tracks[i]);
       markRows();
     } catch (error) {
       if (!current()) return;
       state = 'stopped';
       syncPlay();
-      if (!error.shown) q('.jb-title').textContent = `could not load ${TRACKS[i].title}: ${error.message}`;
+      // The built-in playlist is this repository's demos/, which the npm package leaves out.
+      const hint = !opts.tracks && /^HTTP 404$/.test(error.message) ? ' (the built-in playlist needs the repository\'s demos/; pass your own opts.tracks and opts.base)' : '';
+      if (!error.shown) q('.jb-title').textContent = `could not load ${tracks[i].title}: ${error.message}${hint}`;
       updateNow(); markRows();
     }
   }
@@ -345,8 +352,8 @@ export function mountJukebox(container, opts = {}) {
 
   q('.jb-play').addEventListener('click', togglePlay);
   q('.jb-stop').addEventListener('click', stopAll);
-  q('.jb-next').addEventListener('click', () => playTrack(((cur < 0 ? -1 : cur) + 1) % TRACKS.length));
-  q('.jb-prev').addEventListener('click', () => playTrack(((cur < 0 ? 1 : cur) - 1 + TRACKS.length) % TRACKS.length));
+  q('.jb-next').addEventListener('click', () => playTrack(((cur < 0 ? -1 : cur) + 1) % tracks.length));
+  q('.jb-prev').addEventListener('click', () => playTrack(((cur < 0 ? 1 : cur) - 1 + tracks.length) % tracks.length));
   // Space toggles play unless a focused control owns it: a field, a button (the playlist rows
   // too), the playlist's summary (open/close) or a link. A key a control handled is skipped.
   const OWN_SPACE = 'input, button, select, textarea, summary, a[href], [role="button"], [contenteditable]';
@@ -447,7 +454,7 @@ export function mountJukebox(container, opts = {}) {
         }
         rms = Math.sqrt(sum / timeData.length);
       }
-      opts.onLevel(rms, peak, live ? timeData : null, live ? freqData : null, live ? { file: TRACKS[cur]?.file, title: TRACKS[cur]?.title, model: TRACKS[cur]?.model, pos, dur } : null);
+      opts.onLevel(rms, peak, live ? timeData : null, live ? freqData : null, live ? { file: tracks[cur]?.file, title: tracks[cur]?.title, model: tracks[cur]?.model, pos, dur } : null);
     }
   }
 
@@ -523,5 +530,5 @@ export function mountJukebox(container, opts = {}) {
   }
   schedule(); // the idle frame
 
-  return { playTrack, togglePlay, stopAll, dispose, setVolume, get volume() { return volPos; }, get state() { return state; }, get currentTrack() { return cur >= 0 ? TRACKS[cur] : null; } };
+  return { playTrack, togglePlay, stopAll, dispose, setVolume, get volume() { return volPos; }, get state() { return state; }, get currentTrack() { return cur >= 0 ? tracks[cur] : null; } };
 }
