@@ -8,9 +8,14 @@
  *
  * --assets names a directory with an assets.json manifest:
  *   { "<id>": { "sha256": "<hex>", "file": "<path relative to the directory>" } }
- * Each file must hash to its sha256. --out (default build/hosted/<song>) receives song.it or
- * song.sid, song.wav (the render; nothing is played), lint.json and report.json. Exits 0 only
- * when the build is ok.
+ * Only the entries the song uses are read: each file must hash to its sha256, and is sized from its
+ * WAV header (decoded only after admission accepts it). Entries the song does not use are checked
+ * for shape and containment only; their files are not read or hashed. The manifest, its entry
+ * count and the files the song uses (together) are bounded before they are read
+ * (tools/hosted/assets.js MAX_MANIFEST_BYTES, MAX_MANIFEST_ENTRIES, MAX_ASSET_FILE_BYTES).
+ *
+ * --out (default build/hosted/<song>) receives song.it or song.sid, song.wav (the render; nothing
+ * is played), lint.json and report.json. Exits 0 only when the build is ok.
  *
  * --recipe renders what an export would (buildHosted's `recipe`) instead of the song
  * played once: `{"id":"route-v1","steps":[{"section","repeats","intensity"}],"ending":"fade"|
@@ -34,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildHosted } from './hosted/build.js';
 import { POLICY } from './hosted/policy.js';
-import { describeAsset } from './hosted/assets.js';
+import { describeAsset, MAX_MANIFEST_BYTES, MAX_MANIFEST_ENTRIES, MAX_ASSET_FILE_BYTES } from './hosted/assets.js';
 import { resolveHostedSamples } from './hosted/resolve.js';
 import { readDriver } from './json2sid.js';
 import { renderSid } from './sid-run.js';
@@ -76,13 +81,38 @@ const emit = values.emit === undefined ? [] : [...new Set(values.emit.split(',')
 if (values.emit !== undefined && (!emit.length || emit.some((e) => !EXPORTS.includes(e)))) fail(`--emit takes ${EXPORTS.join(' and/or ')}, separated by commas\n${USAGE}`);
 const outDir = values.out ?? path.join(ROOT, 'build', 'hosted', path.basename(songFile, path.extname(songFile)));
 
-/** Reads <dir>/assets.json and each file it names into one map of metadata and bytes. */
-async function readAssets(dir) {
+/** A regular file's bytes, refused from its size (fstat) before any of it is read when that is over `limit`. */
+function readBounded(file, limit) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)); // a FIFO must not block the open
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error('not a regular file');
+    if (stat.size > limit) throw new Error(`${stat.size} bytes, over the limit of ${limit}`);
+    const bytes = Buffer.alloc(stat.size);
+    let n = 0, got;
+    while (n < bytes.length && (got = fs.readSync(fd, bytes, n, bytes.length - n, n)) > 0) n += got;
+    return new Uint8Array(bytes.buffer, bytes.byteOffset, n);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Reads <dir>/assets.json into one map of metadata and bytes for the assets the song uses. Every
+ * entry is checked for shape and containment; only the used ones are read, hashed and sized from
+ * their WAV headers (nothing is decoded here).
+ */
+async function readAssets(dir, song) {
   const manifestFile = path.join(dir, 'assets.json');
   let manifest;
-  try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch (e) { fail(`${manifestFile}: ${e.message}`); }
+  try { manifest = JSON.parse(Buffer.from(readBounded(manifestFile, MAX_MANIFEST_BYTES)).toString('utf8')); } catch (e) { fail(`${manifestFile}: ${e.message}`); }
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) fail(`${manifestFile}: expected an object of assets`);
+  const count = Object.keys(manifest).length;
+  if (count > MAX_MANIFEST_ENTRIES) fail(`${manifestFile}: ${count} assets (limit ${MAX_MANIFEST_ENTRIES})`);
+  const used = new Set(song !== null && typeof song === 'object' && Array.isArray(song.samples)
+    ? song.samples.filter((s) => s !== null && typeof s === 'object' && typeof s.asset === 'string').map((s) => s.asset) : []);
   const assets = {};
+  let total = 0; // bytes of the used files read so far
   let base;
   try { base = fs.realpathSync(dir); } catch (e) { fail(`${dir}: ${e.message}`); }
   for (const [id, entry] of Object.entries(manifest)) {
@@ -92,9 +122,11 @@ async function readAssets(dir) {
     let file;
     try { file = fs.realpathSync(path.resolve(base, entry.file)); } catch (e) { fail(`asset ${JSON.stringify(id)} (${entry.file}): ${e.message}`); }
     if (path.isAbsolute(entry.file) || !file.startsWith(base + path.sep)) fail(`asset ${JSON.stringify(id)}: ${entry.file} is outside ${dir}`);
+    if (!used.has(id)) continue;
     let bytes, meta;
     try {
-      bytes = new Uint8Array(fs.readFileSync(file));
+      bytes = readBounded(file, MAX_ASSET_FILE_BYTES - total);
+      total += bytes.byteLength;
       meta = await describeAsset(bytes);
     } catch (e) { fail(`asset ${JSON.stringify(id)} (${entry.file}): ${e.message}`); }
     if (meta.sha256 !== entry.sha256.toLowerCase())
@@ -156,7 +188,7 @@ function exportMidi(song, assets) {
 
 let song;
 try { song = JSON.parse(fs.readFileSync(songFile, 'utf8')); } catch (e) { fail(`${songFile}: ${e.message}`); }
-const assets = values.assets === undefined ? {} : await readAssets(values.assets);
+const assets = values.assets === undefined ? {} : await readAssets(values.assets, song);
 const result = await buildHosted(song, { assets, rate, model: values.model, sidDriver: readDriver(), renderSid, recipe });
 
 const { left, right, ...stats } = result.render ?? {};
