@@ -165,6 +165,18 @@ the loop seams.
 usage, note ranges); `--pattern N` prints a tracker grid; `--dir <dir> --out file.json` sweeps
 every module in a directory.
 
+`render.js` also prints integrated loudness, the short-term maximum and true peak after ITU-R
+BS.1770 / EBU R 128. `node tools/loudness.js build/a.it build/b.it c.wav` puts a set of cues in
+one table, with each cue's distance from the set's median or from `--target <LUFS>`, and flags
+the ones outside `--tolerance`. It measures and never changes a song:
+[docs/loudness.md](docs/loudness.md).
+
+`node tools/song-diff.js old.json new.json` says what changed musically between two versions of
+a song: settings, samples, notes moved, repitched, added or removed per pattern and channel, the
+order list, the adaptive block. Patterns and samples are matched by content first, so one
+inserted pattern is reported as one, and it states what is untouched:
+[docs/song-diff.md](docs/song-diff.md).
+
 ## Adaptive music (CozyAdaptive)
 
 A song can declare an `adaptive` block: intensity-ordered layers and named sections.
@@ -338,7 +350,8 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
   `lib.js`, helpers for generator scripts
 - `tools/` — `json2it.js` (compiler), `it2json.js` (IT back to JSON), `json2mod.js` and
   `mod-check.js` (Amiga), `json2sid.js` (C64), `json2midi.js`, `lint.js`, `render.js`,
-  `analyze.js`, `adaptive-check.js`, `merge.js`, `schema.js`, `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
+  `analyze.js`, `loudness.js`, `song-diff.js`, `adaptive-check.js`, `merge.js`, `schema.js`,
+  `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
   library), `hosted/` (bounded builds), `serve.py` (dev server)
 - `schema/` — JSON Schemas for songs and adaptive manifests
 - `examples/` — the adaptive starter: a playable scene with its cue's source
@@ -352,7 +365,8 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
   [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),
   [sound-library.md](docs/sound-library.md) (the preset catalog),
   [adaptive-check.md](docs/adaptive-check.md) (checking an adaptive song),
-  [schema.md](docs/schema.md) (the schemas)
+  [schema.md](docs/schema.md) (the schemas), [loudness.md](docs/loudness.md),
+  [song-diff.md](docs/song-diff.md)
 - `vendor/` — itwriter and the cRSID source
 - `tests/` — `npm test` (Node's test runner; nothing is played aloud)
 - `build/` — generated files (not in git)

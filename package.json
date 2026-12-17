@@ -42,7 +42,9 @@
     "cozy-mod-check": "tools/mod-check.js",
     "cozy-sound-library": "tools/sound-library.js",
     "cozy-hosted-build": "tools/hosted-build-cli.js",
-    "cozy-adaptive-check": "tools/adaptive-check.js"
+    "cozy-adaptive-check": "tools/adaptive-check.js",
+    "cozy-loudness": "tools/loudness.js",
+    "cozy-diff": "tools/song-diff.js"
   },
   "exports": {
     "./adaptive": "./player/cozy-adaptive.js",

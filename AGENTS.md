@@ -34,6 +34,8 @@ node tools/json2mod.js songs/<name>.json build/<name>.mod && node tools/mod-chec
 node tools/json2sid.js songs/<name>.json build/<name>.sid --measure 60   # C64, a song with a `sid` object
 node tools/json2midi.js songs/<name>.json build/<name>.mid   # MIDI for a DAW
 node tools/adaptive-check.js songs/<name>.json   # an adaptive song: every section and level, waits, transitions
+node tools/loudness.js build/a.it build/b.it     # loudness (LUFS) and true peak of a set of cues, side by side
+node tools/song-diff.js old.json new.json        # what changed musically between two versions of a song
 node tools/sound-library.js --audition <preset>  # → build/audition/<preset>.it
 python3 tools/serve.py 8123                      # local pages: /, /listen/, /player/
 ```
@@ -148,5 +150,7 @@ page that drives it. The format is also described by `schema/song.schema.json`
    peak is below 1.0 with no clipped samples, and the RMS is not near silence.
 4. `node tools/analyze.js build/<name>.it --pattern N` when you need to see what was written.
 5. `npm test` if you changed anything under `tools/`, `player/`, `sid/` or `songs/lib.js`.
+6. When you revised an existing song, `node tools/song-diff.js old.json new.json`: confirm that
+   only what you meant to change is reported.
 
 Report what you ran, what it printed, and whether anyone listened.
