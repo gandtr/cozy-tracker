@@ -251,6 +251,14 @@ export class TrackerDoc {
           pat.channels = pat.channels.map((ch) => (Array.isArray(ch) ? Object.fromEntries(Object.entries(ch)) : ch));
         }
       }
+      // A SID song always has 3 voices: a pattern written with fewer gets the rest as empty
+      // voices. This is how the song is read, not an edit, so it is not in the history and
+      // an untouched song stays clean.
+      if (isSid(this.#json)) {
+        for (const pat of this.#json.patterns) {
+          if (pat && typeof pat === 'object' && Array.isArray(pat.channels)) while (pat.channels.length < 3) pat.channels.push({});
+        }
+      }
     }
     this.#maxHistory = maxHistory;
   }
@@ -352,8 +360,7 @@ export class TrackerDoc {
       if (order.length >= MAX_ORDER) throw new Error(`order list can have at most ${MAX_ORDER} entries`);
     }
     const jumps = insertOrderAt !== undefined ? planJumps(patterns, insertMap(insertOrderAt), this.#order().length) : [];
-    const rawCh = channelCountOf(this.#json);
-    const nCh = isSid(this.#json) ? Math.min(3, Math.max(1, rawCh)) : Math.max(1, rawCh);
+    const nCh = isSid(this.#json) ? 3 : Math.max(1, channelCountOf(this.#json));
     const trimmed = typeof name === 'string' ? name.trim() : '';
     const pat = { rows, ...(trimmed ? { name: trimmed } : {}), channels: Array.from({ length: nCh }, () => ({})) };
     const index = patterns.length;

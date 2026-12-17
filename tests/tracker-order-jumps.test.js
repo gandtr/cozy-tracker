@@ -1,7 +1,8 @@
 // Order-list edits keep every order index in the song pointing at the same music: Bxx jumps in
-// pattern cells, adaptive.sections, sid.loop and sid.sections.
+// pattern cells, adaptive.sections, sid.loop and sid.sections. And a SID song always has 3 voices.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { TrackerDoc } from '../player/tracker-doc.js';
 import { trackerPage, pageSong, plain } from './tracker-page-harness.js';
 
@@ -257,4 +258,55 @@ test('removing an order slot through the page carries the jump with it', async (
   await t.load('loop.json');
   t.tracker.doc.removeOrder(0);
   assert.equal(plain(t.tracker.doc.json).patterns[2].channels[0][7].fx, 'B00');
+});
+
+// ---------- SID voices ----------
+
+const cutSid = () => {
+  const s = JSON.parse(fs.readFileSync(new URL('./fixtures/sid_hedgerow_reel.json', import.meta.url), 'utf8'));
+  for (const p of s.patterns) p.channels.length = 2;
+  s.channelnames = s.channelnames.slice(0, 2);
+  return s;
+};
+
+test('a SID song written with fewer than three voices gets the rest as empty voices', () => {
+  const d = new TrackerDoc(cutSid());
+  assert.ok(d.json.patterns.every((p) => p.channels.length === 3), 'every pattern has 3 voices');
+  assert.ok(d.json.patterns.every((p) => Object.keys(p.channels[2]).length === 0), 'the added voice is empty');
+  assert.equal(d.dirty, false, 'an untouched song is not dirty');
+  assert.equal(d.canUndo, false);
+  const base = copy(d.json);
+
+  d.setCell(0, 0, 2, { note: 'C-5', instrument: 0 });
+  assert.deepEqual(d.json.patterns[0].channels[2], { 0: { note: 'C-5', instrument: 0 } });
+  d.undo();
+  assert.deepEqual(d.json, base, 'undo keeps the third voice');
+
+  assert.throws(() => d.addChannel(), /3 fixed voices/);
+  const p = d.addPattern({ rows: 16 });
+  assert.equal(d.json.patterns[p].channels.length, 3, 'a new pattern gets 3 voices');
+  d.undo();
+  assert.deepEqual(d.json, base);
+});
+
+test('a SID song with no channel names and one voice still gets 3; an IT song is not padded', () => {
+  const s = cutSid();
+  for (const p of s.patterns) p.channels.length = 1;
+  delete s.channelnames;
+  const d = new TrackerDoc(s);
+  assert.ok(d.json.patterns.every((p) => p.channels.length === 3));
+  assert.equal(d.json.patterns[d.addPattern()].channels.length, 3);
+
+  const it = pageSong('it', [8]);
+  const e = new TrackerDoc(it);
+  assert.deepEqual(e.json, it);
+  assert.equal(e.json.patterns[e.addPattern()].channels.length, 1);
+});
+
+test('the page shows three voices for a SID song cut to two, and the song stays clean', async () => {
+  const t = trackerPage();
+  t.serve('cut.json', cutSid());
+  await t.load('cut.json');
+  assert.equal(t.state().grid.channels.length, 3);
+  assert.equal(t.tracker.doc.dirty, false);
 });
