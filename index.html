@@ -93,7 +93,7 @@
       layers, transitions and re-scores itself in real time. No stem stacks. No crossfade rigs.
       Kilobytes, not megabytes.</p>
     <div class="cta">
-      <a class="btn primary" href="player/?song=../demos/night_bus.it">Open the tracker</a>
+      <a class="btn primary" href="player/?song=../demos/iron_lantern.it">Open the tracker</a>
       <a class="btn" href="https://studio.tracker.coze.org/">Cozy Studio (hosted)</a>
     </div>
   </div>
@@ -124,7 +124,7 @@
       <div class="card"><div class="ic">⚖️</div><h3>No sample-license landmines</h3>
         <p>Sounds are synthesized from the built-in library or come from samples you choose. The demos here use only synthesis and CC0 waveforms.</p></div>
       <div class="card"><div class="ic">🪶</div><h3>Kilobytes, not megabytes</h3>
-        <p>The adaptive scores here are 89–170&nbsp;KB. A five-stem rig is tens of MB. That gap decides whether your web or mobile game ships with music.</p></div>
+        <p>The adaptive score here is 226&nbsp;KB, and the chiptune demos are ~40–110&nbsp;KB. A five-stem rig is tens of MB. That gap decides whether your web or mobile game ships with music.</p></div>
       <div class="card"><div class="ic">🧪</div><h3>Music QA, automated</h3>
         <p>A linter catches dissonance and register clashes before you hear them. Offline rendering + metering make a soundtrack you can regression-test.</p></div>
       <div class="card"><div class="ic">🧩</div><h3>Data-driven</h3>
@@ -141,13 +141,13 @@
     <p class="lead">Alongside every module, cozy emits a manifest describing its layers and sections.
       Your game reads the module + manifest and gets <span class="mono">setIntensity()</span> and
       <span class="mono">transitionTo()</span>.</p>
-    <pre><span class="cmt">// siege_engine.cozy.json — emitted next to siege_engine.it (real output)</span>
-{ <span class="str">"layers"</span>: [ { <span class="str">"name"</span>:<span class="str">"core"</span>,  <span class="str">"channels"</span>:[3,4],   <span class="str">"above"</span>:0    },
-             { <span class="str">"name"</span>:<span class="str">"riff"</span>,  <span class="str">"channels"</span>:[5],     <span class="str">"above"</span>:0.25 },
-             { <span class="str">"name"</span>:<span class="str">"drums"</span>, <span class="str">"channels"</span>:[0,1,2], <span class="str">"above"</span>:0.45 },
-             { <span class="str">"name"</span>:<span class="str">"stabs"</span>, <span class="str">"channels"</span>:[7],     <span class="str">"above"</span>:0.65 },
-             { <span class="str">"name"</span>:<span class="str">"lead"</span>,  <span class="str">"channels"</span>:[6,8],   <span class="str">"above"</span>:0.8  } ],
-  <span class="str">"sections"</span>: { <span class="str">"explore"</span>:[7,8], <span class="str">"bridge"</span>:[9,9], <span class="str">"combat"</span>:[11,14], <span class="str">"boss"</span>:[16,17] },
+    <pre><span class="cmt">// iron_lantern.cozy.json — emitted next to iron_lantern.it (real output)</span>
+{ <span class="str">"layers"</span>: [ { <span class="str">"name"</span>:<span class="str">"bed"</span>,   <span class="str">"channels"</span>:[1,2,3],    <span class="str">"above"</span>:0    },
+             { <span class="str">"name"</span>:<span class="str">"pulse"</span>, <span class="str">"channels"</span>:[4,5],      <span class="str">"above"</span>:0.2  },
+             { <span class="str">"name"</span>:<span class="str">"drums"</span>, <span class="str">"channels"</span>:[6,7,8],    <span class="str">"above"</span>:0.45 },
+             { <span class="str">"name"</span>:<span class="str">"lead"</span>,  <span class="str">"channels"</span>:[9,10],     <span class="str">"above"</span>:0.7  },
+             { <span class="str">"name"</span>:<span class="str">"iron"</span>,  <span class="str">"channels"</span>:[11,12,13], <span class="str">"above"</span>:0.85 } ],
+  <span class="str">"sections"</span>: { <span class="str">"explore"</span>:[1,8], <span class="str">"bridge"</span>:[9,9], <span class="str">"combat"</span>:[10,17], <span class="str">"boss"</span>:[18,25] },
   <span class="str">"loop"</span>: <span class="str">"explore"</span> }</pre>
     <div class="tabs" role="tablist" aria-label="engine">
       <button type="button" class="tab on" role="tab" aria-selected="true" aria-controls="snippet" data-t="web">web</button>
@@ -161,9 +161,9 @@
 <section id="live">
   <div class="wrap">
     <h2><span class="k">Feel it</span>The score reacts. Right here.</h2>
-    <p class="lead">This is <em>Siege Engine</em> — one 89&nbsp;KB module + its manifest,
+    <p class="lead">This is <em>Iron Lantern</em> — one 226&nbsp;KB module + its manifest,
       driven by the same two calls your game would make. Change the game state; the music
-      transitions at the next musical boundary. Drag intensity; layers drop in and out live.</p>
+      transitions at the next musical boundary. Drag intensity; five layers (bed, pulse, drums, lead, iron) drop in and out live.</p>
     <div class="card" id="demoPanel">
       <div style="display:flex; gap:.6rem; flex-wrap:wrap; align-items:center;">
         <button class="btn primary" id="dStart">▶ start the demo</button>
@@ -186,65 +186,39 @@
         </div>
         <canvas id="dScope" style="width:100%; height:44px; margin-top:.9rem; background:#0a0c10; border-radius:8px;"></canvas>
       </div>
-      <pre style="margin:.9rem 0 0; font-size:.8rem;" id="dCode"><span class="kw">const</span> music = <span class="kw">await</span> CozyAdaptive.<span class="fn">create</span>(<span class="str">'siege_engine.it'</span>, <span class="str">'siege_engine.cozy.json'</span>);</pre>
-    </div>
-
-    <h2 style="margin-top:2.6rem;"><span class="k">Two songs, one file</span>A composed bridge between them.</h2>
-    <p class="lead">Combat music and exploration music are <em>different songs</em> — different key,
-      tempo, and feel. A composed bridge walks one into the other (an E pedal resolving
-      into A&nbsp;minor while the clock ramps 150&nbsp;→&nbsp;112&nbsp;BPM), and all three are merged into a
-      single 170&nbsp;KB module. One call crosses between songs, musically.</p>
-    <div class="card">
-      <div style="display:flex; gap:.6rem; flex-wrap:wrap; align-items:center;">
-        <button class="btn primary" id="bStart">▶ start</button>
-        <button class="btn" id="bSiege" style="display:none;">⚔️ Siege Engine</button>
-        <button class="btn" id="bNight" style="display:none;">🌙 Night Bus</button>
-        <span id="bState" class="mono" style="color:var(--dim); font-size:.85rem;"></span>
-        <span style="flex:1"></span>
-        <button class="btn" id="bStop" style="display:none;">■</button>
-      </div>
-      <pre style="margin:.9rem 0 0; font-size:.8rem;" id="bCode"><span class="kw">const</span> music = <span class="kw">await</span> CozyAdaptive.<span class="fn">create</span>(<span class="str">'siege_to_night.it'</span>, <span class="str">'siege_to_night.cozy.json'</span>);</pre>
+      <pre style="margin:.9rem 0 0; font-size:.8rem;" id="dCode"><span class="kw">const</span> music = <span class="kw">await</span> CozyAdaptive.<span class="fn">create</span>(<span class="str">'iron_lantern.it'</span>, <span class="str">'iron_lantern.cozy.json'</span>);</pre>
     </div>
   </div>
 </section>
 
 <section id="demos">
   <div class="wrap">
-    <h2><span class="k">Hear it</span>Thirty modules, all composed by models.</h2>
+    <h2><span class="k">Hear it</span>Twenty-one modules, composed by Opus 5.5 and GPT-6.3 Astra.</h2>
     <p class="lead">Every track was written as song JSON by a model, from synthesized or CC0 samples, then compiled
       to a self-contained module. Open one in the browser player — pattern view, per-channel
-      solo/mute, oscilloscope. Each is credited with the model that composed it and the date, so the list tracks progress.</p>
+      solo/mute, oscilloscope. Each is credited with the model that composed it and the date.</p>
     <div class="demos">
-      <div class="demo"><div class="meta">Brass &amp; Butter Sky-Port<small>free style · F→G shuffled sky-port town</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/brass_and_butter.it" aria-label="open Brass and Butter Sky-Port in the player">▶</a></div>
-      <div class="demo"><div class="meta">Crooked Salvage Barge<small>chiptune · Fm→Gm salvage shop shuffle</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/crooked_salvage_barge.it" aria-label="open Crooked Salvage Barge in the player">▶</a></div>
-      <div class="demo"><div class="meta">Copper-Bar Skytrain<small>amiga demoscene · 4-ch G→A anthem</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/copper_bar_skytrain.it" aria-label="open Copper-Bar Skytrain in the player">▶</a></div>
-      <div class="demo"><div class="meta">Clockwork Rooftops<small>amiga game music · 4-ch action stage</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/clockwork_rooftops.it" aria-label="open Clockwork Rooftops in the player">▶</a></div>
-      <div class="demo"><div class="meta">Silver Zeppelin at Golden Hour<small>demo-style · 1990s PC demo flight</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/silver_zeppelin.it" aria-label="open Silver Zeppelin at Golden Hour in the player">▶</a></div>
-      <div class="demo"><div class="meta">Tram Line Ramen Blues<small>jazz-hop · swung F jazz-blues</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/tram_line_ramen.it" aria-label="open Tram Line Ramen Blues in the player">▶</a></div>
-      <div class="demo"><div class="meta">Viaduct at 1 AM<small>synthwave · Dm→Em midnight escape</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/viaduct_at_1am.it" aria-label="open Viaduct at 1 AM in the player">▶</a></div>
-      <div class="demo"><div class="meta">Sunken Nave<small>ambient · D Lydian arctic cathedral</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/sunken_nave.it" aria-label="open Sunken Nave in the player">▶</a></div>
-      <div class="demo"><div class="meta">Monsoon Skiff Run<small>jungle · 170 BPM chopped breaks</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/monsoon_skiff_run.it" aria-label="open Monsoon Skiff Run in the player">▶</a></div>
-      <div class="demo"><div class="meta">Slag Bridge Run<small>rock-metal · Em→F#m forge world</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/slag_bridge_run.it" aria-label="open Slag Bridge Run in the player">▶</a></div>
-      <div class="demo"><div class="meta">Ringskimmer<small>trance-techno · F#m→G#m solar-sail race</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/ringskimmer.it" aria-label="open Ringskimmer in the player">▶</a></div>
-      <div class="demo"><div class="meta">Armada at Daybreak<small>orchestral · canyon citadel overture</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/armada_at_daybreak.it" aria-label="open Armada at Daybreak in the player">▶</a></div>
-      <div class="demo"><div class="meta">Lantern Bazaar at Dusk<small>world &amp; folk · 9/8 D hijaz bazaar</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/lantern_bazaar.it" aria-label="open Lantern Bazaar at Dusk in the player">▶</a></div>
-      <div class="demo"><div class="meta">Reactor Descent<small>dark ambient · E phrygian geothermal shaft</small><small class="credit">Claude Opus · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/reactor_descent.it" aria-label="open Reactor Descent in the player">▶</a></div>
-      <div class="demo"><div class="meta">Neon Glow<small>A minor upbeat chiptune</small><small class="credit">Gemini 3.1 Pro · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/neon_glow.it" aria-label="open Neon Glow in the player">▶</a></div>
-      <div class="demo"><div class="meta">Pixel Rain<small>D minor atmospheric · canon shimmer</small><small class="credit">Gemini 3.1 Pro · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/pixel_rain.it" aria-label="open Pixel Rain in the player">▶</a></div>
-      <div class="demo"><div class="meta">Pocket Tram<small>Bb major chip-pop · syncopated groove</small><small class="credit">Gpt-6 Astra · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/pocket_tram.it" aria-label="open Pocket Tram in the player">▶</a></div>
-      <div class="demo"><div class="meta">Copper Kite<small>E Dorian chase · clipped pulse hook</small><small class="credit">Gpt-6 Astra · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/copper_kite.it" aria-label="open Copper Kite in the player">▶</a></div>
-      <div class="demo"><div class="meta">Moth Clock<small>D minor chip waltz</small><small class="credit">Gpt-6 Astra · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/moth_clock.it" aria-label="open Moth Clock in the player">▶</a></div>
-      <div class="demo"><div class="meta">Glass Harbor<small>F major nocturne · slow reflections</small><small class="credit">Gpt-6 Astra · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/glass_harbor.it" aria-label="open Glass Harbor in the player">▶</a></div>
+      <div class="demo"><div class="meta">Iron Lantern<small>adaptive synthwave · explore, bridge, combat &amp; boss</small><small class="credit">Claude Opus 5.5 · 2026-12-17</small></div><a class="btn" href="player/?song=../demos/iron_lantern.it" aria-label="open Iron Lantern in the player">▶</a></div>
+      <div class="demo"><div class="meta">Cobalt Glider<small>chiptune · 150 BPM D major melodic hook</small><small class="credit">GPT-6.3 Astra · 2026-12-17</small></div><a class="btn" href="player/?song=../demos/cobalt_glider.it" aria-label="open Cobalt Glider in the player">▶</a></div>
+      <div class="demo"><div class="meta">Midnight Ferry<small>jazz-hop · 88 BPM swung pocket &amp; warm chords</small><small class="credit">GPT-6.3 Astra · 2026-12-17</small></div><a class="btn" href="player/?song=../demos/midnight_ferry.it" aria-label="open Midnight Ferry in the player">▶</a></div>
+      <div class="demo"><div class="meta">Brass &amp; Butter Sky-Port<small>free style · F→G shuffled sky-port town</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/brass_and_butter.it" aria-label="open Brass and Butter Sky-Port in the player">▶</a></div>
+      <div class="demo"><div class="meta">Crooked Salvage Barge<small>chiptune · Fm→Gm salvage shop shuffle</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/crooked_salvage_barge.it" aria-label="open Crooked Salvage Barge in the player">▶</a></div>
+      <div class="demo"><div class="meta">Copper-Bar Skytrain<small>amiga demoscene · 4-ch G→A anthem</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/copper_bar_skytrain.it" aria-label="open Copper-Bar Skytrain in the player">▶</a></div>
+      <div class="demo"><div class="meta">Clockwork Rooftops<small>amiga game music · 4-ch action stage</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/clockwork_rooftops.it" aria-label="open Clockwork Rooftops in the player">▶</a></div>
+      <div class="demo"><div class="meta">Silver Zeppelin at Golden Hour<small>demo-style · 1990s PC demo flight</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/silver_zeppelin.it" aria-label="open Silver Zeppelin at Golden Hour in the player">▶</a></div>
+      <div class="demo"><div class="meta">Tram Line Ramen Blues<small>jazz-hop · swung F jazz-blues</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/tram_line_ramen.it" aria-label="open Tram Line Ramen Blues in the player">▶</a></div>
+      <div class="demo"><div class="meta">Viaduct at 1 AM<small>synthwave · Dm→Em midnight escape</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/viaduct_at_1am.it" aria-label="open Viaduct at 1 AM in the player">▶</a></div>
+      <div class="demo"><div class="meta">Sunken Nave<small>ambient · D Lydian arctic cathedral</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/sunken_nave.it" aria-label="open Sunken Nave in the player">▶</a></div>
+      <div class="demo"><div class="meta">Monsoon Skiff Run<small>jungle · 170 BPM chopped breaks</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/monsoon_skiff_run.it" aria-label="open Monsoon Skiff Run in the player">▶</a></div>
+      <div class="demo"><div class="meta">Slag Bridge Run<small>rock-metal · Em→F#m forge world</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/slag_bridge_run.it" aria-label="open Slag Bridge Run in the player">▶</a></div>
+      <div class="demo"><div class="meta">Ringskimmer<small>trance-techno · F#m→G#m solar-sail race</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/ringskimmer.it" aria-label="open Ringskimmer in the player">▶</a></div>
+      <div class="demo"><div class="meta">Armada at Daybreak<small>orchestral · canyon citadel overture</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/armada_at_daybreak.it" aria-label="open Armada at Daybreak in the player">▶</a></div>
+      <div class="demo"><div class="meta">Lantern Bazaar at Dusk<small>world &amp; folk · 9/8 D hijaz bazaar</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/lantern_bazaar.it" aria-label="open Lantern Bazaar at Dusk in the player">▶</a></div>
+      <div class="demo"><div class="meta">Reactor Descent<small>dark ambient · E phrygian geothermal shaft</small><small class="credit">Claude Opus 5.5 · 2026-12-06</small></div><a class="btn" href="player/?song=../demos/reactor_descent.it" aria-label="open Reactor Descent in the player">▶</a></div>
       <div class="demo"><div class="meta">Peach Orchard<small>bright chip-pop</small><small class="credit">Claude Opus 5.5 · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/peach_orchard.it" aria-label="open Peach Orchard in the player">▶</a></div>
       <div class="demo"><div class="meta">Tide Pool Radio<small>D dorian drift</small><small class="credit">Claude Opus 5.5 · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/tide_pool_radio.it" aria-label="open Tide Pool Radio in the player">▶</a></div>
       <div class="demo"><div class="meta">Crypt Lanterns<small>12/8 dungeon gallop</small><small class="credit">Claude Opus 5.5 · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/crypt_lanterns.it" aria-label="open Crypt Lanterns in the player">▶</a></div>
       <div class="demo"><div class="meta">Skyline Relay<small>G minor chase</small><small class="credit">Claude Opus 5.5 · 2026-09-23</small></div><a class="btn" href="player/?song=../demos/skyline_relay.it" aria-label="open Skyline Relay in the player">▶</a></div>
-      <div class="demo"><div class="meta">Lantern Walk<small>gentle chip · composition study</small><small class="credit">model not recorded · 2026-09-08</small></div><a class="btn" href="player/?song=../demos/lantern_walk.it" aria-label="open Lantern Walk in the player">▶</a></div>
-      <div class="demo"><div class="meta">Night Bus<small>laid-back groove · chords and flute</small><small class="credit">Claude Fable 5 · 2026-07-12</small></div><a class="btn" href="player/?song=../demos/night_bus.it" aria-label="open Night Bus in the player">▶</a></div>
-      <div class="demo"><div class="meta">First Light<small>melodic · key-change climax</small><small class="credit">Claude Fable 5 · 2026-07-12</small></div><a class="btn" href="player/?song=../demos/first_light.it" aria-label="open First Light in the player">▶</a></div>
-      <div class="demo"><div class="meta">Siege Engine<small>aggressive driver</small><small class="credit">Claude Fable 5 · 2026-07-12</small></div><a class="btn" href="player/?song=../demos/siege_engine.it" aria-label="open Siege Engine in the player">▶</a></div>
-      <div class="demo"><div class="meta">Winter Orbit<small>sparse ambient</small><small class="credit">Claude Fable 5 · 2026-07-12</small></div><a class="btn" href="player/?song=../demos/winter_orbit.it" aria-label="open Winter Orbit in the player">▶</a></div>
-      <div class="demo"><div class="meta">Paper Hearts<small>chip-pop</small><small class="credit">Claude Fable 5 · 2026-07-12</small></div><a class="btn" href="player/?song=../demos/paper_hearts.it" aria-label="open Paper Hearts in the player">▶</a></div>
     </div>
   </div>
 </section>
@@ -299,9 +273,9 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
 <script type="module">
   import { CozyAdaptive } from './player/cozy-adaptive.js';
 
-  let music = null, music2 = null, analyser = null, scopeData = null;
+  let music = null, analyser = null, scopeData = null;
   // One audio source at a time. Every start and stop takes a new owner generation, so a
-  // demo whose create() resolves after the jukebox, the other demo or ■ took over is
+  // demo whose create() resolves after the jukebox or ■ took over is
   // disposed instead of playing alongside.
   let owner = 0, scopeFrame = 0;
   const $ = (id) => document.getElementById(id);
@@ -317,18 +291,11 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     $('dControls').style.display = 'none';
     $('dStart').disabled = false;
     $('dState').textContent = '';
-    showCall(`<span class="kw">const</span> music = <span class="kw">await</span> CozyAdaptive.<span class="fn">create</span>(<span class="str">'siege_engine.it'</span>, <span class="str">'siege_engine.cozy.json'</span>);`);
+    showCall(`<span class="kw">const</span> music = <span class="kw">await</span> CozyAdaptive.<span class="fn">create</span>(<span class="str">'iron_lantern.it'</span>, <span class="str">'iron_lantern.cozy.json'</span>);`);
   }
-  function idleDemo2() {
-    music2?.dispose();
-    music2 = null;
-    for (const id of ['bSiege', 'bNight', 'bStop']) $(id).style.display = 'none';
-    $('bStart').disabled = false;
-    $('bState').textContent = '';
-  }
-  // Stops both demos, playing or still loading.
-  function silenceDemos() { owner++; idleDemo1(); idleDemo2(); }
-  // Starts a demo as the only audio source; resolves to null when it lost ownership.
+  // Stops the demo, playing or still loading.
+  function silenceDemos() { owner++; idleDemo1(); }
+  // Starts the demo as the only audio source; resolves to null when it lost ownership.
   async function claim(load) {
     silenceDemos();
     window.cozyJukebox?.stopAll();
@@ -346,7 +313,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
 
   $('dStart').addEventListener('click', async () => {
     if (music) return;
-    const loading = claim(() => CozyAdaptive.create('demos/siege_engine.it', 'demos/siege_engine.cozy.json', { intensity: 1 }));
+    const loading = claim(() => CozyAdaptive.create('demos/iron_lantern.it', 'demos/iron_lantern.cozy.json', { intensity: 1 }));
     $('dStart').disabled = true;
     $('dState').textContent = 'loading…';
     try {
@@ -385,39 +352,6 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     if (!music) return;
     owner++;
     idleDemo1();
-  });
-
-  // --- demo 2: two songs, one file, composed bridge ---
-  const bCode = $('bCode');
-  $('bStart').addEventListener('click', async () => {
-    if (music2) return;
-    const loading = claim(() => CozyAdaptive.create('demos/siege_to_night.it', 'demos/siege_to_night.cozy.json', { intensity: 1 }));
-    $('bStart').disabled = true;
-    $('bState').textContent = 'loading…';
-    try {
-      music2 = await loading;
-      if (!music2) return;
-      music2.onProgress((d) => { $('bState').textContent = `section: ${music2.section} · ord ${d.order}`; });
-      for (const id of ['bSiege', 'bNight', 'bStop']) $(id).style.display = 'inline-block';
-    } catch (e) {
-      $('bState').textContent = 'demo failed to load: ' + e.message;
-      $('bStart').disabled = false;
-    }
-  });
-  $('bNight').addEventListener('click', () => {
-    if (!music2) return;
-    music2.transitionTo('nb:groove', { via: 'bridge' });
-    bCode.innerHTML = `music.<span class="fn">transitionTo</span>(<span class="str">'nb:groove'</span>, { via: <span class="str">'bridge'</span> });  <span class="cmt">// E pedal → Am, 150 → 112 BPM</span>`;
-  });
-  $('bSiege').addEventListener('click', () => {
-    if (!music2) return;
-    music2.transitionTo('siege:explore', { via: 'siege:bridge' });
-    bCode.innerHTML = `music.<span class="fn">transitionTo</span>(<span class="str">'siege:explore'</span>, { via: <span class="str">'siege:bridge'</span> });`;
-  });
-  $('bStop').addEventListener('click', () => {
-    if (!music2) return;
-    owner++;
-    idleDemo2();
   });
 
   function drawScope() {

@@ -100,12 +100,12 @@ test('P5: Space on a focused playlist row plays that track, as Enter does', asyn
     j.press(j.rows[2], code);
     assert.equal(j.mounted.state, 'loading', `${code}: the row's track starts loading`);
     await flushTasks();
-    assert.ok(j.fetches.has('/first_light.it'), `${code}: the download was not cancelled`);
-    j.fetches.get('/first_light.it')();
+    assert.ok(j.fetches.has('/midnight_ferry.it'), `${code}: the download was not cancelled`);
+    j.fetches.get('/midnight_ferry.it')();
     await flushTasks();
     assert.equal(j.mounted.state, 'playing', code);
-    assert.deepEqual(j.players[0].plays, ['/first_light.it'], code);
-    assert.equal(j.nodes.get('.jb-title').textContent, 'First Light', code);
+    assert.deepEqual(j.players[0].plays, ['/midnight_ferry.it'], code);
+    assert.equal(j.nodes.get('.jb-title').textContent, 'Midnight Ferry', code);
   }
 });
 
@@ -116,7 +116,7 @@ test('P5: Space on the page still toggles play, and leaves focused controls to t
   assert.equal(event.defaultPrevented, true);
   assert.equal(j.mounted.state, 'loading', 'Space outside any control starts the player');
   await flushTasks();
-  j.fetches.get('/night_bus.it')();
+  j.fetches.get('/iron_lantern.it')();
   await flushTasks();
   assert.equal(j.mounted.state, 'playing');
   j.press(body, 'Space');

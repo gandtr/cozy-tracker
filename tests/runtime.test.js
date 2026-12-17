@@ -1000,10 +1000,10 @@ test('jukebox keeps the latest selection when an older download completes last',
   const { mounted, instances, finish, nodes } = jukebox();
   const first = mounted.playTrack(0); await flushTasks();
   const second = mounted.playTrack(1); await flushTasks();
-  finish('paper_hearts.it', 'second'); await second;
-  finish('night_bus.it', 'first'); await first;
+  finish('cobalt_glider.it', 'second'); await second;
+  finish('iron_lantern.it', 'first'); await first;
   assert.deepEqual(instances[0].plays, ['second']);
-  assert.equal(nodes.get('.jb-title').textContent, 'Paper Hearts');
+  assert.equal(nodes.get('.jb-title').textContent, 'Cobalt Glider');
 });
 
 test('stopping or disposing the jukebox invalidates pending loads', async () => {
@@ -1011,7 +1011,7 @@ test('stopping or disposing the jukebox invalidates pending loads', async () => 
     const { mounted, instances, finish } = jukebox();
     const pending = mounted.playTrack(0); await flushTasks();
     await mounted[operation]();
-    finish('night_bus.it', 'obsolete'); await pending;
+    finish('iron_lantern.it', 'obsolete'); await pending;
     assert.equal(mounted.state, 'stopped');
     assert.deepEqual(instances[0].plays, []);
   }
@@ -1024,18 +1024,18 @@ test('rapid selection during player initialization waits for the same ready play
   assert.equal(fetches.size, 0);
   instances[0].initialize(); await flushTasks();
   assert.equal(fetches.size, 1);
-  finish('paper_hearts.it', 'second'); await Promise.all([first, second]);
+  finish('cobalt_glider.it', 'second'); await Promise.all([first, second]);
   assert.deepEqual(instances[0].plays, ['second']);
 });
 
 test('jukebox reports a failed latest download and permits retry', async () => {
   const { mounted, fetches, finish, instances, nodes } = jukebox();
   const failed = mounted.playTrack(0); await flushTasks();
-  fetches.get('/night_bus.it').resolve({ ok: false, status: 404 }); await failed;
+  fetches.get('/iron_lantern.it').resolve({ ok: false, status: 404 }); await failed;
   assert.equal(mounted.state, 'stopped');
   assert.match(nodes.get('.jb-title').textContent, /404/);
   const retry = mounted.playTrack(0); await flushTasks();
-  finish('night_bus.it', 'retry'); await retry;
+  finish('iron_lantern.it', 'retry'); await retry;
   assert.deepEqual(instances[0].plays, ['retry']);
 });
 
@@ -1043,7 +1043,7 @@ test('jukebox disposal during buffer decoding closes audio and prevents later re
   const { mounted, fetches, instances, cancelledFrames } = jukebox();
   const buffer = deferred();
   const pending = mounted.playTrack(0); await flushTasks();
-  fetches.get('/night_bus.it').resolve({ ok: true, arrayBuffer: () => buffer.promise });
+  fetches.get('/iron_lantern.it').resolve({ ok: true, arrayBuffer: () => buffer.promise });
   await flushTasks();
   await mounted.dispose();
   buffer.resolve('obsolete'); await pending;
@@ -1198,18 +1198,18 @@ test('jukebox recovers when the audio engine fails to start', async () => {
   assert.equal(instances[0].closed, true);
   const retry = mounted.playTrack(0); await flushTasks();
   instances[1].initialize(); await flushTasks();
-  finish('night_bus.it', 'retry'); await retry;
+  finish('iron_lantern.it', 'retry'); await retry;
   assert.deepEqual(instances[1].plays, ['retry']);
 });
 
 test('jukebox stops and reports a module the engine cannot read', async () => {
   const { mounted, instances, finish, nodes } = jukebox();
   const pending = mounted.playTrack(2); await flushTasks();
-  finish('first_light.it', 'junk'); await pending;
+  finish('midnight_ferry.it', 'junk'); await pending;
   assert.equal(mounted.state, 'playing');
   instances[0].error({ type: 'ptr' });
   assert.equal(mounted.state, 'stopped');
-  assert.match(nodes.get('.jb-title').textContent, /could not play First Light \(ptr\)/);
+  assert.match(nodes.get('.jb-title').textContent, /could not play Midnight Ferry \(ptr\)/);
 });
 
 test('adaptive create aborts a stalled download at the one deadline and closes audio', async () => {
@@ -1279,15 +1279,14 @@ function landingDemos() {
   return { $, creates, settle, sounding, jukeboxPlay: () => handlers.get('cozy:jukebox-play')(), jukeboxStops };
 }
 
-test('starting the second adaptive demo while the first loads leaves only the second playing', async () => {
+test('restarting the adaptive demo while a load is pending leaves only the latest playing', async () => {
   const page = landingDemos();
   page.$('dStart').click();
-  page.$('bStart').click();
-  assert.equal(page.$('dStart').disabled, false, 'the cancelled demo can start again');
+  page.$('dStart').click();
   await page.settle(page.creates[1]);
   await page.settle(page.creates[0]); // the obsolete one resolves last
-  assert.deepEqual(page.sounding(), ['demos/siege_to_night.it']);
-  assert.equal(page.$('dControls').style.display, 'none');
+  assert.deepEqual(page.sounding(), ['demos/iron_lantern.it']);
+  assert.equal(page.$('dControls').style.display, 'block');
   assert.equal(page.jukeboxStops.length, 2);
 });
 
@@ -1299,10 +1298,10 @@ test('the jukebox starting cancels a pending adaptive demo', async () => {
   assert.deepEqual(page.sounding(), []);
   assert.equal(page.$('dStart').disabled, false);
   assert.equal(page.$('dState').textContent, '');
-  page.$('bStart').click(); // a later failure of an obsolete load is not reported either
+  page.$('dStart').click(); // a later failure of an obsolete load is not reported either
   page.jukeboxPlay();
   await page.settle(page.creates[1], false);
-  assert.equal(page.$('bState').textContent, '');
+  assert.equal(page.$('dState').textContent, '');
 });
 
 // ---------- SID engine (player/sid-worklet.js, player/sid-player.js) ----------

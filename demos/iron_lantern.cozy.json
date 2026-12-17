@@ -1,0 +1,70 @@
+{
+ "layers": [
+  {
+   "name": "bed",
+   "channels": [
+    1,
+    2,
+    3
+   ],
+   "above": 0
+  },
+  {
+   "name": "pulse",
+   "channels": [
+    4,
+    5
+   ],
+   "above": 0.2
+  },
+  {
+   "name": "drums",
+   "channels": [
+    6,
+    7,
+    8
+   ],
+   "above": 0.45
+  },
+  {
+   "name": "lead",
+   "channels": [
+    9,
+    10
+   ],
+   "above": 0.7
+  },
+  {
+   "name": "iron",
+   "channels": [
+    11,
+    12,
+    13
+   ],
+   "above": 0.85
+  }
+ ],
+ "sections": {
+  "intro": [
+   0,
+   0
+  ],
+  "explore": [
+   1,
+   8
+  ],
+  "bridge": [
+   9,
+   9
+  ],
+  "combat": [
+   10,
+   17
+  ],
+  "boss": [
+   18,
+   25
+  ]
+ },
+ "loop": "explore"
+}
