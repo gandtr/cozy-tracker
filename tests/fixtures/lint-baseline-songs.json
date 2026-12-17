@@ -1,0 +1,618 @@
+{
+ "songs/demo.json": {
+  "analyzeSong": {
+   "title": "cozy-tracker demo",
+   "errors": [],
+   "warnings": [
+    {
+     "order": 0,
+     "pattern": 0,
+     "row": 30,
+     "code": "clash",
+     "message": "clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent"
+    },
+    {
+     "order": 2,
+     "pattern": 0,
+     "row": 30,
+     "code": "clash",
+     "message": "clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent"
+    },
+    {
+     "order": 3,
+     "pattern": 1,
+     "row": 31,
+     "code": "end",
+     "message": "ch2: looped sample rings past song end; write a cut or document the intended loop seam"
+    },
+    {
+     "order": 3,
+     "pattern": 1,
+     "row": 31,
+     "code": "end",
+     "message": "ch4: looped sample rings past song end; write a cut or document the intended loop seam"
+    }
+   ],
+   "limitations": [],
+   "notes": [],
+   "metrics": {
+    "seconds": 15.36,
+    "rows": 128,
+    "orders": 4,
+    "uniquePatterns": 2,
+    "unusedPatterns": 0,
+    "maxPitchedVoices": 3,
+    "rowsPerBeat": 4,
+    "rowsPerBar4_4": 16
+   }
+  },
+  "lint": {
+   "status": 0,
+   "stdout": "  O0 P0 r30: clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent\n  O2 P0 r30: clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent\n  O3 P1 r31: ch2: looped sample rings past song end; write a cut or document the intended loop seam\n  O3 P1 r31: ch4: looped sample rings past song end; write a cut or document the intended loop seam\nsongs/demo.json: 4 warning(s), 15.36s source timeline; musical quality requires audition\n",
+   "stderr": ""
+  },
+  "lintJson": {
+   "status": 0,
+   "stdout": "{\n  \"title\": \"cozy-tracker demo\",\n  \"errors\": [],\n  \"warnings\": [\n    {\n      \"order\": 0,\n      \"pattern\": 0,\n      \"row\": 30,\n      \"code\": \"clash\",\n      \"message\": \"clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent\"\n    },\n    {\n      \"order\": 2,\n      \"pattern\": 0,\n      \"row\": 30,\n      \"code\": \"clash\",\n      \"message\": \"clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent\"\n    },\n    {\n      \"order\": 3,\n      \"pattern\": 1,\n      \"row\": 31,\n      \"code\": \"end\",\n      \"message\": \"ch2: looped sample rings past song end; write a cut or document the intended loop seam\"\n    },\n    {\n      \"order\": 3,\n      \"pattern\": 1,\n      \"row\": 31,\n      \"code\": \"end\",\n      \"message\": \"ch4: looped sample rings past song end; write a cut or document the intended loop seam\"\n    }\n  ],\n  \"limitations\": [],\n  \"notes\": [],\n  \"metrics\": {\n    \"seconds\": 15.36,\n    \"rows\": 128,\n    \"orders\": 4,\n    \"uniquePatterns\": 2,\n    \"unusedPatterns\": 0,\n    \"maxPitchedVoices\": 3,\n    \"rowsPerBeat\": 4,\n    \"rowsPerBar4_4\": 16\n  }\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 1,
+   "stdout": "  O0 P0 r30: clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent\n  O2 P0 r30: clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent\n  O3 P1 r31: ch2: looped sample rings past song end; write a cut or document the intended loop seam\n  O3 P1 r31: ch4: looped sample rings past song end; write a cut or document the intended loop seam\nsongs/demo.json: 4 warning(s), 15.36s source timeline; musical quality requires audition\n",
+   "stderr": ""
+  },
+  "admit": {
+   "ok": true,
+   "errors": [],
+   "allocation": {
+    "bytes16": 18294
+   },
+   "seconds": 15.36,
+   "report": {
+    "title": "cozy-tracker demo",
+    "errors": [],
+    "warnings": [
+     {
+      "order": 0,
+      "pattern": 0,
+      "row": 30,
+      "code": "clash",
+      "message": "clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent"
+     },
+     {
+      "order": 2,
+      "pattern": 0,
+      "row": 30,
+      "code": "clash",
+      "message": "clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent"
+     },
+     {
+      "order": 3,
+      "pattern": 1,
+      "row": 31,
+      "code": "end",
+      "message": "ch2: looped sample rings past song end; write a cut or document the intended loop seam"
+     },
+     {
+      "order": 3,
+      "pattern": 1,
+      "row": 31,
+      "code": "end",
+      "message": "ch4: looped sample rings past song end; write a cut or document the intended loop seam"
+     }
+    ],
+    "limitations": [],
+    "notes": [],
+    "metrics": {
+     "seconds": 15.36,
+     "rows": 128,
+     "orders": 4,
+     "uniquePatterns": 2,
+     "unusedPatterns": 0,
+     "maxPitchedVoices": 3,
+     "rowsPerBeat": 4,
+     "rowsPerBar4_4": 16
+    }
+   },
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [
+    {
+     "order": 0,
+     "pattern": 0,
+     "row": 30,
+     "code": "clash",
+     "message": "clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent"
+    },
+    {
+     "order": 2,
+     "pattern": 0,
+     "row": 30,
+     "code": "clash",
+     "message": "clash: ch2 and ch4, 13 semitones at tick 0; check duration and harmonic intent"
+    },
+    {
+     "order": 3,
+     "pattern": 1,
+     "row": 31,
+     "code": "end",
+     "message": "ch2: looped sample rings past song end; write a cut or document the intended loop seam"
+    },
+    {
+     "order": 3,
+     "pattern": 1,
+     "row": 31,
+     "code": "end",
+     "message": "ch4: looped sample rings past song end; write a cut or document the intended loop seam"
+    }
+   ],
+   "limitations": []
+  }
+ },
+ "songs/lantern_walk.json": {
+  "analyzeSong": {
+   "title": "Lantern Walk",
+   "errors": [],
+   "warnings": [],
+   "limitations": [],
+   "notes": [],
+   "metrics": {
+    "seconds": 32.542,
+    "rows": 256,
+    "orders": 4,
+    "uniquePatterns": 4,
+    "unusedPatterns": 0,
+    "maxPitchedVoices": 3,
+    "rowsPerBeat": 4,
+    "rowsPerBar4_4": 16
+   }
+  },
+  "lint": {
+   "status": 0,
+   "stdout": "songs/lantern_walk.json: 0 warning(s), 32.542s source timeline; musical quality requires audition\n",
+   "stderr": ""
+  },
+  "lintJson": {
+   "status": 0,
+   "stdout": "{\n  \"title\": \"Lantern Walk\",\n  \"errors\": [],\n  \"warnings\": [],\n  \"limitations\": [],\n  \"notes\": [],\n  \"metrics\": {\n    \"seconds\": 32.542,\n    \"rows\": 256,\n    \"orders\": 4,\n    \"uniquePatterns\": 4,\n    \"unusedPatterns\": 0,\n    \"maxPitchedVoices\": 3,\n    \"rowsPerBeat\": 4,\n    \"rowsPerBar4_4\": 16\n  }\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 0,
+   "stdout": "songs/lantern_walk.json: 0 warning(s), 32.542s source timeline; musical quality requires audition\n",
+   "stderr": ""
+  },
+  "admit": {
+   "ok": true,
+   "errors": [],
+   "allocation": {
+    "bytes16": 11900
+   },
+   "seconds": 32.542,
+   "report": {
+    "title": "Lantern Walk",
+    "errors": [],
+    "warnings": [],
+    "limitations": [],
+    "notes": [],
+    "metrics": {
+     "seconds": 32.542,
+     "rows": 256,
+     "orders": 4,
+     "uniquePatterns": 4,
+     "unusedPatterns": 0,
+     "maxPitchedVoices": 3,
+     "rowsPerBeat": 4,
+     "rowsPerBar4_4": 16
+    }
+   },
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [],
+   "limitations": []
+  }
+ },
+ "examples/adaptive-starter/song.cozy.json": {
+  "analyzeSong": {
+   "title": "",
+   "errors": [
+    "samples, patterns and order must be arrays"
+   ],
+   "warnings": [],
+   "limitations": [],
+   "notes": [],
+   "metrics": {}
+  },
+  "lint": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: samples, patterns and order must be arrays\n"
+  },
+  "lintJson": {
+   "status": 2,
+   "stdout": "{\n  \"title\": \"\",\n  \"errors\": [\n    \"samples, patterns and order must be arrays\"\n  ],\n  \"warnings\": [],\n  \"limitations\": [],\n  \"notes\": [],\n  \"metrics\": {}\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: samples, patterns and order must be arrays\n"
+  },
+  "admit": {
+   "ok": false,
+   "errors": [
+    "samples, patterns and order must be arrays"
+   ],
+   "allocation": {
+    "bytes16": 0
+   },
+   "seconds": null,
+   "report": null,
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [],
+   "limitations": []
+  }
+ },
+ "examples/adaptive-starter/song.json": {
+  "analyzeSong": {
+   "title": "Lantern Field",
+   "errors": [],
+   "warnings": [],
+   "limitations": [],
+   "notes": [],
+   "metrics": {
+    "seconds": 34,
+    "rows": 272,
+    "orders": 17,
+    "uniquePatterns": 17,
+    "unusedPatterns": 0,
+    "maxPitchedVoices": 4,
+    "rowsPerBeat": 4,
+    "rowsPerBar4_4": 16
+   }
+  },
+  "lint": {
+   "status": 0,
+   "stdout": "examples/adaptive-starter/song.json: 0 warning(s), 34s source timeline; musical quality requires audition\n",
+   "stderr": ""
+  },
+  "lintJson": {
+   "status": 0,
+   "stdout": "{\n  \"title\": \"Lantern Field\",\n  \"errors\": [],\n  \"warnings\": [],\n  \"limitations\": [],\n  \"notes\": [],\n  \"metrics\": {\n    \"seconds\": 34,\n    \"rows\": 272,\n    \"orders\": 17,\n    \"uniquePatterns\": 17,\n    \"unusedPatterns\": 0,\n    \"maxPitchedVoices\": 4,\n    \"rowsPerBeat\": 4,\n    \"rowsPerBar4_4\": 16\n  }\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 0,
+   "stdout": "examples/adaptive-starter/song.json: 0 warning(s), 34s source timeline; musical quality requires audition\n",
+   "stderr": ""
+  },
+  "admit": {
+   "ok": true,
+   "errors": [],
+   "allocation": {
+    "bytes16": 185696
+   },
+   "seconds": 34,
+   "report": {
+    "title": "Lantern Field",
+    "errors": [],
+    "warnings": [],
+    "limitations": [],
+    "notes": [],
+    "metrics": {
+     "seconds": 34,
+     "rows": 272,
+     "orders": 17,
+     "uniquePatterns": 17,
+     "unusedPatterns": 0,
+     "maxPitchedVoices": 4,
+     "rowsPerBeat": 4,
+     "rowsPerBar4_4": 16
+    }
+   },
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [],
+   "limitations": []
+  }
+ },
+ "tests/fixtures/night_bus.json": {
+  "analyzeSong": {
+   "title": "Night Bus",
+   "errors": [
+    "sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_epiano/AKWF_epiano_0042.wav'"
+   ],
+   "warnings": [],
+   "limitations": [],
+   "notes": [],
+   "metrics": {}
+  },
+  "lint": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_epiano/AKWF_epiano_0042.wav'\n"
+  },
+  "lintJson": {
+   "status": 2,
+   "stdout": "{\n  \"title\": \"Night Bus\",\n  \"errors\": [\n    \"sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_epiano/AKWF_epiano_0042.wav'\"\n  ],\n  \"warnings\": [],\n  \"limitations\": [],\n  \"notes\": [],\n  \"metrics\": {}\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_epiano/AKWF_epiano_0042.wav'\n"
+  },
+  "admit": {
+   "ok": false,
+   "errors": [
+    "samples[4]: hosted songs use synth or asset samples",
+    "samples[5]: hosted songs use synth or asset samples"
+   ],
+   "allocation": {
+    "bytes16": 0
+   },
+   "seconds": null,
+   "report": null,
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [],
+   "limitations": []
+  }
+ },
+ "tests/fixtures/sid_hedgerow_reel.json": {
+  "analyzeSong": {
+   "title": "Hedgerow Reel (SID)",
+   "errors": [],
+   "warnings": [
+    {
+     "order": 15,
+     "pattern": 13,
+     "row": 14,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent"
+    },
+    {
+     "order": 19,
+     "pattern": 17,
+     "row": 3,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 13 semitones at tick 0; check duration and harmonic intent"
+    },
+    {
+     "order": 19,
+     "pattern": 17,
+     "row": 3,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 25 semitones at tick 2; check duration and harmonic intent"
+    },
+    {
+     "order": 31,
+     "pattern": 29,
+     "row": 14,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent"
+    }
+   ],
+   "limitations": [
+    "Effect H is not simulated (pitch, volume or flow may differ).",
+    "SID notes end at a key off (release tails are not counted); filter and pulse are not simulated."
+   ],
+   "notes": [],
+   "metrics": {
+    "seconds": 51.073,
+    "rows": 512,
+    "orders": 32,
+    "uniquePatterns": 30,
+    "unusedPatterns": 0,
+    "maxPitchedVoices": 3,
+    "rowsPerBeat": 4.8,
+    "rowsPerBar4_4": 19.2
+   }
+  },
+  "lint": {
+   "status": 0,
+   "stdout": "  O15 P13 r14: clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent\n  O19 P17 r3: clash: ch1 and ch2, 13 semitones at tick 0; check duration and harmonic intent\n  O19 P17 r3: clash: ch1 and ch2, 25 semitones at tick 2; check duration and harmonic intent\n  O31 P29 r14: clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent\n  PARTIAL: Effect H is not simulated (pitch, volume or flow may differ).\n  PARTIAL: SID notes end at a key off (release tails are not counted); filter and pulse are not simulated.\ntests/fixtures/sid_hedgerow_reel.json: 4 warning(s), 51.073s source timeline (partial simulation); musical quality requires audition\n",
+   "stderr": ""
+  },
+  "lintJson": {
+   "status": 0,
+   "stdout": "{\n  \"title\": \"Hedgerow Reel (SID)\",\n  \"errors\": [],\n  \"warnings\": [\n    {\n      \"order\": 15,\n      \"pattern\": 13,\n      \"row\": 14,\n      \"code\": \"clash\",\n      \"message\": \"clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent\"\n    },\n    {\n      \"order\": 19,\n      \"pattern\": 17,\n      \"row\": 3,\n      \"code\": \"clash\",\n      \"message\": \"clash: ch1 and ch2, 13 semitones at tick 0; check duration and harmonic intent\"\n    },\n    {\n      \"order\": 19,\n      \"pattern\": 17,\n      \"row\": 3,\n      \"code\": \"clash\",\n      \"message\": \"clash: ch1 and ch2, 25 semitones at tick 2; check duration and harmonic intent\"\n    },\n    {\n      \"order\": 31,\n      \"pattern\": 29,\n      \"row\": 14,\n      \"code\": \"clash\",\n      \"message\": \"clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent\"\n    }\n  ],\n  \"limitations\": [\n    \"Effect H is not simulated (pitch, volume or flow may differ).\",\n    \"SID notes end at a key off (release tails are not counted); filter and pulse are not simulated.\"\n  ],\n  \"notes\": [],\n  \"metrics\": {\n    \"seconds\": 51.073,\n    \"rows\": 512,\n    \"orders\": 32,\n    \"uniquePatterns\": 30,\n    \"unusedPatterns\": 0,\n    \"maxPitchedVoices\": 3,\n    \"rowsPerBeat\": 4.8,\n    \"rowsPerBar4_4\": 19.2\n  }\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 1,
+   "stdout": "  O15 P13 r14: clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent\n  O19 P17 r3: clash: ch1 and ch2, 13 semitones at tick 0; check duration and harmonic intent\n  O19 P17 r3: clash: ch1 and ch2, 25 semitones at tick 2; check duration and harmonic intent\n  O31 P29 r14: clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent\n  PARTIAL: Effect H is not simulated (pitch, volume or flow may differ).\n  PARTIAL: SID notes end at a key off (release tails are not counted); filter and pulse are not simulated.\ntests/fixtures/sid_hedgerow_reel.json: 4 warning(s), 51.073s source timeline (partial simulation); musical quality requires audition\n",
+   "stderr": ""
+  },
+  "admit": {
+   "ok": true,
+   "errors": [],
+   "allocation": {
+    "bytes16": 0
+   },
+   "seconds": 51.073,
+   "report": {
+    "title": "Hedgerow Reel (SID)",
+    "errors": [],
+    "warnings": [
+     {
+      "order": 15,
+      "pattern": 13,
+      "row": 14,
+      "code": "clash",
+      "message": "clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent"
+     },
+     {
+      "order": 19,
+      "pattern": 17,
+      "row": 3,
+      "code": "clash",
+      "message": "clash: ch1 and ch2, 13 semitones at tick 0; check duration and harmonic intent"
+     },
+     {
+      "order": 19,
+      "pattern": 17,
+      "row": 3,
+      "code": "clash",
+      "message": "clash: ch1 and ch2, 25 semitones at tick 2; check duration and harmonic intent"
+     },
+     {
+      "order": 31,
+      "pattern": 29,
+      "row": 14,
+      "code": "clash",
+      "message": "clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent"
+     }
+    ],
+    "limitations": [
+     "Effect H is not simulated (pitch, volume or flow may differ).",
+     "SID notes end at a key off (release tails are not counted); filter and pulse are not simulated."
+    ],
+    "notes": [],
+    "metrics": {
+     "seconds": 51.073,
+     "rows": 512,
+     "orders": 32,
+     "uniquePatterns": 30,
+     "unusedPatterns": 0,
+     "maxPitchedVoices": 3,
+     "rowsPerBeat": 4.8,
+     "rowsPerBar4_4": 19.2
+    }
+   },
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [
+    {
+     "order": 15,
+     "pattern": 13,
+     "row": 14,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent"
+    },
+    {
+     "order": 19,
+     "pattern": 17,
+     "row": 3,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 13 semitones at tick 0; check duration and harmonic intent"
+    },
+    {
+     "order": 19,
+     "pattern": 17,
+     "row": 3,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 25 semitones at tick 2; check duration and harmonic intent"
+    },
+    {
+     "order": 31,
+     "pattern": 29,
+     "row": 14,
+     "code": "clash",
+     "message": "clash: ch1 and ch2, 2 semitones at tick 3; check duration and harmonic intent"
+    }
+   ],
+   "limitations": [
+    "Effect H is not simulated (pitch, volume or flow may differ).",
+    "SID notes end at a key off (release tails are not counted); filter and pulse are not simulated."
+   ]
+  }
+ },
+ "tests/fixtures/siege_engine.json": {
+  "analyzeSong": {
+   "title": "Siege Engine",
+   "errors": [
+    "sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'"
+   ],
+   "warnings": [],
+   "limitations": [],
+   "notes": [],
+   "metrics": {}
+  },
+  "lint": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'\n"
+  },
+  "lintJson": {
+   "status": 2,
+   "stdout": "{\n  \"title\": \"Siege Engine\",\n  \"errors\": [\n    \"sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'\"\n  ],\n  \"warnings\": [],\n  \"limitations\": [],\n  \"notes\": [],\n  \"metrics\": {}\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'\n"
+  },
+  "admit": {
+   "ok": false,
+   "errors": [
+    "samples[4]: hosted songs use synth or asset samples",
+    "samples[6]: hosted songs use synth or asset samples"
+   ],
+   "allocation": {
+    "bytes16": 0
+   },
+   "seconds": null,
+   "report": null,
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [],
+   "limitations": []
+  }
+ },
+ "tests/fixtures/siege_to_night.json": {
+  "analyzeSong": {
+   "title": "Siege -> Night Bus",
+   "errors": [
+    "sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'"
+   ],
+   "warnings": [],
+   "limitations": [],
+   "notes": [],
+   "metrics": {}
+  },
+  "lint": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'\n"
+  },
+  "lintJson": {
+   "status": 2,
+   "stdout": "{\n  \"title\": \"Siege -> Night Bus\",\n  \"errors\": [\n    \"sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'\"\n  ],\n  \"warnings\": [],\n  \"limitations\": [],\n  \"notes\": [],\n  \"metrics\": {}\n}\n",
+   "stderr": ""
+  },
+  "lintStrict": {
+   "status": 2,
+   "stdout": "",
+   "stderr": "ERROR: sample analysis: ENOENT: no such file or directory, open '<ROOT>/library/samples/akwf/AKWF/AKWF_altosax/AKWF_altosax_0004.wav'\n"
+  },
+  "admit": {
+   "ok": false,
+   "errors": [
+    "samples[4]: hosted songs use synth or asset samples",
+    "samples[6]: hosted songs use synth or asset samples",
+    "samples[12]: hosted songs use synth or asset samples",
+    "samples[13]: hosted songs use synth or asset samples"
+   ],
+   "allocation": {
+    "bytes16": 0
+   },
+   "seconds": null,
+   "report": null,
+   "policyVersion": 3
+  },
+  "hostedLint": {
+   "warnings": [],
+   "limitations": []
+  }
+ }
+}
