@@ -1,0 +1,80 @@
+# Changelog
+
+What changed in cozy-tracker, newest first. Versions follow [semantic versioning](https://semver.org/).
+The package has not been published to the npm registry yet; until it is, install it from GitHub
+(see the README's Quickstart).
+
+## Unreleased
+
+Everything since the first public commit (version 1.0.0 in `package.json`).
+
+### Added
+
+- `cozy-loudness` (`tools/loudness.js`): integrated loudness, short-term maximum and true peak by
+  ITU-R BS.1770 / EBU R 128 for a set of cues, side by side, with outliers against the median
+  marked. See [docs/loudness.md](docs/loudness.md).
+- `cozy-diff` (`tools/song-diff.js`): what changed musically between two versions of a song,
+  matching samples and patterns by content, so one change reports as one change; exits 0 when the
+  songs are musically identical, 1 when they differ, 2 on an error, like `diff`. See
+  [docs/song-diff.md](docs/song-diff.md).
+- `cozy-adaptive-check` (`tools/adaptive-check.js`): plays an adaptive song the way a game does:
+  renders each section at every intensity level, times the wait for a section change and renders
+  the transitions between sections. See [docs/adaptive-check.md](docs/adaptive-check.md).
+- JSON Schemas for songs and the adaptive manifest, generated from the code
+  (`schema/song.schema.json`, `schema/manifest.schema.json`, `tools/schema.js`), exported as
+  `cozy-tracker/schema/*`. See [docs/schema.md](docs/schema.md).
+- `examples/adaptive-starter/`: a small browser scene with its adaptive cue, the cue's generator
+  and the built files.
+- `SectionRenderer#onOrderEnd` in the web adaptive runtime, and `openSections` in the hosted route
+  code, for tools that follow section playback.
+- The package now lists the files it ships (`files` in `package.json`): the tools, runtimes,
+  vendored players with their licences, schemas, the example songs, the starter example and the
+  docs. The prebuilt demo modules, the website and the tests stay in the repository.
+- A test that packs the package, installs it into a temporary project and runs every command
+  from there.
+
+### Changed
+
+- **Default outputs go under `./build/` of the directory you run a command in**, not under the
+  package's own directory (`json2it`, `json2mod`, `json2midi`, `json2sid`, `render`,
+  `sound-library --audition`, `hosted-build-cli`). A song's relative `file` samples resolve
+  against the working directory too, and `sound-library --write` writes `docs/sound-library.md`
+  there. Run from the repository root, as the docs say, nothing changes; run from an installed
+  package, the commands no longer try to write inside `node_modules`.
+- `render` prints a loudness line (integrated LUFS, short-term maximum, true peak) after the peak
+  and RMS line; `--no-loudness` skips it on long renders.
+- The converters, `analyze` and `render` refuse to write an output that is one of their inputs
+  (the song, its WAV samples, the module) or another output under any name: through a symlink,
+  a hard link or a different letter case. They check before writing anything.
+- `json2it` refuses to build a song without an `adaptive` block next to an existing
+  `<name>.cozy.json`, and names the file to move or delete, instead of leaving a manifest that
+  does not belong to the module.
+- `hosted-build-cli` removes the files it writes from `--out` before a run, so a failed build no
+  longer leaves the previous build's module beside its report, and it writes the reports before
+  running the exports.
+- An adaptive block with layers and no sections builds one section, `song`, over the whole order
+  list, instead of a manifest the runtimes reject.
+- `mergeSongs` keeps or reports manifest data it used to drop.
+- The `license` field reads `MIT AND MIT-0`, which is what the licence files say: the project is
+  MIT and the runtime code that ships inside games is MIT-0.
+
+### Fixed
+
+- MOD export refuses an oversized or too costly sample before it allocates or resynthesizes
+  anything (it could ask for gigabytes or run for minutes before refusing).
+- `json2midi`: no refusal of a song exactly at the length budget; the walk and pitch folding are
+  bounded on untrusted songs; SID notes take their wavetable step's pitch and the keys the driver
+  plays; retriggers and pattern loops on delayed rows count as Impulse Tracker plays them.
+- A synth `wave` or formant that is not a string is refused before any sizing or synthesis.
+- A `buffer` sample that is not an AudioBuffer passed from code is refused by validation instead
+  of crashing the writer; the browser compiler bounds buffer and `file` samples and caches file
+  samples by their resolved URL.
+- Hosted admission answers malformed songs with errors instead of throwing, and bounds its error
+  lists and asset reads.
+- A row that jumps to itself ends where libopenmpt ends it, in the timing and the exports.
+- Tracker page: order edits keep `Bxx` jumps, section indexes and the SID loop on their music;
+  typed values never commit into another song, pattern or channel; mute and solo stay with their
+  tracks through add, remove, undo and redo; a SID song always shows three voices; the chosen SID
+  chip model applies on every play; Tab and Space leave the grid in edit mode.
+- Pages: readable small text, ARIA state, reduced motion, an idle jukebox loop, and a landing demo
+  whose Stop cancels a pending load.
