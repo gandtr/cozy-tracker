@@ -8,8 +8,11 @@ import path from 'node:path';
 import { builtinModules } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { diffSongs, formatDiff, canonical } from '../tools/song-diff-core.js';
+import { diffSongs, formatDiff, canonical, ORDER_MATTERS } from '../tools/song-diff-core.js';
 import { validateSong } from '../tools/validate-song.js';
+import { convertSong } from '../tools/sid-tracks.js';
+import { instrumentTables } from '../tools/sid-data.js';
+import { manifestOf } from '../tools/hosted/adaptive.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const CLI = path.join(ROOT, 'tools', 'song-diff.js');
@@ -96,8 +99,9 @@ function touched(r) {
   if (r.order.inserted.length + r.order.removed.length + r.order.moved.length) out.push('order');
   const a = r.adaptive;
   if (a.present[0] !== a.present[1] || (a.present[0] && (a.loop || a.other.length ||
-    ['added', 'removed', 'renamed', 'changed'].some((k) => a.layers[k].length || a.sections[k].length) || a.sections.shifted.length))) out.push('adaptive');
-  if (r.sid.present[0] !== r.sid.present[1] || r.sid.changed.length || r.sid.shifted.length) out.push('sid');
+    ['added', 'removed', 'renamed', 'changed'].some((k) => a.layers[k].length || a.sections[k].length) ||
+    a.layers.reordered.length || a.sections.shifted.length))) out.push('adaptive');
+  if (r.sid.present[0] !== r.sid.present[1] || r.sid.changed.length || r.sid.shifted.length || r.sid.reordered.length) out.push('sid');
   return out;
 }
 
@@ -322,14 +326,18 @@ test('order: slots inserted, removed and moved', () => {
 
 test('adaptive: layers added, removed, changed and renamed; loop and other keys', () => {
   const a = adaptiveSong(), b = clone(a);
-  b.adaptive.layers[0].channels = [1, 0];             // the same set: no change
+  b.adaptive.layers[0].channels = [1, 0];             // the manifest keeps this order
   b.adaptive.layers[1].above = 0.7;
   b.adaptive.layers.push({ name: 'drums', channels: [0], above: 0.3 });
   b.adaptive.loop = 'intro';
   b.adaptive.stinger = { at: 2 };
   let r = diffSongs(a, b);
   assert.deepEqual(touched(r), ['adaptive']);
-  assert.deepEqual(r.adaptive.layers.changed, [{ name: 'lead', fields: [{ key: 'above', from: 0.6, to: 0.7 }] }]);
+  assert.deepEqual(r.adaptive.layers.changed, [
+    { name: 'core', fields: [{ key: 'channels', from: [0, 1], to: [1, 0] }] },
+    { name: 'lead', fields: [{ key: 'above', from: 0.6, to: 0.7 }] },
+  ]);
+  assert.deepEqual(r.adaptive.layers.reordered, []);
   assert.deepEqual(r.adaptive.layers.added, [{ name: 'drums', channels: [0], above: 0.3 }]);
   assert.deepEqual(r.adaptive.loop, ['explore', 'intro']);
   assert.deepEqual(r.adaptive.other, [{ key: 'stinger', from: null, to: { at: 2 } }]);
@@ -408,6 +416,63 @@ test('sid: changed keys, positions that follow the order, effects through the sa
   assert.deepEqual(r.patterns.changed, []);
   c.sid.sfx[0].instrument = 1;
   assert.deepEqual(diffSongs(a, c).sid.changed.map((x) => x.key), ['sfx[0]']);
+});
+
+// ------------------------------------------------------------------ order that matters
+
+test('layer order is a change, with why; section key order is not (manifestOf sorts sections)', () => {
+  const a = adaptiveSong(), b = clone(a);
+  b.adaptive.layers.reverse();
+  let r = diffSongs(a, b);
+  assert.deepEqual(touched(r), ['adaptive']);
+  assert.deepEqual(r.adaptive.layers.reordered, [{ from: ['core', 'lead'], to: ['lead', 'core'], why: ORDER_MATTERS.layers }]);
+  assert.match(r.summary, /adaptive: layers reordered/);
+  assert.match(formatDiff(r), /~ layer order: core, lead → lead, core\n {6}\(order matters: runtimes apply layers in list order/);
+  const c = clone(a);
+  c.adaptive.sections = { outro: [4, 4], explore: [1, 3], intro: [0, 0] };
+  assert.deepEqual(manifestOf(c), manifestOf(a), 'the manifest does not depend on section key order');
+  r = diffSongs(a, c);
+  assert.equal(r.identical, true);
+});
+
+// The order 3 pattern is reached from order 1 (bass) and order 2 (lead, transposed): which
+// section the compiler walks first decides the bytes it is compiled with.
+function sidSections(sections) {
+  return {
+    title: 'order', sid: { sections },
+    samples: [
+      { name: 'bass', sid: { adsr: [0, 8, 8, 4], wave: ['pulse'], pulse: { width: 2048 } } },
+      { name: 'lead', sid: { adsr: [0, 8, 8, 4], wave: ['saw'], transpose: 12 } },
+    ],
+    patterns: [{ 0: { fx: 'B00' } }, { 0: { note: 'C-4', instrument: 0, fx: 'B03' } }, { 0: { note: 'C-4', instrument: 1, fx: 'B03' } }, { 0: { note: 'E-4', fx: 'B00' } }]
+      .map((c) => ({ rows: 4, channels: [c] })),
+    order: [0, 1, 2, 3],
+  };
+}
+
+test('sid.sections key order changes what the SID compiler builds, and the diff says so', () => {
+  const a = sidSections({ verse: 1, bridge: 2 }), b = sidSections({ bridge: 2, verse: 1 });
+  assert.deepEqual(validateSong(a, { sid: true }), []);
+  const tracks = (s) => convertSong(s, { transpose: instrumentTables(s.samples).transpose, warn: () => {} }).tracks;
+  assert.notDeepEqual(tracks(a), tracks(b), 'the compiler builds other bytes');
+  const r = diffSongs(a, b);
+  assert.equal(r.identical, false);
+  assert.deepEqual(touched(r), ['sid']);
+  assert.deepEqual(r.sid.reordered, [{ key: 'sections', from: ['verse', 'bridge'], to: ['bridge', 'verse'], why: ORDER_MATTERS.sidSections }]);
+  assert.match(r.summary, /sid: sections reordered/);
+  assert.match(formatDiff(r), /~ sections order: verse, bridge → bridge, verse\n {6}\(order matters: the SID compiler walks sections in key order/);
+  // A section added or dropped is not a reorder of the others.
+  const c = sidSections({ intro: 0, verse: 1, bridge: 2 });
+  assert.deepEqual(diffSongs(a, c).sid.reordered, []);
+  assert.equal(diffSongs(a, sidSections({ verse: 1, bridge: 2 })).identical, true);
+});
+
+test('sfx are compared by index: their numbers are what a game calls', () => {
+  const a = sidSections({ verse: 1 });
+  a.sid.sfx = [{ name: 'a', instrument: 0, note: 'C-5', frames: 4 }, { name: 'b', instrument: 1, note: 'C-5', frames: 4 }];
+  const b = clone(a);
+  b.sid.sfx.reverse();
+  assert.deepEqual(diffSongs(a, b).sid.changed.map((x) => x.key), ['sfx[0]', 'sfx[1]']);
 });
 
 // ------------------------------------------------------------------ the songs and fixtures
@@ -547,6 +612,18 @@ test('CLI: exit codes, --json, --stat, and invalid input', () => {
     assert.equal(r.status, 2);
     assert.match(r.stderr, /missing\.json: no such file/);
 
+    r = run(bad, broken);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /bad\.json: not a valid song/);
+    assert.match(r.stderr, /broken\.json: /, 'both files are named');
+    r = run(dir, fa);
+    assert.equal(r.status, 2);
+
+    // A SID song against an IT song: each is validated as what it is.
+    r = run('--stat', fa, path.join(ROOT, 'tests/fixtures/sid_hedgerow_reel.json'));
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stdout, /sid block added/);
+
     for (const args of [[], [fa], [fa, fb, fa], ['--bogus', fa, fb], ['--json', '--stat', fa, fb]]) {
       r = run(...args);
       assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
@@ -562,6 +639,24 @@ test('the result is deterministic and JSON-serializable', () => {
   const r1 = JSON.stringify(diffSongs(a, b)), r2 = JSON.stringify(diffSongs(clone(a), reversed(b)));
   assert.equal(r1, r2);
   assert.equal(canonical(JSON.parse(r1)), canonical(diffSongs(a, b)));
+});
+
+test('CLI: --json larger than 64 KiB arrives whole through a pipe', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-diff-'));
+  try {
+    const a = load('tests/fixtures/siege_engine.json'), b = clone(a);
+    cells(b, (ev) => { if (/^[A-G][-#]\d$/.test(ev.note ?? '') && semi(ev.note) < 119) ev.note = up(ev.note, 1); });
+    const fa = path.join(dir, 'a.json'), fb = path.join(dir, 'b.json');
+    fs.writeFileSync(fa, JSON.stringify(a));
+    fs.writeFileSync(fb, JSON.stringify(b));
+    const direct = spawnSync(process.execPath, [CLI, '--json', fa, fb], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    assert.equal(direct.status, 1);
+    assert.ok(direct.stdout.length > 65536, `${direct.stdout.length} bytes`);
+    const reader = 'let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => console.log(s.length, JSON.parse(s).patterns.changed.length))';
+    const piped = spawnSync('/bin/sh', ['-c', '"$0" "$1" --json "$2" "$3" | "$0" -e "$4"', process.execPath, CLI, fa, fb, reader], { encoding: 'utf8' });
+    assert.equal(piped.status, 0, piped.stderr);
+    assert.equal(piped.stdout.trim(), `${direct.stdout.length} ${JSON.parse(direct.stdout).patterns.changed.length}`);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 // ------------------------------------------------------------------ browser safety

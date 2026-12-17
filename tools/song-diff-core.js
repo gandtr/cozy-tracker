@@ -386,6 +386,21 @@ function diffOrder(a, b, ids) {
 
 // ---------------------------------------------------------------- adaptive
 
+// Where the order of entries changes what is built or played, and why (docs/song-diff.md).
+export const ORDER_MATTERS = Object.freeze({
+  layers: 'runtimes apply layers in list order, so a channel in two layers sounds as the later one says; the manifest lists them in this order',
+  sidSections: 'the SID compiler walks sections in key order, and an order reached in more than one way is compiled for its first arrival',
+});
+
+// The relative order of the items two lists share, when it differs: [shared names in the old
+// order, the same items in the new order]. `pairs` maps an old index to a new index.
+function reorder(pairs, oldNames, newNames) {
+  const kept = [...pairs].sort((x, y) => x[0] - y[0]);
+  const byNew = [...kept].sort((x, y) => x[1] - y[1]);
+  if (kept.every(([, j], k) => j === byNew[k][1])) return null;
+  return { from: kept.map(([i]) => oldNames[i]), to: byNew.map(([, j]) => newNames[j]) };
+}
+
 function diffKeys(a, b, keys, prefix = '') {
   const out = [];
   for (const k of keys) if (!same(a?.[k], b?.[k])) out.push({ key: `${prefix}${k}`, from: a?.[k] ?? null, to: b?.[k] ?? null });
@@ -393,9 +408,8 @@ function diffKeys(a, b, keys, prefix = '') {
 }
 
 function diffLayers(la, lb) {
-  const out = { added: [], removed: [], renamed: [], changed: [] };
-  const norm = (l) => ({ ...l, channels: Array.isArray(l.channels) ? [...l.channels].sort(byNumber) : l.channels });
-  const A = (Array.isArray(la) ? la : []).map(norm), B = (Array.isArray(lb) ? lb : []).map(norm);
+  const out = { added: [], removed: [], renamed: [], changed: [], reordered: [] };
+  const A = (Array.isArray(la) ? la : []).filter(object), B = (Array.isArray(lb) ? lb : []).filter(object);
   const nameKeys = (list) => list.map((l) => (typeof l.name === 'string' ? `name:${l.name}` : null));
   const pairs = new Map(), oldFree = freeSet(A.length), newFree = freeSet(B.length);
   pairByKey(nameKeys(A), nameKeys(B), oldFree, newFree, pairs);
@@ -407,6 +421,8 @@ function diffLayers(la, lb) {
     const fields = diffKeys(a, b, keys);
     if (fields.length) out.changed.push({ name: b.name, fields });
   }
+  const moved = reorder(pairs, A.map((l) => l.name), B.map((l) => l.name));
+  if (moved) out.reordered.push({ ...moved, why: ORDER_MATTERS.layers });
   for (const j of [...newFree].sort(byNumber)) out.added.push({ name: B[j].name, channels: B[j].channels, above: B[j].above });
   for (const i of [...oldFree].sort(byNumber)) out.removed.push({ name: A[i].name, channels: A[i].channels, above: A[i].above });
   return out;
@@ -452,7 +468,7 @@ function diffAdaptive(a, b, ids) {
 
 function diffSid(a, b, sampleMap, posMap) {
   const pa = a.sid, pb = b.sid;
-  const out = { present: [pa !== undefined, pb !== undefined], changed: [], shifted: [] };
+  const out = { present: [pa !== undefined, pb !== undefined], changed: [], shifted: [], reordered: [] };
   if (pa === undefined && pb === undefined) return out;
   const A = object(pa) ? pa : {}, B = object(pb) ? pb : {};
   const posFollows = (x, y) => Number.isInteger(x) && Number.isInteger(y) && posMap.get(x) === y;
@@ -465,6 +481,10 @@ function diffSid(a, b, sampleMap, posMap) {
         if (posFollows(x[n], y[n])) out.shifted.push({ key: `sections.${n}`, from: x[n], to: y[n] });
         else out.changed.push({ key: `sections.${n}`, from: x[n] ?? null, to: y[n] ?? null });
       }
+      const ox = Object.keys(x), oy = Object.keys(y);
+      const pairs = new Map(ox.flatMap((n, i) => (Object.hasOwn(y, n) ? [[i, oy.indexOf(n)]] : [])));
+      const moved = reorder(pairs, ox, oy);
+      if (moved) out.reordered.push({ key: 'sections', ...moved, why: ORDER_MATTERS.sidSections });
       continue;
     }
     if (k === 'sfx' && Array.isArray(x) && Array.isArray(y)) {
@@ -513,7 +533,7 @@ function diffSettings(a, b) {
 
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const sectionCount = (s) => s.added.length + s.removed.length + s.renamed.length + s.changed.length;
-const layerCount = (l) => l.added.length + l.removed.length + l.renamed.length + l.changed.length;
+const layerCount = (l) => l.added.length + l.removed.length + l.renamed.length + l.changed.length + l.reordered.length;
 
 function groupState(r) {
   const s = r.samples, p = r.patterns, o = r.order, ad = r.adaptive, sid = r.sid;
@@ -524,7 +544,7 @@ function groupState(r) {
     order: o.inserted.length + o.removed.length + o.moved.length > 0,
     adaptive: ad.present[0] !== ad.present[1] || (ad.present[0] && (layerCount(ad.layers) + sectionCount(ad.sections) +
       ad.sections.shifted.length + ad.other.length > 0 || ad.loop !== undefined)),
-    sid: sid.present[0] !== sid.present[1] || sid.changed.length + sid.shifted.length > 0,
+    sid: sid.present[0] !== sid.present[1] || sid.changed.length + sid.shifted.length + sid.reordered.length > 0,
   };
 }
 
@@ -569,7 +589,9 @@ function summarize(r, a, b) {
   else if (!st.adaptive) parts.push('adaptive unchanged');
   else {
     const bits = [];
-    if (layerCount(ad.layers)) bits.push(`${count(layerCount(ad.layers), 'layer')} changed`);
+    const nl = layerCount(ad.layers) - ad.layers.reordered.length;
+    if (nl) bits.push(`${count(nl, 'layer')} changed`);
+    if (ad.layers.reordered.length) bits.push('layers reordered');
     if (sectionCount(ad.sections)) bits.push(`${count(sectionCount(ad.sections), 'section')} changed`);
     if (ad.sections.shifted.length) bits.push(`${count(ad.sections.shifted.length, 'section')} renumbered with the order (same music)`);
     if (ad.loop) bits.push('loop changed');
@@ -584,6 +606,7 @@ function summarize(r, a, b) {
     else {
       const bits = [];
       if (sid.changed.length) bits.push(`${count(sid.changed.length, 'key')} changed`);
+      if (sid.reordered.length) bits.push(`${sid.reordered.map((x) => x.key).join(', ')} reordered`);
       if (sid.shifted.length) bits.push(`${count(sid.shifted.length, 'position')} renumbered with the order`);
       parts.push(`sid: ${bits.join(', ')}`);
     }
@@ -738,6 +761,7 @@ export function formatDiff(r, { maxLines = 32 } = {}) {
     for (const x of L.removed) lines.push(`  - layer ${x.name}: channels ${range(x.channels)}, above ${x.above}`);
     for (const x of L.renamed) lines.push(`  ~ layer ${x.from} renamed ${x.to}`);
     for (const x of L.changed) lines.push(`  ~ layer ${x.name}: ${x.fields.map((f) => `${f.key} ${show(f.from)} → ${show(f.to)}`).join(', ')}`);
+    for (const x of L.reordered) lines.push(`  ~ layer order: ${x.from.join(', ')} → ${x.to.join(', ')}`, `      (order matters: ${x.why})`);
     for (const x of S.added) lines.push(`  + section ${x.name} ${range(x.range)}`);
     for (const x of S.removed) lines.push(`  - section ${x.name} ${range(x.range)}`);
     for (const x of S.renamed) lines.push(`  ~ section ${x.from} renamed ${x.to} ${range(x.range[1])}`);
@@ -752,6 +776,7 @@ export function formatDiff(r, { maxLines = 32 } = {}) {
     if (!sid.present[0]) lines.push('  + sid block');
     if (!sid.present[1]) lines.push('  - sid block');
     for (const x of sid.changed) lines.push(`  ~ ${x.key}: ${show(x.from)} → ${show(x.to)}`);
+    for (const x of sid.reordered) lines.push(`  ~ ${x.key} order: ${x.from.join(', ')} → ${x.to.join(', ')}`, `      (order matters: ${x.why})`);
     for (const x of sid.shifted) lines.push(`  = ${x.key}: ${x.from} → ${x.to}, same music, renumbered with the order`);
   }
   return lines.join('\n');

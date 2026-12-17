@@ -16,9 +16,10 @@ git show HEAD~1:songs/x.json > /tmp/x.old.json && node tools/song-diff.js /tmp/x
 
 Exit status, as with `diff`: 0 when the songs are musically identical, 1 when they differ, 2 on a
 usage error, a file that cannot be read or parsed, or a song that does not validate (the
-validator's messages are printed). Key order, formatting, an empty event (`{}`), an empty channel
-name and a setting written out at its default (`bpm` 120, `ticks` 6, `mixvol` 48, pan 32, channel
-volume 64) are not differences.
+validator's messages are printed). Formatting, an empty event (`{}`), an empty channel name, a
+setting written out at its default (`bpm` 120, `ticks` 6, `mixvol` 48, pan 32, channel volume 64)
+and key order are not differences, except where key order changes what is built (see
+[Where order matters](#where-order-matters)).
 
 The comparison is [tools/song-diff-core.js](../tools/song-diff-core.js): `diffSongs(old, new)`
 returns the result below and `formatDiff(result)` turns it into text. It uses no Node modules
@@ -69,13 +70,36 @@ slots and rows. Rows are the sum of each slot's pattern rows: `B` jumps and `C` 
 followed.
 
 **adaptive**: layers added, removed, renamed (same channels and `above`, another name) and
-changed (`channels` compared as a set, `above`, a layer's own keys); sections added, removed,
-renamed, changed, and renumbered with the order; `loop`; other manifest keys.
+changed (`channels` as written, `above`, a layer's own keys), and the layer order; sections
+added, removed, renamed, changed, and renumbered with the order; `loop`; other manifest keys.
 
 **sid**: each changed key of the `sid` block. `loop` and `sections` are order positions: a
 position that moved with an order insertion and still points at the same slot is reported as
-renumbered, not changed. `sfx[i]` effects are compared with their `instrument` read through the
-sample matching, so a sample inserted at the front does not change them.
+renumbered, not changed. The key order of `sections` is reported too. `sfx[i]` effects are
+compared by index (a game plays an effect by its number), with their `instrument` read through
+the sample matching, so a sample inserted at the front does not change them.
+
+## Where order matters
+
+Most key order in a song changes nothing that is built, and the diff ignores it. Two places are
+different, and a change of order there is reported with a line that says why:
+
+| Where | Why it matters |
+|---|---|
+| `sid.sections` key order | `tools/sid-tracks.js` walks the sections in key order. An order slot reached in more than one way (after two different slots, each jumping there) is compiled for its first arrival, so swapping two section keys can change the bytes of a shared track and how it plays. |
+| `adaptive.layers` list order | The runtimes (`player/cozy-adaptive.js`, `engines/godot/cozy_adaptive.gd`) apply layers in list order, so a channel listed in two layers sounds as the later one says; `manifestOf` writes the layers in this order. |
+
+Arrays are always compared in order: `sid.sfx` (effect numbers are indexes), a layer's
+`channels` (the manifest keeps them as written), envelope points, the order list.
+
+Key order that is ignored, and why:
+
+- `adaptive.sections`: `manifestOf` sorts sections by range before writing the manifest, and
+  sections cannot overlap, so their key order reaches no output.
+- `channelnames` and pattern rows: their keys are integers, which JavaScript always lists in
+  numeric order, whatever order the file has.
+- Everything else (the song's top-level keys, sample and synth settings, events, the game's own
+  manifest keys): read by name, never in sequence.
 
 ## Matching rules
 
@@ -192,7 +216,8 @@ song's and `to` the new song's.
   "adaptive": {
     "present": [true, true],              // in the old song, in the new song
     "layers":   { "added": [], "removed": [], "renamed": [{ "from": "lead", "to": "melody" }],
-                  "changed": [{ "name": "lead", "fields": [{ "key": "above", "from": 0.8, "to": 0.85 }] }] },
+                  "changed": [{ "name": "lead", "fields": [{ "key": "above", "from": 0.8, "to": 0.85 }] }],
+                  "reordered": [{ "from": ["core", "lead"], "to": ["lead", "core"], "why": "runtimes apply layers in list order, ..." }] },
     "sections": { "added": [{ "name": "pre", "range": [0, 0] }], "removed": [],
                   "renamed": [{ "from": "intro", "to": "start", "range": [[0, 0], [0, 0]] }],
                   "changed": [{ "name": "explore", "from": [1, 3], "to": [1, 2] }],
@@ -203,7 +228,8 @@ song's and `to` the new song's.
   "sid": {
     "present": [true, true],
     "changed": [{ "key": "model", "from": "6581", "to": "8580" }],   // also "sections.cleared", "sfx[0]"
-    "shifted": [{ "key": "loop", "from": 4, "to": 5 }]
+    "shifted": [{ "key": "loop", "from": 4, "to": 5 }],
+    "reordered": [{ "key": "sections", "from": ["verse", "bridge"], "to": ["bridge", "verse"], "why": "the SID compiler walks sections in key order, ..." }]
   }
 }
 ```
