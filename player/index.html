@@ -30,6 +30,9 @@
   #drop { position: fixed; inset: 1rem; display: none; align-items: center; justify-content: center;
     background: rgba(13,15,20,.85); border: 2px dashed #4fc1ff; border-radius: 8px;
     color: #4fc1ff; font-size: 1.1rem; pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
 </style>
 </head>
 <body>

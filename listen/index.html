@@ -37,7 +37,7 @@
 <style>
   :root {
     --bg:#0c0e13; --bar:#090b0f; --panel:#13161e; --panel2:#1a1e29; --line:#242938; --line-bar:#232833;
-    --text:#eef0f6; --dim:#8a93aa; --muted:#5f6880;
+    --text:#eef0f6; --dim:#8a93aa; --muted:#7a839b; /* muted is text only: at least 4.5:1 on its surfaces */
     --cyan:#4fc1ff; --magenta:#ff5ac0; --gold:#e0a458; --green:#7ee787;
     --grad:linear-gradient(92deg,#4fc1ff 0%,#cf64e0 48%,#f2ab5e 100%);
     --font-display:"Archivo",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -81,6 +81,9 @@
 
   @media (max-width: 960px) { .fam-tagline { display:none; } }
   @media (max-width: 640px) { .fam-label { display:none; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation:none !important; transition:none !important; }
+  }
 </style>
 </head>
 <body>

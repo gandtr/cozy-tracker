@@ -63,7 +63,7 @@
     --line-bar:#232833;
     --text:#eef0f6;
     --dim:#8a93aa;
-    --muted:#5f6880;
+    --muted:#7a839b; /* text only: at least 4.5:1 on every surface it is used on (tests/pages-a11y.test.js) */
     --cyan:#4fc1ff;
     --magenta:#ff5ac0;
     --gold:#e0a458;
@@ -384,7 +384,7 @@
     color:var(--dim);
     transition:opacity .2s, color .2s;
   }
-  .hc-ltag.muted { opacity:.3; }
+  .hc-ltag.muted { color:var(--muted); border-top-color:color-mix(in srgb, var(--lcolor, var(--cyan)) 30%, transparent); }
   .hc-wave-wrap {
     padding:12px 18px 14px;
     border-bottom:1px solid #1d2230;
@@ -673,7 +673,7 @@
     color:#dce1ee;
     background:#0e1118;
   }
-  .cmt { color:#5d677e; }
+  .cmt { color:var(--muted); }
   .str { color:#7ee787; }
   .fn { color:#4fc1ff; }
   .kw { color:#ff5ac0; }
@@ -1156,6 +1156,10 @@
     .lrow { grid-template-columns:10px 46px 58px 1fr 56px; gap:7px; }
     .hc-head { flex-wrap:wrap; }
   }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior:auto; }
+    *, *::before, *::after { animation:none !important; transition:none !important; }
+  }
 </style>
 </head>
 <body>
@@ -1236,10 +1240,10 @@
             <span class="hc-dot" aria-hidden="true"></span>
             <span class="hc-file" id="heroCardFile">iron_lantern.it</span>
             <span class="hc-status" id="heroCardStatus">idle · click Play</span>
-            <button type="button" class="hc-play" id="heroPlayBtn" aria-label="Play or stop Iron Lantern preview">▶ Play</button>
+            <button type="button" class="hc-play" id="heroPlayBtn" aria-label="Play the Iron Lantern demo">▶ Play</button>
           </div>
           <div class="hc-vu-wrap">
-            <canvas id="heroVu" aria-label="Live 13-channel segmented VU meter"></canvas>
+            <canvas id="heroVu" role="img" aria-label="Live 13-channel segmented VU meter"></canvas>
             <div class="hc-ch-nums" aria-hidden="true">
               <span>01</span><span>02</span><span>03</span><span>04</span><span>05</span><span>06</span><span>07</span><span>08</span><span>09</span><span>10</span><span>11</span><span>12</span><span>13</span>
             </div>
@@ -1253,7 +1257,7 @@
           </div>
           <div class="hc-wave-wrap">
             <div class="hc-micro">Waveform</div>
-            <canvas id="heroWave" aria-label="Live audio oscilloscope waveform"></canvas>
+            <canvas id="heroWave" role="img" aria-label="Live audio oscilloscope waveform"></canvas>
           </div>
           <div class="hc-foot" id="heroCardCall">
             <span>music.<span class="hc-fn">setIntensity</span>(1.00)</span>
@@ -1302,7 +1306,7 @@
       <div class="why-grid">
         <div>
           <h2 class="sec-h">Game music shouldn't be a flat loop.</h2>
-          <div class="compare-box" aria-label="Comparison of game music approaches">
+          <div class="compare-box" role="group" aria-label="Comparison of game music approaches">
             <div class="cmp-row">
               <div class="cmp-lbl"><span>eight-bar loop</span><span>static</span></div>
               <div class="cmp-bar"></div>
@@ -1491,7 +1495,7 @@
               <button type="button" class="sec-btn active" data-preview-start>Explore</button>
               <button type="button" class="sec-btn" data-preview-start>Combat</button>
               <button type="button" class="sec-btn" data-preview-start>Boss</button>
-              <span class="dc-via" style="opacity:.65;">route through the bridge</span>
+              <span class="dc-via" style="color:var(--muted);">route through the bridge</span>
             </div>
             <div class="dc-timeline" aria-hidden="true">
               <div class="dc-seg on" data-tsec="explore">explore</div>
@@ -1521,9 +1525,9 @@
           <div id="dControls" style="display:none;">
             <div class="dc-label"><span>Game state</span><span>live</span></div>
             <div class="dc-state-row">
-              <button type="button" class="sec-btn active" data-sec="explore">Explore</button>
-              <button type="button" class="sec-btn" data-sec="combat">Combat</button>
-              <button type="button" class="sec-btn" data-sec="boss">Boss</button>
+              <button type="button" class="sec-btn active" data-sec="explore" aria-pressed="true">Explore</button>
+              <button type="button" class="sec-btn" data-sec="combat" aria-pressed="false">Combat</button>
+              <button type="button" class="sec-btn" data-sec="boss" aria-pressed="false">Boss</button>
               <label class="dc-via"><input type="checkbox" id="dVia" checked> route through the bridge</label>
               <button type="button" class="dc-stop" id="dStop" aria-label="Stop adaptive demo">■ stop</button>
             </div>
@@ -1540,7 +1544,7 @@
               <span class="dc-label" style="margin:0;">Intensity</span>
               <span class="dc-int-val" id="dIntVal">1.00</span>
             </div>
-            <input type="range" class="dc-slider" id="dIntensity" min="0" max="1" step="0.01" value="1" aria-label="Score intensity">
+            <input type="range" class="dc-slider" id="dIntensity" min="0" max="1" step="0.01" value="1" aria-label="Score intensity" aria-valuetext="1.00: bed, pulse, drums, lead, iron">
             <div class="dc-layers-meta">
               <span id="dLayers">bed + pulse + drums + lead + iron</span>
             </div>
@@ -1551,7 +1555,7 @@
               <div class="lrow" data-lrow="lead"><span class="ldot" style="--lc:#ff5ac0;"></span><span class="lname">lead</span><span class="lthresh">from 70%</span><span class="ltrack"><i class="lfill" style="--lgrad:linear-gradient(90deg,#ff5ac0,#f58da8);"></i></span><span class="lstat">sounding</span></div>
               <div class="lrow" data-lrow="iron"><span class="ldot" style="--lc:#e0a458;"></span><span class="lname">iron</span><span class="lthresh">from 85%</span><span class="ltrack"><i class="lfill" style="--lgrad:linear-gradient(90deg,#ff5ac0,#e0a458);"></i></span><span class="lstat">sounding</span></div>
             </div>
-            <canvas id="dScope"></canvas>
+            <canvas id="dScope" aria-hidden="true"></canvas>
           </div>
         </div>
       </div>
@@ -1572,7 +1576,7 @@
 
       <div id="jukebox"></div>
 
-      <div class="catalog" aria-label="21 modules catalog">
+      <div class="catalog" role="group" aria-label="21 modules catalog">
         <a class="cat-item" href="player/?song=../demos/iron_lantern.it"><span class="cat-num">01</span><span class="cat-meta"><div class="cat-title">Iron Lantern</div><div class="cat-sub">adaptive synthwave · explore, bridge, combat &amp; boss</div></span><span class="cat-model">Opus 5.5<span class="cat-play">↗</span></span></a>
         <a class="cat-item" href="player/?song=../demos/cobalt_glider.it"><span class="cat-num">02</span><span class="cat-meta"><div class="cat-title">Cobalt Glider</div><div class="cat-sub">chiptune · 150 BPM D major melodic hook</div></span><span class="cat-model astra">GPT-6.3 Astra<span class="cat-play">↗</span></span></a>
         <a class="cat-item" href="player/?song=../demos/midnight_ferry.it"><span class="cat-num">03</span><span class="cat-meta"><div class="cat-title">Midnight Ferry</div><div class="cat-sub">jazz-hop · 88 BPM swung pocket &amp; warm chords</div></span><span class="cat-model astra">GPT-6.3 Astra<span class="cat-play">↗</span></span></a>
@@ -1709,8 +1713,17 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
   const waveSmooth = new Float32Array(WAVE_PTS);
 
   let activeSource = null; // 'adaptive' | 'jukebox' | null
-  let rafId = 0;
+  let rafId = 0, heroTimer = 0;
 
+  // The meter animates only while the card is on screen and the tab is visible. With
+  // prefers-reduced-motion it shows the current level about four times a second, without
+  // smoothing or peak decay.
+  const motion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const reducedMotion = () => Boolean(motion?.matches);
+  const REDUCED_INTERVAL_MS = 250;
+  let heroOnScreen = true;
+
+  const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const fmtTime = (s) => (isNaN(s) || !isFinite(s)) ? '--:--' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
   function segColor(segIndex) {
@@ -1830,30 +1843,41 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
   function stepHero() {
     rafId = 0;
     let active = false;
+    const calm = reducedMotion();
     for (let c = 0; c < CHANNELS; c++) {
       const t = chTarget[c];
-      const coef = t > chLevel[c] ? 0.44 : 0.14;
+      const coef = calm ? 1 : t > chLevel[c] ? 0.44 : 0.14;
       chLevel[c] += (t - chLevel[c]) * coef;
       if (chLevel[c] < 0.002 && t === 0) chLevel[c] = 0;
-      if (chLevel[c] >= chPeak[c]) chPeak[c] = chLevel[c];
+      if (calm || chLevel[c] >= chPeak[c]) chPeak[c] = chLevel[c];
       else chPeak[c] = Math.max(0, chPeak[c] - 0.012);
       if (chLevel[c] > 0 || chPeak[c] > 0 || t > 0) active = true;
     }
     for (let i = 0; i < WAVE_PTS; i++) {
       const t = waveTarget[i];
-      const coef = activeSource ? 0.48 : 0.16;
+      const coef = calm ? 1 : activeSource ? 0.48 : 0.16;
       waveSmooth[i] += (t - waveSmooth[i]) * coef;
       if (Math.abs(waveSmooth[i]) < 0.001 && t === 0) waveSmooth[i] = 0;
       if (Math.abs(waveSmooth[i]) > 0 || t !== 0) active = true;
     }
     drawHeroVu();
     drawHeroWave();
-    if (active || activeSource) rafId = requestAnimationFrame(stepHero);
+    if (active || activeSource) scheduleHero(calm ? REDUCED_INTERVAL_MS : 0);
   }
 
-  function scheduleHero() {
-    if (!rafId) rafId = requestAnimationFrame(stepHero);
+  function scheduleHero(delay = 0) {
+    if (rafId || heroTimer || !heroOnScreen || document.visibilityState === 'hidden') return;
+    if (delay > 0) heroTimer = setTimeout(() => { heroTimer = 0; scheduleHero(); }, delay);
+    else rafId = requestAnimationFrame(stepHero);
   }
+  if (typeof IntersectionObserver === 'function' && heroCard) {
+    new IntersectionObserver((entries) => {
+      heroOnScreen = entries[entries.length - 1].isIntersecting;
+      scheduleHero();
+    }).observe(heroCard);
+  }
+  document.addEventListener('visibilitychange', () => scheduleHero());
+  motion?.addEventListener?.('change', () => scheduleHero());
 
   function writeWaveSamples(samples) {
     if (!samples || !samples.length) { waveTarget.fill(0); return; }
@@ -1866,16 +1890,29 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     }
   }
 
+  // The feeds call these every frame: write to the DOM only what changed.
+  const cardShown = { live: null, file: null, status: null, callHtml: null };
   function setCardState(live, file, status, callHtml) {
-    heroCard?.classList.toggle('live', live);
-    if (heroPlayBtn) heroPlayBtn.textContent = live ? '■ Stop' : '▶ Play';
-    if (file != null && heroCardFile) heroCardFile.textContent = file;
-    if (status != null && heroCardStatus) heroCardStatus.textContent = status;
-    if (callHtml != null && heroCardCall) heroCardCall.innerHTML = callHtml;
+    if (cardShown.live !== live) {
+      cardShown.live = live;
+      heroCard?.classList.toggle('live', live);
+      if (heroPlayBtn) {
+        heroPlayBtn.textContent = live ? '■ Stop' : '▶ Play';
+        heroPlayBtn.setAttribute('aria-label', live ? 'Stop playback' : 'Play the Iron Lantern demo');
+      }
+    }
+    if (file != null && heroCardFile && cardShown.file !== file) { cardShown.file = file; heroCardFile.textContent = file; }
+    if (status != null && heroCardStatus && cardShown.status !== status) { cardShown.status = status; heroCardStatus.textContent = status; }
+    if (callHtml != null && heroCardCall && cardShown.callHtml !== callHtml) { cardShown.callHtml = callHtml; heroCardCall.innerHTML = callHtml; }
   }
 
+  const heroLayerTags = [...document.querySelectorAll('#heroLayerStrip [data-hlayer]')];
+  let heroLayersShown = '';
   function setHeroLayerMutes(activeNames) {
-    document.querySelectorAll('#heroLayerStrip [data-hlayer]').forEach((el) => {
+    const key = activeNames ? activeNames.join(' ') : '*';
+    if (key === heroLayersShown) return;
+    heroLayersShown = key;
+    heroLayerTags.forEach((el) => {
       if (!activeNames) el.classList.remove('muted');
       else el.classList.toggle('muted', !activeNames.includes(el.dataset.hlayer));
     });
@@ -1919,7 +1956,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
         true,
         track.file || 'jukebox.it',
         `jukebox · ${fmtTime(track.pos)} / ${fmtTime(track.dur)}`,
-        `<span>${track.title || ''}</span><span>${track.model || ''}</span>`
+        `<span>${escapeHtml(track.title || '')}</span><span>${escapeHtml(track.model || '')}</span>`
       );
       scheduleHero();
     },
@@ -2029,6 +2066,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
   function updateSectionUI(sec) {
     document.querySelectorAll('[data-sec]').forEach((b) => {
       b.classList?.toggle('active', b.dataset?.sec === sec);
+      b.setAttribute?.('aria-pressed', String(b.dataset?.sec === sec));
       b.classList?.toggle('queued', Boolean(queuedSec && b.dataset?.sec === queuedSec && queuedSec !== sec));
     });
     document.querySelectorAll('#dTimeline [data-tsec]').forEach((seg) => {
@@ -2175,17 +2213,26 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     const activeNames = music.activeLayers();
     $('dLayers').textContent = activeNames.join(' + ') || '(silence)';
     if ($('dIntVal')) $('dIntVal').textContent = v.toFixed(2);
+    e.target.setAttribute?.('aria-valuetext', `${v.toFixed(2)}: ${activeNames.join(', ') || 'all layers muted'}`);
     updateLayerUI(activeNames);
     showCall(`music.<span class="fn">setIntensity</span>(${v.toFixed(2)});  <span class="cmt">// ${activeNames.join(' + ') || 'all layers muted'}</span>`);
   });
 
   $('dStop').addEventListener('click', silenceDemos);
 
+  const scopeMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  let lastScopeDraw = 0;
   function drawScope() {
     if (!music) return;
     scopeFrame = requestAnimationFrame(drawScope);
     const c = $('dScope');
     if (!c?.getBoundingClientRect) return;
+    // With prefers-reduced-motion the scope (and the hero wave it feeds) redraws about four
+    // times a second.
+    if (scopeMotion?.matches) {
+      if (performance.now() - lastScopeDraw < 250) return;
+      lastScopeDraw = performance.now();
+    }
     const dpr = devicePixelRatio || 1;
     const r = c.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) return;
