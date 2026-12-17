@@ -16,10 +16,25 @@ git show HEAD~1:songs/x.json > /tmp/x.old.json && node tools/song-diff.js /tmp/x
 
 Exit status, as with `diff`: 0 when the songs are musically identical, 1 when they differ, 2 on a
 usage error, a file that cannot be read or parsed, or a song that does not validate (the
-validator's messages are printed). Formatting, an empty event (`{}`), an empty channel name, a
-setting written out at its default (`bpm` 120, `ticks` 6, `mixvol` 48, pan 32, channel volume 64)
-and key order are not differences, except where key order changes what is built (see
-[Where order matters](#where-order-matters)).
+validator's messages are printed). Formatting, a setting written out at its default (`bpm` 120,
+`ticks` 6, `mixvol` 48, pan 32, channel volume 64, a `null` pan or volume entry) and key order are
+not differences, except where key order changes what is built (see
+[Where order matters](#where-order-matters)). "Identical" is meant to be safe to trust: anything
+that changes what `json2it` or `json2sid` builds is a difference, even an empty event (`{}`), which
+the IT writer packs into the pattern. The tests check this by compiling every pair they call
+identical and comparing the bytes. The reverse does not hold: some reported differences build the
+same bytes (an explicit `"nna": "cut"`, a `detune` of 0, a channel name past 20 characters).
+
+### Absent and null
+
+An absent value and an explicit `null` are different, except where the format reads them the same
+way: `channelpan` and `channelvol` entries (`null` keeps the default) and `channelnames` (a channel
+listed as `null` or not listed below the last listed one is written as an empty name; the module's
+name table runs up to the last channel listed, so listing one more, even as `""`, is a change). In a
+synth spec, `null` overrides a preset's value with the wave's default: adding `"seconds": null` to
+a `snare.tight` sample changes its length, and is reported as `synth.seconds: 0.18 → (none)`. In
+`--json`, an absent value is `null` and the entry has `"absent": "from"` or `"absent": "to"` when the
+other side is an explicit `null`; the text shows `(none)` against `null`.
 
 The comparison is [tools/song-diff-core.js](../tools/song-diff-core.js): `diffSongs(old, new)`
 returns the result below and `formatDiff(result)` turns it into text. It uses no Node modules
@@ -47,8 +62,12 @@ edit to one pattern.
 **samples**: added, removed, renamed, renumbered (moved to another index with nothing else
 changed) and changed. A changed sample lists each changed field by its path in the sample:
 `synth.wave`, `synth.preset`, `file`, `volume`, `loop`, `detune`, `c5speed`, `instrument` (IT
-envelopes and the rest of the instrument block), `sid.adsr`, `sid.wave` and so on for a SID instrument. Arrays, such as an
-envelope's points, are compared whole.
+envelopes and the rest of the instrument block), `sid.adsr`, `sid.wave` and so on for a SID
+instrument. Arrays, such as an envelope's points, are compared whole. A synth spec is compared as
+the synth resolves it (`resolveSynthSpec` in `tools/synth.js`): the preset's values, then the
+written overrides. A preset written out in full, or an override equal to the preset's value, is
+no change (the `preset` name itself is still compared), and a changed parameter shows the value it
+had, preset or written.
 
 **patterns**: added, removed, renumbered and changed. For a changed pattern: its row count and
 name if they changed, channels added or removed, and for each changed channel the cells:
@@ -60,7 +79,27 @@ name if they changed, channels added or removed, and for each changed channel th
 | `> row 12 → 14: A-5 i2` | the same note and instrument on another row (with any volume or effect change) |
 | `~ row 0: F#5 → G-5` | the same row with another note (with any other field change) |
 | `~ row 20: vol v40 → v20` | the same row with another volume, effect, instrument, or a note added to or taken from an existing cell |
+| `~ row 0: C-3 plays another instrument (implicit): i1 → i0` | an unchanged SID note that names no instrument and now plays another one (see below) |
 
+An empty event (`{}`) is a cell, shown as `(empty cell)`.
+
+**Implicit instruments.** A note without an `instrument` plays the one its channel had last. In a
+SID song, a note before any instrument on its channel plays instrument 0 (`tools/sid-tracks.js`).
+When index 0 holds another sample in the new song (a sample inserted at the front, say), such a
+note plays another instrument although its cell did not change; it is reported on its pattern.
+Which notes those are is found by walking the order from the song's start and from each
+`sid.sections` start, and from the target of each `B` jump, with every channel starting without
+an instrument; this can report a note the compiler never reaches without one, never the reverse.
+Covered and not covered:
+
+- An IT note before any instrument on its channel plays nothing in both versions, so a sample
+  inserted at the front does not change it and nothing is reported.
+- A note that takes its instrument from an earlier cell, in its own pattern or one played
+  before it, compares through that cell: the earlier cell's instrument is compared by the sample
+  it names, so renumbering is no change and a real change is reported on that cell.
+- Not covered: a note whose carried instrument changes only because playback reaches its pattern
+  from another place (an order or jump edit); the order or the jump is reported, not the note.
+  The MIDI and MOD exporters are not checked.
 Instruments in cells are shown with the new song's sample numbers (`i2`); a cell that still uses
 a sample the new song no longer has shows it as `i(old 3)`. Text output shows at most 32 cell
 lines per channel; `--json` lists all of them.
@@ -235,7 +274,9 @@ song's and `to` the new song's.
 ```
 
 In cells, `instrument` is the new song's sample index, or the string `"old:3"` for an old sample
-the new song does not have. A field that is absent on one side is `null`.
+the new song does not have. A field that is absent on one side is `null`. A channel can also carry
+`"implicit": [{ "row": 0, "note": "C-3", "from": 1, "to": 0 }]`: an unchanged note that now plays
+sample `to` where it played the sample now numbered `from`.
 
 ## Example
 

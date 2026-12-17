@@ -3,6 +3,7 @@
 // Samples and patterns are matched by content before they are compared by index, so an
 // insertion reports one added item and renumbered ones, not a cascade of edits.
 // Browser-safe: no Node modules, no file access. docs/song-diff.md describes the rules.
+import { resolveSynthSpec } from './synth.js';
 
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && !ArrayBuffer.isView(v);
 const own = (o, k) => object(o) && Object.hasOwn(o, k);
@@ -14,15 +15,27 @@ const SETTINGS = ['title', 'message', 'bpm', 'ticks', 'mixvol'];
 const KNOWN_TOP = new Set([...SETTINGS, 'channelnames', 'channelpan', 'channelvol', 'samples', 'patterns', 'order', 'adaptive', 'sid']);
 const SOURCES = ['synth', 'file', 'channels', 'buffer', 'asset', 'sid'];
 
-/** JSON with sorted keys and no undefined members: equal for values that differ only in key order. */
+/**
+ * JSON with sorted keys and no undefined members: equal for values that differ only in key order.
+ * An absent value and an explicit null stay different: a synth override of null, for one, drops a
+ * preset's value back to the wave's default.
+ */
 export function canonical(v) {
-  if (v === undefined) return 'null';
+  if (v === undefined) return '~';
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
   if (Array.isArray(v) || ArrayBuffer.isView(v)) return `[${Array.from(v, canonical).join(',')}]`;
   return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort()
     .map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
 }
 const same = (x, y) => canonical(x) === canonical(y);
+// A changed value for the result: absent is null in JSON, and `absent` names the absent side when
+// the other side is an explicit null.
+function changeOf(base, x, y) {
+  const out = { ...base, from: x ?? null, to: y ?? null };
+  if (x === undefined && y === null) out.absent = 'from';
+  if (y === undefined && x === null) out.absent = 'to';
+  return out;
+}
 
 // A streaming 64-bit hash (two cyrb53 lanes, both kept): a channel's cells are fed in without
 // building a string or an object per cell, which keeps a million-cell song fast.
@@ -108,11 +121,26 @@ function fieldDiff(a, b, prefix, out) {
   if (object(a) && object(b)) {
     const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
     for (const k of keys) fieldDiff(a[k], b[k], prefix ? `${prefix}.${k}` : k, out);
-  } else if (!same(a, b)) out.push({ path: prefix, from: a ?? null, to: b ?? null });
+  } else if (!same(a, b)) out.push(changeOf({ path: prefix }, a, b));
   return out;
 }
 
-function matchSamples(A, B) {
+// A sample as it sounds: a synth spec with its preset resolved (the preset's values, then the
+// written overrides, null included), so a preset written out or an override equal to the preset's
+// value is no change, and a changed parameter is reported with the value it had.
+function soundOf(s) {
+  if (!object(s) || !object(s.synth)) return s;
+  try {
+    const synth = { ...resolveSynthSpec(s.synth) };
+    if (s.synth.preset !== undefined) synth.preset = s.synth.preset;
+    return { ...s, synth };
+  } catch {
+    return s;
+  }
+}
+
+function matchSamples(A0, B0) {
+  const A = A0.map(soundOf), B = B0.map(soundOf);
   const pairs = new Map(), oldFree = freeSet(A.length), newFree = freeSet(B.length);
   pairByKey(A.map(canonical), B.map(canonical), oldFree, newFree, pairs);
   pairByKey(A.map((s) => canonical(withoutName(s))), B.map((s) => canonical(withoutName(s))), oldFree, newFree, pairs);
@@ -122,7 +150,8 @@ function matchSamples(A, B) {
   return { pairs, oldFree, newFree };
 }
 
-function diffSamples(A, B, match) {
+function diffSamples(A0, B0, match) {
+  const A = A0.map(soundOf), B = B0.map(soundOf);
   const out = { added: [], removed: [], moved: [], renamed: [], changed: [] };
   for (const [i, j] of [...match.pairs].sort((x, y) => x[0] - y[0])) {
     const a = A[i], b = B[j];
@@ -163,7 +192,7 @@ function channelEvents(ch, map) {
     if (ins !== undefined) e.instrument = ins;
     if (present(ev.vol)) e.vol = ev.vol;
     if (present(ev.fx)) e.fx = ev.fx;
-    if (Object.keys(e).length) evs.push([Number(r), e]);
+    evs.push([Number(r), e]); // an empty event too: the IT writer packs it into the pattern
   }
   return evs.sort((x, y) => x[0] - y[0]);
 }
@@ -182,7 +211,6 @@ function channelKey(ch, map) {
     if (!object(ev)) continue;
     const ins = tokenOf(ev.instrument, map);
     const note = present(ev.note), vol = present(ev.vol), fx = present(ev.fx);
-    if (!note && ins === undefined && !vol && !fx) continue;
     cells++;
     feed(r); feedCode(58);
     if (note) feed(ev.note); feedCode(124);
@@ -321,6 +349,51 @@ function diffPattern(pa, pb, from, to, labelOf) {
   return out;
 }
 
+// ---------------------------------------------------------------- implicit instruments
+
+const pitched = (n) => typeof n === 'string' && n !== '==' && n !== '^^' && n !== '';
+const JUMP = /^B([0-9A-Fa-f]{2})$/;
+
+/**
+ * The cells of a SID song whose note plays the default instrument: a note on a channel that has
+ * had no instrument since playback started (the song's start or a `sid.sections` start), which
+ * tools/sid-tracks.js plays with instrument 0. Over-approximates the compiler's walk: slots are
+ * walked in order from each start, and a slot holding a B jump is also walked from its target.
+ * Returns a Set of "pattern/channel/row".
+ */
+function defaultInstrumentCells(song) {
+  const cells = new Set(), order = Array.isArray(song.order) ? song.order : [];
+  const nch = Math.max(0, ...(song.patterns ?? []).map((p) => (Array.isArray(p?.channels) ? p.channels.length : 0)));
+  const all = (1 << Math.min(nch, 30)) - 1;
+  const work = [[0, all], ...Object.values(object(song.sid?.sections) ? song.sid.sections : {})
+    .filter(Number.isInteger).map((o) => [o, all])];
+  const seen = new Set();
+  while (work.length) {
+    let [k, unset] = work.pop();
+    for (; k < order.length && unset; k++) {
+      const key = `${k}|${unset}`;
+      if (seen.has(key)) break;
+      seen.add(key);
+      const p = order[k], pat = song.patterns?.[p];
+      if (!pat || !Array.isArray(pat.channels)) continue;
+      const before = unset;
+      pat.channels.forEach((ch, c) => {
+        if (!(unset & (1 << c)) || (!object(ch) && !Array.isArray(ch))) return;
+        for (const [r, ev] of Object.entries(ch).sort((x, y) => x[0] - y[0])) {
+          if (!object(ev)) continue;
+          if (Number.isInteger(ev.instrument)) { unset &= ~(1 << c); break; }
+          if (pitched(ev.note)) cells.add(`${p}/${c}/${r}`);
+        }
+      });
+      for (const ch of pat.channels) for (const ev of Object.values(object(ch) || Array.isArray(ch) ? ch : {})) {
+        const m = object(ev) && typeof ev.fx === 'string' && JUMP.exec(ev.fx);
+        if (m) work.push([parseInt(m[1], 16), before]);
+      }
+    }
+  }
+  return cells;
+}
+
 // ---------------------------------------------------------------- order
 
 /**
@@ -403,7 +476,7 @@ function reorder(pairs, oldNames, newNames) {
 
 function diffKeys(a, b, keys, prefix = '') {
   const out = [];
-  for (const k of keys) if (!same(a?.[k], b?.[k])) out.push({ key: `${prefix}${k}`, from: a?.[k] ?? null, to: b?.[k] ?? null });
+  for (const k of keys) if (!same(a?.[k], b?.[k])) out.push(changeOf({ key: `${prefix}${k}` }, a?.[k], b?.[k]));
   return out;
 }
 
@@ -501,10 +574,13 @@ function diffSid(a, b, sampleMap, posMap) {
 
 // ---------------------------------------------------------------- settings
 
-function channelNameMap(names) {
-  const m = new Map();
-  if (object(names) || Array.isArray(names)) for (const [k, v] of Object.entries(names)) if (typeof v === 'string' && v) m.set(Number(k), v);
-  return m;
+// The module's channel-name table (vendor/itwriter): written up to the highest channel listed,
+// whatever its value, with '' for a channel listed as null or not listed below that.
+function channelNameTable(names) {
+  if (!object(names) && !Array.isArray(names)) return [];
+  const keys = Object.keys(names).map(Number).filter(Number.isInteger);
+  const n = keys.length ? Math.max(...keys) + 1 : 0;
+  return Array.from({ length: n }, (_, c) => (typeof names[c] === 'string' ? names[c] : ''));
 }
 
 function diffSettings(a, b) {
@@ -514,9 +590,9 @@ function diffSettings(a, b) {
     const x = a[k] ?? def, y = b[k] ?? def;
     if (x !== y) changed.push({ key: k, from: x, to: y });
   }
-  const na = channelNameMap(a.channelnames), nb = channelNameMap(b.channelnames);
-  for (const c of [...new Set([...na.keys(), ...nb.keys()])].sort(byNumber))
-    if (na.get(c) !== nb.get(c)) changed.push({ key: `channelnames[${c}]`, from: na.get(c) ?? null, to: nb.get(c) ?? null });
+  const na = channelNameTable(a.channelnames), nb = channelNameTable(b.channelnames);
+  for (let c = 0; c < Math.max(na.length, nb.length); c++)
+    if (na[c] !== nb[c]) changed.push({ key: `channelnames[${c}]`, from: na[c] ?? null, to: nb[c] ?? null });
   for (const k of ['channelpan', 'channelvol']) {
     const x = Array.isArray(a[k]) ? a[k] : [], y = Array.isArray(b[k]) ? b[k] : [];
     for (let c = 0; c < Math.max(x.length, y.length); c++) {
@@ -638,6 +714,52 @@ export function diffSongs(a, b) {
     if (PA[i].key === PB[j].key && PA[i].name === PB[j].name) { if (i !== j) patterns.moved.push({ from: i, to: j }); continue; }
     patterns.changed.push(diffPattern(PA[i], PB[j], i, j, labelOf));
   }
+  // A SID note with no instrument before it plays instrument 0: when index 0 now holds another
+  // sample, such a note plays another instrument although its cell is unchanged.
+  const oldDefault = sm.pairs.has(0) ? sm.pairs.get(0) : 'old:0';
+  if ((a.sid !== undefined || b.sid !== undefined) && oldDefault !== 0 && sb.length) {
+    const marks = new Map(); // new pattern -> channel -> rows
+    const mark = (p, c, r) => {
+      if (!marks.has(p)) marks.set(p, new Map());
+      const m = marks.get(p);
+      if (!m.has(c)) m.set(c, new Set());
+      m.get(c).add(r);
+    };
+    for (const key of defaultInstrumentCells(b)) { const [p, c, r] = key.split('/').map(Number); mark(p, c, r); }
+    for (const key of defaultInstrumentCells(a)) {
+      const [p, c, r] = key.split('/').map(Number);
+      if (pm.pairs.has(p)) mark(pm.pairs.get(p), c, r);
+    }
+    const byTo = new Map(patterns.changed.map((x) => [x.to, x]));
+    for (const [i, j] of [...pm.pairs].sort((x, y) => x[0] - y[0])) {
+      if (!marks.has(j)) continue;
+      const list = [];
+      for (const [c, rows] of [...marks.get(j)].sort((x, y) => x[0] - y[0])) {
+        const ch = b.patterns[j]?.channels?.[c];
+        const hits = [...rows].sort(byNumber).filter((r) => pitched(ch?.[r]?.note) && ch[r].instrument === undefined)
+          .map((r) => ({ row: r, note: ch[r].note, from: oldDefault, to: 0 }));
+        if (hits.length) list.push([c, hits]);
+      }
+      if (!list.length) continue;
+      let entry = byTo.get(j);
+      if (!entry) {
+        entry = { from: i, to: j, channels: [] };
+        patterns.changed.push(entry);
+        patterns.moved = patterns.moved.filter((m) => m.to !== j);
+      }
+      for (const [c, hits] of list) {
+        let chan = entry.channels.find((x) => x.channel === c && !x.status);
+        if (!chan) {
+          if (entry.channels.some((x) => x.channel === c)) continue; // a channel added or removed
+          chan = { channel: c, name: labelOf(c), added: [], removed: [], moved: [], repitched: [], changed: [] };
+          entry.channels.push(chan);
+          entry.channels.sort((x, y) => x.channel - y.channel);
+        }
+        chan.implicit = hits;
+      }
+    }
+    patterns.changed.sort((x, y) => x.from - y.from);
+  }
   for (const j of [...pm.newFree].sort(byNumber)) patterns.added.push({ index: j, rows: PB[j].rows });
   for (const i of [...pm.oldFree].sort(byNumber)) patterns.removed.push({ index: i, rows: PA[i].rows });
 
@@ -672,8 +794,11 @@ const show = (v) => {
   const t = typeof v === 'string' ? JSON.stringify(v) : canonical(v);
   return t.length > 80 ? `${t.slice(0, 77)}...` : t;
 };
+// An explicit null against an absent value reads "null" against "(none)".
+const sideText = (x, side) => (x[side] === null && x.absent && x.absent !== side ? 'null' : show(x[side]));
+const change = (x) => `${sideText(x, 'from')} → ${sideText(x, 'to')}`;
 const insText = (ins) => (typeof ins === 'string' ? `i(${ins.replace(':', ' ')})` : `i${ins}`);
-const eventText = (e) => [e.note, e.instrument !== undefined ? insText(e.instrument) : undefined, e.vol, e.fx].filter((x) => x !== undefined).join(' ');
+const eventText = (e) => [e.note, e.instrument !== undefined ? insText(e.instrument) : undefined, e.vol, e.fx].filter((x) => x !== undefined).join(' ') || '(empty cell)';
 const fieldText = (f) => Object.entries(f).map(([k, [x, y]]) => {
   const v = (z) => (z === null ? '(none)' : k === 'instrument' ? insText(z) : z);
   return `${k === 'instrument' ? 'instrument' : k} ${v(x)} → ${v(y)}`;
@@ -701,7 +826,7 @@ export function formatDiff(r, { maxLines = 32 } = {}) {
   const st = groupState(r);
   if (st.settings) {
     lines.push('', 'settings');
-    for (const c of r.settings.changed) lines.push(`  ~ ${c.key}: ${show(c.from)} → ${show(c.to)}`);
+    for (const c of r.settings.changed) lines.push(`  ~ ${c.key}: ${change(c)}`);
   }
   if (st.samples) {
     const s = r.samples;
@@ -712,7 +837,7 @@ export function formatDiff(r, { maxLines = 32 } = {}) {
     for (const x of s.renamed) lines.push(`  ~ ${x.from === x.to ? x.to : `${x.from} → ${x.to}`}: renamed "${x.oldName}" → "${x.name}"`);
     for (const x of s.changed) {
       lines.push(`  ~ ${x.from === x.to ? x.to : `${x.from} → ${x.to}`}${nm(x.name)}${x.oldName !== undefined ? ` (was "${x.oldName}")` : ''}`);
-      for (const f of x.fields) lines.push(`      ${f.path}: ${show(f.from)} → ${show(f.to)}`);
+      for (const f of x.fields) lines.push(`      ${f.path}: ${change(f)}`);
     }
     if (s.moved.length) lines.push(`  renumbered: ${runs(s.moved).join(', ')}`);
   }
@@ -737,6 +862,7 @@ export function formatDiff(r, { maxLines = 32 } = {}) {
         for (const e of c.moved) cl.push(`> row ${e.from} → ${e.to}: ${eventText(e)}${e.changes ? `, ${fieldText(e.changes)}` : ''}`);
         for (const e of c.repitched) cl.push(`~ row ${e.row}: ${e.from} → ${e.to}${e.changes ? `, ${fieldText(e.changes)}` : ''}`);
         for (const e of c.changed) cl.push(`~ row ${e.row}: ${fieldText(e.fields)}`);
+        for (const e of c.implicit ?? []) cl.push(`~ row ${e.row}: ${e.note} plays another instrument (implicit): ${insText(e.from)} → ${insText(e.to)}`);
         const rowOf = (t) => Number(/row (\d+)/.exec(t)[1]);
         cl.sort((u, v) => rowOf(u) - rowOf(v));
         for (const t of cl.slice(0, maxLines)) lines.push(`        ${t}`);
@@ -760,7 +886,7 @@ export function formatDiff(r, { maxLines = 32 } = {}) {
     for (const x of L.added) lines.push(`  + layer ${x.name}: channels ${range(x.channels)}, above ${x.above}`);
     for (const x of L.removed) lines.push(`  - layer ${x.name}: channels ${range(x.channels)}, above ${x.above}`);
     for (const x of L.renamed) lines.push(`  ~ layer ${x.from} renamed ${x.to}`);
-    for (const x of L.changed) lines.push(`  ~ layer ${x.name}: ${x.fields.map((f) => `${f.key} ${show(f.from)} → ${show(f.to)}`).join(', ')}`);
+    for (const x of L.changed) lines.push(`  ~ layer ${x.name}: ${x.fields.map((f) => `${f.key} ${change(f)}`).join(', ')}`);
     for (const x of L.reordered) lines.push(`  ~ layer order: ${x.from.join(', ')} → ${x.to.join(', ')}`, `      (order matters: ${x.why})`);
     for (const x of S.added) lines.push(`  + section ${x.name} ${range(x.range)}`);
     for (const x of S.removed) lines.push(`  - section ${x.name} ${range(x.range)}`);
@@ -768,14 +894,14 @@ export function formatDiff(r, { maxLines = 32 } = {}) {
     for (const x of S.changed) lines.push(`  ~ section ${x.name} ${range(x.from)} → ${range(x.to)}: covers other music`);
     for (const x of S.shifted) lines.push(`  = section ${x.name} ${range(x.from)} → ${range(x.to)}: same music, renumbered with the order`);
     if (ad.loop) lines.push(`  ~ loop: ${show(ad.loop[0])} → ${show(ad.loop[1])}`);
-    for (const x of ad.other) lines.push(`  ~ ${x.key}: ${show(x.from)} → ${show(x.to)}`);
+    for (const x of ad.other) lines.push(`  ~ ${x.key}: ${change(x)}`);
   }
   if (st.sid) {
     const sid = r.sid;
     lines.push('', 'sid');
     if (!sid.present[0]) lines.push('  + sid block');
     if (!sid.present[1]) lines.push('  - sid block');
-    for (const x of sid.changed) lines.push(`  ~ ${x.key}: ${show(x.from)} → ${show(x.to)}`);
+    for (const x of sid.changed) lines.push(`  ~ ${x.key}: ${change(x)}`);
     for (const x of sid.reordered) lines.push(`  ~ ${x.key} order: ${x.from.join(', ')} → ${x.to.join(', ')}`, `      (order matters: ${x.why})`);
     for (const x of sid.shifted) lines.push(`  = ${x.key}: ${x.from} → ${x.to}, same music, renumbered with the order`);
   }

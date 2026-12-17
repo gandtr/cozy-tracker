@@ -13,6 +13,12 @@ import { validateSong } from '../tools/validate-song.js';
 import { convertSong } from '../tools/sid-tracks.js';
 import { instrumentTables } from '../tools/sid-data.js';
 import { manifestOf } from '../tools/hosted/adaptive.js';
+import itwriter from '../vendor/itwriter/index.js';
+import { resolveSample } from '../tools/resolve-sample.js';
+import { compileSid } from '../tools/sid-compile.js';
+import { readDriver } from '../tools/json2sid.js';
+import { describeAllocation } from '../tools/synth.js';
+import { applySampleDef } from '../tools/sample-overrides.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const CLI = path.join(ROOT, 'tools', 'song-diff.js');
@@ -105,12 +111,34 @@ function touched(r) {
   return out;
 }
 
+// What the compilers build from a song: the IT module and its adaptive manifest, or the PSID.
+const DRIVER = readDriver();
+function built(song) {
+  if (song.sid !== undefined) {
+    const r = compileSid(clone(song), { driver: DRIVER });
+    return `${Buffer.from(r.psid).toString('base64')}|${JSON.stringify(r.sections)}`;
+  }
+  const s = clone(song);
+  // WAV samples are compared by path; the fixtures' files are not in the repository, so each
+  // path stands in for its audio with a few frames of its own.
+  const pcm = (file) => ({ name: path.basename(file), samplerate: 22050, channels: [Array.from(file, (ch, i) => Math.sin(ch.charCodeAt(0) * (i + 1)) * 0.5)] });
+  s.samples = s.samples.map((def) => (def.file ? applySampleDef(pcm(def.file), def) : resolveSample(def)));
+  return `${Buffer.from(itwriter(s)).toString('base64')}|${JSON.stringify(manifestOf(song))}`;
+}
+
+/** The diff calls the songs identical, and the compilers agree: a false "identical" fails here. */
+function assertIdentical(a, b) {
+  const r = diffSongs(a, b);
+  assert.equal(r.identical, true, r.summary);
+  assert.ok(built(a) === built(b), 'the diff says identical, so the compiled bytes must be equal');
+  return r;
+}
+
 // ------------------------------------------------------------------ identity
 
 test('the same song with its keys in another order is identical, and the CLI exits 0', () => {
   const a = adaptiveSong();
-  const r = diffSongs(a, reversed(a));
-  assert.equal(r.identical, true);
+  const r = assertIdentical(a, reversed(a));
   assert.deepEqual(touched(r), []);
   assert.match(r.summary, /musically identical/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-diff-'));
@@ -123,15 +151,32 @@ test('the same song with its keys in another order is identical, and the CLI exi
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a default written out, an empty event and an empty channel name are no change', () => {
+test('a default written out and channel names as an array are no change; an empty event is a cell', () => {
   const a = small();
   const b = clone(a);
   delete b.bpm; // 120 is the default
   b.mixvol = 48;
   b.channelpan = [32, null, 32];
+  b.channelnames = ['drums', 'bass', 'lead'];
+  assertIdentical(a, b);
+  b.patterns[0].channels[0][3] = {}; // packed into the IT pattern
+  assert.notEqual(built(a), built(b));
+  const r = diffSongs(a, b);
+  assert.deepEqual(r.patterns.changed[0].channels[0].added, [{ row: 3, event: {} }]);
+  assert.match(formatDiff(r), /\+ row 3: \(empty cell\)/);
+  // A gap in the names below the last one is written as an empty name, as the module does.
+  const c = clone(a), d = clone(a);
+  c.channelnames = { 0: 'drums', 2: 'lead' };
+  d.channelnames = { 0: 'drums', 1: null, 2: 'lead' };
+  assertIdentical(c, d);
+});
+
+test('a channel name listed past the last one grows the module\'s name table: a change', () => {
+  const a = small(), b = clone(a);
   b.channelnames[5] = '';
-  b.patterns[0].channels[0][3] = {};
-  assert.equal(diffSongs(a, b).identical, true);
+  assert.notEqual(built(a), built(b));
+  const r = diffSongs(a, b);
+  assert.deepEqual(r.settings.changed, [3, 4, 5].map((c) => ({ key: `channelnames[${c}]`, from: null, to: '' })));
 });
 
 // ------------------------------------------------------------------ settings
@@ -170,9 +215,10 @@ test('samples: changed fields by key, renamed, added and removed', () => {
   assert.deepEqual(r.samples.renamed, [{ from: 2, to: 2, oldName: 'lead', name: 'saw lead' }]);
 
   const c = clone(a);
-  c.samples[0] = { name: 'kick', synth: { preset: 'kick.deep' } };
+  c.samples[0] = { name: 'kick', synth: { preset: 'kick.punch' } };
   r = diffSongs(a, c);
-  assert.deepEqual(r.samples.changed[0].fields.map((f) => f.path), ['synth.preset', 'synth.wave']);
+  const paths = r.samples.changed[0].fields.map((f) => f.path);
+  assert.ok(paths.includes('synth.preset') && paths.includes('synth.wave') && paths.every((x) => x.startsWith('synth.')), paths.join());
 
   const d = clone(a);
   d.samples.push({ name: 'pad', synth: { wave: 'triangle' } });
@@ -201,6 +247,29 @@ test('a sample whose name and content both changed still pairs by its place', ()
   assert.equal(r.samples.changed.length, 1);
   assert.equal(r.samples.changed[0].oldName, 'lead');
   assert.deepEqual(r.patterns.changed, [], 'cells using sample 2 still name the same slot');
+});
+
+test('a synth override of null is not an absent one: the preset\'s value is dropped', () => {
+  const a = load('tests/fixtures/siege_engine.json');
+  const at = a.samples.findIndex((x) => x.synth?.preset === 'snare.tight');
+  const b = clone(a);
+  b.samples[at].synth.seconds = null;
+  assert.deepEqual(validateSong(b), []);
+  assert.notEqual(describeAllocation(a.samples[at].synth).frames, describeAllocation(b.samples[at].synth).frames);
+  const r = diffSongs(a, b);
+  assert.equal(r.identical, false);
+  assert.deepEqual(r.samples.changed, [{ from: at, to: at, name: a.samples[at].name, fields: [{ path: 'synth.seconds', from: 0.18, to: null }] }]);
+  assert.match(formatDiff(r), /synth\.seconds: 0\.18 → \(none\)/);
+  // The preset written out, or an override equal to the preset's value, is the same sound.
+  const c = clone(a);
+  c.samples[at].synth.seconds = 0.18;
+  assertIdentical(a, c);
+  // Absent against an explicit null, anywhere else, is a change too.
+  const d = adaptiveSong(), e = clone(d);
+  e.adaptive.stinger = null;
+  const x = diffSongs(d, e);
+  assert.deepEqual(x.adaptive.other, [{ key: 'stinger', from: null, to: null, absent: 'from' }]);
+  assert.match(formatDiff(x), /~ stinger: \(none\) → null/);
 });
 
 // ------------------------------------------------------------------ patterns
@@ -431,8 +500,7 @@ test('layer order is a change, with why; section key order is not (manifestOf so
   const c = clone(a);
   c.adaptive.sections = { outro: [4, 4], explore: [1, 3], intro: [0, 0] };
   assert.deepEqual(manifestOf(c), manifestOf(a), 'the manifest does not depend on section key order');
-  r = diffSongs(a, c);
-  assert.equal(r.identical, true);
+  assertIdentical(a, c);
 });
 
 // The order 3 pattern is reached from order 1 (bass) and order 2 (lead, transposed): which
@@ -464,7 +532,57 @@ test('sid.sections key order changes what the SID compiler builds, and the diff 
   // A section added or dropped is not a reorder of the others.
   const c = sidSections({ intro: 0, verse: 1, bridge: 2 });
   assert.deepEqual(diffSongs(a, c).sid.reordered, []);
-  assert.equal(diffSongs(a, sidSections({ verse: 1, bridge: 2 })).identical, true);
+  assertIdentical(a, sidSections({ verse: 1, bridge: 2 }));
+  assert.notEqual(built(a), built(b), 'the PSIDs differ too');
+});
+
+// A SID song whose first bass note names no instrument: the compiler plays it with instrument 0.
+function sidImplicit() {
+  return {
+    title: 'implicit', sid: {},
+    samples: [
+      { name: 'bass', sid: { adsr: [0, 8, 8, 4], wave: ['pulse'], pulse: { width: 2048 } } },
+      { name: 'arp', sid: { adsr: [0, 8, 8, 4], wave: ['tri'] } },
+    ],
+    patterns: [
+      { rows: 8, channels: [{ 0: { note: 'C-3' }, 4: { note: 'G-3', instrument: 0 } }, { 0: { note: 'C-5', instrument: 1 }, 4: { note: 'E-5' } }] },
+      { rows: 8, channels: [{ 0: { note: 'F-3' } }, { 0: { note: 'A-4' } }] },
+    ],
+    order: [0, 1],
+  };
+}
+
+test('a SID note with no instrument plays another one when sample 0 changes identity', () => {
+  const a = sidImplicit();
+  const b = insertSampleFront(a, { name: 'lead', sid: { adsr: [0, 8, 8, 4], wave: ['saw'], transpose: 12 } });
+  assert.deepEqual(validateSong(b, { sid: true }), []);
+  assert.notEqual(built(a), built(b));
+  const r = diffSongs(a, b);
+  assert.deepEqual(r.patterns.moved, []);
+  assert.deepEqual(r.patterns.changed.map((p) => [p.from, p.to, p.channels.map((c) => [c.channel, c.implicit])]), [
+    [0, 0, [[0, [{ row: 0, note: 'C-3', from: 1, to: 0 }]]]],
+  ], 'only the note before any instrument; F-3 follows the G-3 that names one');
+  assert.match(r.summary, /^1 pattern changed \(channels ch0\)/);
+  assert.match(formatDiff(r), /~ row 0: C-3 plays another instrument \(implicit\): i1 → i0/);
+  // A sample added at the end leaves instrument 0 alone.
+  const c = clone(a);
+  c.samples.push({ name: 'lead', sid: { adsr: [0, 8, 8, 4], wave: ['saw'] } });
+  assert.deepEqual(diffSongs(a, c).patterns.changed, []);
+  // A section start and a jump target begin without an instrument too.
+  const d = clone(a);
+  d.sid.sections = { second: 1 };
+  const e = insertSampleFront(d, { name: 'lead', sid: { adsr: [0, 8, 8, 4], wave: ['saw'] } });
+  assert.deepEqual(diffSongs(d, e).patterns.changed.map((p) => [p.to, p.channels.map((ch) => ch.implicit.map((x) => x.row))]),
+    [[0, [[0]]], [1, [[0], [0]]]]);
+});
+
+test('an IT note before any instrument is silent, so a sample inserted at 0 changes nothing there', () => {
+  const a = { title: 'it', samples: [{ name: 'sq', synth: { wave: 'square' } }],
+    patterns: [{ rows: 8, channels: [{ 0: { note: 'C-5' }, 4: { note: 'D-5', instrument: 0 } }] }], order: [0] };
+  const b = insertSampleFront(a, { name: 'sine', synth: { wave: 'sine' } });
+  const r = diffSongs(a, b);
+  assert.deepEqual(r.patterns.changed, []);
+  assert.deepEqual(touched(r), ['samples']);
 });
 
 test('sfx are compared by index: their numbers are what a game calls', () => {
@@ -483,7 +601,7 @@ const SONGS = ['songs/demo.json', 'songs/lantern_walk.json', ...fs.readdirSync(p
 for (const rel of SONGS) {
   test(`${rel}: against itself, one repitched note, and a pattern and a sample at the front`, () => {
     const a = load(rel);
-    assert.equal(diffSongs(a, reversed(a)).identical, true);
+    assertIdentical(a, reversed(a));
 
     // The first pitched note of the last pattern that has one, a semitone up.
     const b = clone(a);
