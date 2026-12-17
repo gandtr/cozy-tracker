@@ -174,8 +174,6 @@ export function admitSong(song, { assets = {}, policy = POLICY, rate = 48000 } =
   report = analyzeSongCore(song, { sampleMeta, maxTicks: policy.maxAnalysisTicks,
     maxSeconds: policy.maxAudioSeconds, maxWarnings: policy.maxAnalysisWarnings });
   if (report.errors.length) { for (const e of report.errors) errors.push(e); return done(); }
-  if (song.samples.some((s) => s.instrument))
-    report.limitations.push('IT instrument envelopes, fadeout and new note actions are not simulated: levels and note lengths are the samples\'.');
   seconds = report.metrics.seconds;
   if (over(seconds, policy.maxAudioSeconds)) errors.push(`song plays ${seconds} seconds (limit ${policy.maxAudioSeconds})`);
   const memory = bytes16 * 2 + (policy.maxAudioSeconds + 2) * rate * 8;

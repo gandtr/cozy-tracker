@@ -44,7 +44,8 @@ node tools/render.js build/lantern_walk.it
 
 Open `player/?song=../build/lantern_walk.it` on the local server to audition it. To edit a
 module by hand, open `build/*.it` in Schism Tracker or OpenMPT; `tools/it2json.js` brings the
-edit back as JSON.
+edit back as JSON. The browser tracker can also convert an open `.it` module into an editable
+song.
 
 ## The workflow
 
@@ -139,8 +140,10 @@ and pitch −32..32, pitch in half semitones), with optional `loop` and `sustain
 and, for `pitchenv`, `filter: true`. `nna` is `cut|continue|off|fade`, `dct`
 `off|note|sample|instrument`, `dca` `cut|off|fade`, `fadeout` 0–256 (1/1024 of the level a tick,
 once a note off or the end of the volume envelope releases the note). A `continue` voice never
-gets a note off: end it with a volume envelope that reaches 0. Lint and the MOD export do not
-model instruments: check them in a render.
+gets a note off: end it with a volume envelope that reaches 0. The lint simulates volume
+envelopes, fadeout, note off, new note actions and duplicate checks, and reports pitch and filter
+envelopes as not simulated ([docs/lint-instruments.md](docs/lint-instruments.md)). The MOD export
+does not model instruments.
 
 **Schemas.** [schema/song.schema.json](schema/song.schema.json) and
 [schema/manifest.schema.json](schema/manifest.schema.json) describe the song format and the
@@ -176,6 +179,12 @@ a song: settings, samples, notes moved, repitched, added or removed per pattern 
 order list, the adaptive block. Patterns and samples are matched by content first, so one
 inserted pattern is reported as one, and it states what is untouched:
 [docs/song-diff.md](docs/song-diff.md).
+
+Agents cannot listen, so `node tools/listen.js review song.json` prepares what a person should
+hear: short excerpts of what changed (before and after, level-matched), the loop seam, each
+section and the transitions, on a static page. `record` appends the listener's verdicts to
+`listening.jsonl` against the build they heard, and `status` says which songs are unheard or
+changed since: [docs/listening.md](docs/listening.md).
 
 ## Adaptive music (CozyAdaptive)
 
@@ -221,7 +230,10 @@ The landing page ([index.html](index.html)) runs both demos live.
 section at every intensity level, the longest wait for a section change, and transitions direct
 and through bridges. It reports level, clipping and silence for each pass and the level change
 and clicks at each seam, and it lists every path it did not check. A plain render never reaches
-the sections a game jumps to: [docs/adaptive-check.md](docs/adaptive-check.md).
+the sections a game jumps to: [docs/adaptive-check.md](docs/adaptive-check.md). With
+`--runtime godot` it also reports what the frame-polled Godot wrapper cannot schedule reliably
+(rows shorter than a frame, order ends it cannot see); those rules come from the wrapper's source
+and were not run in Godot.
 
 [examples/adaptive-starter/](examples/adaptive-starter/) is a small browser scene whose music
 follows what the player does, with the cue's generator beside it: change a note or a layer
@@ -324,7 +336,9 @@ MIDI cannot carry.
 
 - `player/` is a browser tracker: pattern view with playhead, VU meters, oscilloscope,
   per-channel solo/mute, and an edit mode for `.json` songs (piano-roll keyboard with audition,
-  instrument add/remove, in-browser compile, JSON and `.it` download). Space pauses and resumes.
+  instrument add/remove, in-browser compile, JSON and `.it` download). Edit on an Impulse
+  Tracker module offers to convert it to a song first and lists what does not carry over; MOD,
+  XM, S3M and SID modules play only. Space pauses and resumes.
   Keys: `z s x d c v g b h n j m` = C..B, `q 2 w 3 e …` = octave up, `a` = note off (`==`),
   `1` = note cut (`^^`), Delete = remove, arrows/PgUp/PgDn = cursor, `[ ]` = octave.
 - `listen/` is the jukebox (`listen/jukebox.js`: playlist, transport, wave/bars/rings
@@ -350,7 +364,7 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
   `lib.js`, helpers for generator scripts
 - `tools/` — `json2it.js` (compiler), `it2json.js` (IT back to JSON), `json2mod.js` and
   `mod-check.js` (Amiga), `json2sid.js` (C64), `json2midi.js`, `lint.js`, `render.js`,
-  `analyze.js`, `loudness.js`, `song-diff.js`, `adaptive-check.js`, `merge.js`, `schema.js`,
+  `analyze.js`, `loudness.js`, `song-diff.js`, `listen.js`, `adaptive-check.js`, `merge.js`, `schema.js`,
   `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
   library), `hosted/` (bounded builds), `serve.py` (dev server)
 - `schema/` — JSON Schemas for songs and adaptive manifests
@@ -366,7 +380,8 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
   [sound-library.md](docs/sound-library.md) (the preset catalog),
   [adaptive-check.md](docs/adaptive-check.md) (checking an adaptive song),
   [schema.md](docs/schema.md) (the schemas), [loudness.md](docs/loudness.md),
-  [song-diff.md](docs/song-diff.md)
+  [song-diff.md](docs/song-diff.md), [listening.md](docs/listening.md),
+  [lint-instruments.md](docs/lint-instruments.md)
 - `vendor/` — itwriter and the cRSID source
 - `tests/` — `npm test` (Node's test runner; nothing is played aloud)
 - `build/` — generated files (not in git)

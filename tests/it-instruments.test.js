@@ -151,13 +151,16 @@ test('validation refuses malformed pans, volumes and instrument settings', () =>
     /instrument settings are for IT samples/);
 });
 
-test('admission bounds envelope points and length by policy, and says envelopes are not simulated', () => {
+test('admission bounds envelope points and length by policy, and names only what the lint does not simulate', () => {
   const shaped = (points) => song({ samples: [sine({ instrument: { volenv: { points } } })] });
   const ok = admitSong(shaped([[0, 64], [48, 0]]));
   assert.deepEqual(ok.errors, []);
   assert.equal(ok.policyVersion, 3);
-  assert.ok(ok.report.limitations.some((l) => /envelopes, fadeout and new note actions are not simulated/.test(l)));
-  assert.ok(!admitSong(song()).report.limitations.some((l) => /envelopes/.test(l)), 'only songs with instruments get the note');
+  // Volume envelopes, fadeout and new note actions are simulated; a pitch envelope is not, and says so.
+  assert.ok(!ok.report.limitations.some((l) => /envelope/i.test(l)), 'a volume envelope is simulated: no limitation');
+  const pitched = admitSong(song({ samples: [sine({ instrument: { pitchenv: { points: [[0, 8], [6, 0]] } } })] }));
+  assert.ok(pitched.report.limitations.some((l) => /Pitch envelope .* is not simulated/.test(l)));
+  assert.ok(!admitSong(song()).report.limitations.some((l) => /envelope/i.test(l)), 'songs without instruments get no such note');
   const many = Array.from({ length: 6 }, (_, i) => [i * 10, 32]);
   const r = admitSong(shaped(many), { policy: { ...POLICY, maxEnvelopePoints: 5 } });
   assert.equal(r.ok, false);

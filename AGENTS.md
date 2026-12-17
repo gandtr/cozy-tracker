@@ -36,6 +36,7 @@ node tools/json2midi.js songs/<name>.json build/<name>.mid   # MIDI for a DAW
 node tools/adaptive-check.js songs/<name>.json   # an adaptive song: every section and level, waits, transitions
 node tools/loudness.js build/a.it build/b.it     # loudness (LUFS) and true peak of a set of cues, side by side
 node tools/song-diff.js old.json new.json        # what changed musically between two versions of a song
+node tools/listen.js status songs/<name>.json    # has a person heard this build? (review / record are for people)
 node tools/sound-library.js --audition <preset>  # → build/audition/<preset>.it
 python3 tools/serve.py 8123                      # local pages: /, /listen/, /player/
 ```
@@ -152,5 +153,9 @@ page that drives it. The format is also described by `schema/song.schema.json`
 5. `npm test` if you changed anything under `tools/`, `player/`, `sid/` or `songs/lib.js`.
 6. When you revised an existing song, `node tools/song-diff.js old.json new.json`: confirm that
    only what you meant to change is reported.
+7. `node tools/listen.js status songs/<name>.json` says whether a person has heard the build you
+   are handing over. `node tools/listen.js review ...` prepares excerpts for them. Never write a
+   verdict into `listening.jsonl` yourself: only someone who listened records one
+   ([docs/listening.md](docs/listening.md)).
 
 Report what you ran, what it printed, and whether anyone listened.
