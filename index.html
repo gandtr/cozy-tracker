@@ -2101,11 +2101,15 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     const initIntensity = parseFloat($('dIntensity').value ?? '1');
     const intensity = Number.isFinite(initIntensity) ? initIntensity : 1;
     const loading = claim(() => CozyAdaptive.create('demos/iron_lantern.it', 'demos/iron_lantern.cozy.json', { intensity }));
+    const mine = owner;
     $('dStart').disabled = true;
     $('dState').textContent = 'loading…';
     try {
-      music = await loading;
-      if (!music) return;
+      // A superseded request resolves to null and must not touch the shared player.
+      const created = await loading;
+      if (!created) return;
+      if (mine !== owner) { created.dispose(); return; }
+      music = created;
       analyser = music.player.context.createAnalyser();
       analyser.fftSize = 1024;
       scopeData = new Float32Array(analyser.fftSize);
@@ -2175,11 +2179,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     showCall(`music.<span class="fn">setIntensity</span>(${v.toFixed(2)});  <span class="cmt">// ${activeNames.join(' + ') || 'all layers muted'}</span>`);
   });
 
-  $('dStop').addEventListener('click', () => {
-    if (!music) return;
-    owner++;
-    idleDemo1();
-  });
+  $('dStop').addEventListener('click', silenceDemos);
 
   function drawScope() {
     if (!music) return;

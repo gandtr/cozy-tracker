@@ -1243,40 +1243,55 @@ test('adaptive create failing before the worklet starts leaves no waiter to reje
 });
 
 // ---------- the landing page's adaptive demos (index.html) ----------
+let landingSource = null;
 function landingDemos() {
   const nodes = new Map(), handlers = new Map(), creates = [];
   const node = () => ({ style: {}, textContent: '', innerHTML: '', disabled: false, listeners: {},
     addEventListener(type, fn) { this.listeners[type] = fn; }, click() { return this.listeners.click?.(); } });
   const $ = (id) => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
+  const secButtons = ['explore', 'combat', 'boss'].map((sec) => Object.assign(node(), { dataset: { sec } }));
   class FakeAdaptive {
-    static create(module) {
+    static create(module, manifest, { intensity } = {}) {
       const request = deferred();
-      const music = new FakeAdaptive(module);
+      const music = new FakeAdaptive(module, intensity);
       creates.push({ module, music, resolve: () => request.resolve(music), reject: (e) => request.reject(e) });
       return request.promise;
     }
-    constructor(module) {
-      this.module = module; this.disposed = false;
+    constructor(module, intensity) {
+      this.module = module; this.disposed = false; this.intensity = intensity; this.section = 'explore';
+      this.drivenAfterDispose = 0;
       this.player = { context: { createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData() {} }) }, gain: { connect() {} } };
     }
     dispose() { this.disposed = true; }
+    transitionTo(sec) { if (this.disposed) this.drivenAfterDispose++; this.section = sec; }
+    setIntensity(v) { if (this.disposed) this.drivenAfterDispose++; this.intensity = v; }
     onSection() {} onProgress() {} activeLayers() { return []; }
   }
   const jukeboxStops = [];
-  const window = { cozyJukebox: { stopAll: () => jukeboxStops.push(1) } };
+  let jukeboxOn = false;
+  const window = { cozyJukebox: { stopAll: () => { jukeboxStops.push(1); jukeboxOn = false; } } };
   const context = vm.createContext({
     CozyAdaptive: FakeAdaptive, window, devicePixelRatio: 1,
-    document: { getElementById: $, querySelectorAll: () => [] },
+    document: { getElementById: $, querySelectorAll: (sel) => (sel === '[data-sec]' ? secButtons : []) },
     addEventListener(type, fn) { handlers.set(type, fn); },
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
   });
-  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const start = html.indexOf("import { CozyAdaptive } from './player/cozy-adaptive.js';");
-  const source = html.slice(start, html.indexOf('</script>', start)).replace(/^\s*import [^\n]+/, '');
-  vm.runInContext(source, context);
+  if (!landingSource) {
+    const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const start = html.indexOf("import { CozyAdaptive } from './player/cozy-adaptive.js';");
+    landingSource = html.slice(start, html.indexOf('</script>', start)).replace(/^\s*import [^\n]+/, '');
+  }
+  vm.runInContext(landingSource, context);
   const sounding = () => creates.filter((c) => c.settled && !c.music.disposed).map((c) => c.module);
   const settle = async (c, ok = true) => { c.settled = ok; ok ? c.resolve() : c.reject(new Error('nope')); await flushTasks(); };
-  return { $, creates, settle, sounding, jukeboxPlay: () => handlers.get('cozy:jukebox-play')(), jukeboxStops };
+  return {
+    $, creates, settle, sounding, jukeboxStops,
+    jukeboxPlay: () => { jukeboxOn = true; handlers.get('cozy:jukebox-play')(); },
+    get jukeboxOn() { return jukeboxOn; },
+    current: () => vm.runInContext('music', context), // the page's own reference to the playing demo
+    section: (sec) => secButtons.find((b) => b.dataset.sec === sec).click(),
+    intensity: (v) => $('dIntensity').listeners.input?.({ target: { value: String(v) } }),
+  };
 }
 
 test('restarting the adaptive demo while a load is pending leaves only the latest playing', async () => {
@@ -1288,6 +1303,104 @@ test('restarting the adaptive demo while a load is pending leaves only the lates
   assert.deepEqual(page.sounding(), ['demos/iron_lantern.it']);
   assert.equal(page.$('dControls').style.display, 'block');
   assert.equal(page.jukeboxStops.length, 2);
+});
+
+const demoIdle = (page) => {
+  assert.equal(page.$('dControls').style.display, 'none');
+  assert.equal(page.$('dStart').disabled, false);
+  assert.equal(page.current(), null);
+};
+
+test('a superseded demo load does not drop the page\'s reference to the newer one', async () => {
+  const page = landingDemos();
+  page.$('dStart').click();
+  page.jukeboxPlay();
+  page.$('dStart').click();
+  await page.settle(page.creates[1]);
+  await page.settle(page.creates[0]); // the obsolete one resolves last
+  assert.equal(page.current(), page.creates[1].music);
+  page.$('dStop').click();
+  assert.deepEqual(page.sounding(), []);
+  demoIdle(page);
+});
+
+// Every interleaving of up to three overlapping demo loads: starts (S), the fake creations
+// resolving (+) or rejecting (-) in every order, and at most one interruption anywhere:
+// the jukebox starting (J), the demo's Stop (X), or the section and intensity controls (C).
+function demoInterleavings() {
+  const permutations = (xs) => xs.length < 2 ? [xs]
+    : xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((p) => [x, ...p]));
+  const merges = (starts, settles, started = 0) => {
+    if (!starts.length && !settles.length) return [[]];
+    const out = [];
+    if (starts.length) {
+      for (const rest of merges(starts.slice(1), settles, started + 1)) out.push([starts[0], ...rest]);
+    }
+    if (settles.length && settles[0].k < started) {
+      for (const rest of merges(starts, settles.slice(1), started)) out.push([settles[0], ...rest]);
+    }
+    return out;
+  };
+  const words = [];
+  for (let n = 1; n <= 3; n++) {
+    const starts = Array.from({ length: n }, (_, k) => ({ op: 'S', k }));
+    for (const order of permutations([...starts.keys()])) {
+      for (let outcomes = 0; outcomes < 1 << n; outcomes++) {
+        const settles = order.map((k) => ({ op: 'R', k, ok: !(outcomes >> k & 1) }));
+        for (const base of merges(starts, settles)) {
+          words.push(base);
+          for (let at = 0; at <= base.length; at++) {
+            for (const op of ['J', 'X', 'C']) words.push([...base.slice(0, at), { op }, ...base.slice(at)]);
+          }
+        }
+      }
+    }
+  }
+  return words;
+}
+const wordLabel = (word) => word.map((a) => a.op === 'S' ? `S${a.k}` : a.op === 'R' ? `${a.ok ? '+' : '-'}${a.k}` : a.op).join(' ');
+
+test('every interleaving of demo loads, the jukebox and Stop leaves at most one source and a working Stop', async () => {
+  const words = demoInterleavings();
+  const failures = [];
+  for (const word of words) {
+    const page = landingDemos();
+    const made = []; // start k -> the creation it made, if any (a start while playing is ignored)
+    let lastCreate = null, lastCancel = -1;
+    const check = (cond, what) => { if (!cond) throw new Error(what); };
+    try {
+      for (const [i, a] of word.entries()) {
+        if (a.op === 'S') {
+          const before = page.creates.length;
+          page.$('dStart').click();
+          if (page.creates.length > before) { made[a.k] = page.creates[before]; lastCreate = { c: made[a.k], at: i }; }
+        } else if (a.op === 'R') {
+          if (made[a.k]) await page.settle(made[a.k], a.ok);
+        } else if (a.op === 'J') { page.jukeboxPlay(); lastCancel = i; }
+        else if (a.op === 'X') { page.$('dStop').click(); lastCancel = i; }
+        else { page.section('combat'); page.intensity(0.3); }
+        const playing = page.sounding();
+        check(playing.length + (page.jukeboxOn ? 1 : 0) <= 1, `two sources after step ${i}`);
+        check(page.creates.every((c) => !c.settled || c.music.disposed || c.music === page.current()),
+          `a sounding demo the page no longer holds after step ${i}`);
+        check(page.creates.every((c) => c.music.drivenAfterDispose === 0), `controls drove a disposed demo after step ${i}`);
+      }
+      const current = page.current();
+      const winner = lastCreate && lastCreate.at > lastCancel && lastCreate.c.settled ? lastCreate.c : null;
+      check(current === (winner?.music ?? null), 'the page holds the wrong demo');
+      check(page.creates.filter((c) => c.settled && !c.music.disposed).length === (winner ? 1 : 0), 'wrong demo sounding');
+      check(page.$('dControls').style.display === (winner ? 'block' : 'none'), 'controls do not match playback');
+      page.$('dStop').click();
+      check(page.sounding().length === 0, 'something sounds after Stop');
+      check(page.current() === null, 'the page still holds a demo after Stop');
+      check(page.$('dControls').style.display === 'none', 'controls still shown after Stop');
+      check(page.$('dStart').disabled === false, 'Start still disabled after Stop');
+    } catch (e) {
+      failures.push(`${wordLabel(word)}: ${e.message}`);
+    }
+  }
+  assert.equal(words.length, 2852); // 1 + 3 + 15 start/settle orders × outcomes × interruption slots
+  assert.deepEqual(failures.slice(0, 10), [], `${failures.length} of ${words.length} interleavings failed`);
 });
 
 test('the jukebox starting cancels a pending adaptive demo', async () => {
