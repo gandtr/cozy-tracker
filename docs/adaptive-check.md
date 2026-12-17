@@ -9,6 +9,7 @@ intensity level, times the wait for a section change, and renders transitions be
 node tools/adaptive-check.js songs/<name>.json                 # a song with an adaptive block
 node tools/adaptive-check.js build/<name>.it                   # a module and the .cozy.json beside it
 node tools/adaptive-check.js demos/iron_lantern.it demos/iron_lantern.cozy.json --max-wait 5
+node tools/adaptive-check.js songs/<name>.json --runtime godot --fps 30   # also the Godot wrapper's profile
 ```
 
 A song is compiled in memory as `json2it` compiles it (its `file` samples are read from the
@@ -96,8 +97,10 @@ from the report.
 | `--silence-db <dB>` | -70 | A pass whose RMS is below this is effectively silent. |
 | `--jump-db <dB>` | 12 | A transition seam whose level change goes this far beyond the `from` section's own wrap is flagged. |
 | `--click <amount>` | 0.05 | The smallest discontinuity at a seam sample that is flagged as a click. |
+| `--runtime <name>` | `web` | `godot` adds [the Godot profile](#the-godot-profile): what the frame-polled Godot wrapper cannot schedule reliably. The web checks are the same either way. |
+| `--fps <n>` | 60 | The Godot profile's frame rate (with `--runtime godot` only): the wrapper reads the position once per frame. |
 | `--json [file]` | | The full result as JSON, to a file, or to stdout with `-` or no value (then no text report). Put it after the input, or write `--json=-`. |
-| `--strict` | | Warnings fail too. |
+| `--strict` | | Warnings fail too, the Godot profile's included. |
 
 Rendering runs at roughly 400 to 500 times real time on the demos (`demos/iron_lantern.it`:
 1317 s of audio in under 3 s), so the default budget of 30 minutes of audio is a few seconds of
@@ -175,7 +178,7 @@ level, with the muted channels), `timing` (each order's seconds in `orderSeconds
 `atLeast` the lower bound for a pass that stopped with an order playing), `wraps`,
 `transitions` (each with its `seams` and `status`: `checked`, `skipped` with a `reason`, or `error`),
 `structure`, `findings` (`severity`, `check`, `message` and the sections concerned), `summary`,
-`thresholds`, and `listened: false`. Levels of digital silence (minus infinity dBFS) are `null`
+`thresholds`, and `listened: false`; with `--runtime godot`, also `runtime` (below). Levels of digital silence (minus infinity dBFS) are `null`
 in JSON. `checkAdaptive(songOrModule, options)` in the same file returns the same object, and
 `formatReport(result)` the text.
 
@@ -202,7 +205,125 @@ in JSON. `checkAdaptive(songOrModule, options)` in the same file returns the sam
   wait is a lower bound, and paths out of it are listed as not checked.
 - **The Godot wrapper.** It polls the position once per frame and does not count pattern loops
   ([adaptive-sections.md](adaptive-sections.md), Limits), so its switches can land later than
-  the ones measured here.
+  the ones measured here. `--runtime godot` reports where that matters for a song
+  ([the Godot profile](#the-godot-profile)); it is derived from the wrapper's source, not run in
+  Godot.
 - **Modules other than this repository's IT output.** Module input needs a manifest. Without
   readable song data (a module `it2json` cannot read, or whose order list differs), first rows
   are not checked and every level is rendered.
+
+## The Godot profile
+
+`--runtime godot [--fps <n>]` adds what the Godot wrapper,
+[engines/godot/cozy_adaptive.gd](../engines/godot/cozy_adaptive.gd), will do with the same song.
+The web runtime switches inside the audio thread on the exact frame where an order ends. The
+wrapper reads the module's order and row once per game frame from the game thread and acts on
+what it sees there. A song that is exact on the web can be late, or wrong, in Godot. The profile
+says where, at build time.
+
+**Derived from the wrapper's source; not run in Godot.** Godot and the godot-openmpt extension
+are not part of this repository. Every rule below follows from lines of the wrapper (cited by line
+number, as of this revision of the file) and, where the README already states it, from
+[engines/godot/README.md](../engines/godot/README.md). What the wrapper's code does not show is
+listed under [unknowns](#unknowns), not guessed. The report says so in its footer.
+
+The profile never changes the web checks: their result is byte for byte the same with and
+without it. Its findings are warnings or notes and stay apart: under a
+`godot runtime (frame-polled, <fps> fps)` heading in the text report, and under `runtime` in the
+JSON. With `--strict` its warnings fail too.
+
+### What the wrapper does
+
+| Situation | What `cozy_adaptive.gd` does | Lines |
+| --- | --- | --- |
+| Reading the position | Once per `_process` call (one game frame): `get_current_order` and `get_current_row`, under `AudioServer.lock()`. Nothing else is read: not the speed, the tempo or the time. Nothing runs while the player is not playing. | 269-275 |
+| An order ended | When the order differs from the one the last poll saw, or the order is the same and the row is lower. Nothing else is a boundary. | 276-285 |
+| After a seek | `_jump` sets `_last_order = -1`, so the next poll is always a boundary. It is spent settling: once the order is inside the section, `_settling` clears; no transition is acted on at that poll. | 240-242, 289-293 |
+| When it acts | On a boundary: the queued request (`transition_to`, `_next_boundary`) first. Otherwise, when the previous poll saw the section's last order, or the module is outside the section: the rest of a via route, or the same section again. | 294-303 |
+| How it starts a section | Adopts the module's own arrival without a seek when the poll sees the section's first order at row 0 or 1. Anywhere else, `_jump`: `seek(first, 0)`. The web scheduler adopts row 0 only. | 250-259, 236-247 |
+| `transition_to(name, via, now)` | Queues `[via, name]` and waits for the next boundary; with `now`, or when the player is not playing, seeks at once. | 203-214, 262-266 |
+| A seek | `seek(first, 0)` and the layer mutes in one lock. The stream was opened with `sync_samples` false, so the seek does not rebuild the voices the song would have at the target (README: "a section starts fresh"). The web runtime seeks with libopenmpt's default, which rebuilds them. | 32-34, 94-95, 106-108, 236-246 |
+| Layers | `set_intensity` mutes every channel of each layer whose `above` is over the intensity, in manifest order, at once (`set_channel_mute_status`); a seek re-applies them. The same rule as the web runtime's `setIntensity`: no song rule follows from it. | 158-189, 245 |
+| A pattern loop (`SBx`) going back | The row is lower on the same order: a boundary, as if the order had ended. The web scheduler counts the loop and ends the order only after it. | 277-283, 298; README 97-104 |
+| A position jump (`Bxx`) or a break (`Cxx`) to another order | A new order: a boundary, as on the web. To the same order: a boundary only when the row is lower. At the same row (a row that jumps to itself) or a later row, nothing changes for the poll. | 282-283; README 106-112 |
+| A row delay (`SEx`), a fine delay (`S6x`), a speed or tempo change, a tempo slide | Nothing: the wrapper does not time rows. They change only how long rows last, which the profile measures from the web scheduler's own rows. | 269-275 |
+| A one-row section that jumps to itself | Order and row never change, so its end is never seen; a change queued there never starts. | 277-281; README 106-112 |
+| A section whose last order is short | Its end is recognised only when a poll saw the last order (`previous_order == last`). A last order shorter than a frame can be skipped by the poll; when the module then jumps back into the section by itself, the end is missed. | 276, 298 |
+| How late | The first poll after the boundary: up to one frame, plus however far the audio thread rendered in one go (the position read is libopenmpt's render position). Until then the order after the boundary plays; the seek cuts it. | 30-31, 269-275 |
+
+### The rules
+
+The profile records the rows the web scheduler plays in each section's timed pass: each row's
+position, its start frame, and whether the scheduler counted an order end there. A row's length
+is the gap between two row starts. Rows the row clock cannot time (row delays, tempo slides) are
+found up to one 128-frame render quantum late, so their lengths are within 2.7 ms at 48 kHz;
+the JSON's `shortestRow.exact` says which. `P` is one poll interval, `1 / fps`.
+
+| Rule | Severity | Wrapper lines | Threshold | Reported |
+| --- | --- | --- | --- | --- |
+| `short-row` | warning | 269-275, 282-283; README 89-95 | a row shorter than `P` | the section's shortest row (order, row, ms) and how many rows are under a frame: a change can land more than a row after its boundary |
+| `latency` | note | 30-31, 236-246, 269-275, 302-303 | always | per section: `P` in ms plus the mix block (unknown), and in rows at the section's fastest row |
+| `settle` | warning | 240-242, 290-293 | the section's first order shorter than `P` | the first poll after a seek only settles, so that order can end unseen; for a one-order section the module plays on outside it |
+| `short-last-order` | warning | 276, 298 | the last order shorter than `P`, in a section the module loops by its own jump | the wrapper can miss the section's end: a via route's next section waits another pass, `section_changed` does not fire |
+| `unseen-wrap` | warning | 276-285 | a section the module loops by its own jump whose pass, less its longest row, is shorter than `P` | the poll can come back round to the order it saw at a row no lower: the wrap is not seen |
+| `adopt-window` | warning (note when the section's own wrap is a seek) | 250-259 | rows 0 and 1 of the section's first order shorter than `P` together | an arrival seen at row 2 or later is re-seeked to row 0: what played plays again |
+| `invisible-end` | warning | 277-283; README 106-112 | an order end on which the order stays and the row does not go down | a self-jumping row or a jump forward in the same order: never seen; a queued change waits (never starts, when the section has no boundary the poll can see) |
+| `pattern-loop` | warning | 277-283, 298; README 97-104 | a row going back in an order without an order end (the web scheduler counted a loop) | a queued request can fire mid-order; on the section's last order the wrapper seeks back to the section's first order instead of playing the loop |
+| `adopt-row-1` | note | 254-259 | the module arriving by itself at row 1 of the section's first order | the web runtime seeks to row 0; the wrapper adopts row 1 |
+| `seek-voices` | note | 32-34, 94-95, 106-108; README 53-59 | the section's first order (at most 4 s) after a seek differing by 0.001 or more between sample sync on and off | rendered both ways with this repository's libopenmpt, every channel sounding: the most the two differ, and the RMS of the difference |
+
+Where the rule needs to know whether the module loops a section by its own jump, it uses what the
+web scheduler did at the end of the timed pass: a section start without a seek. The `rows01Ms`,
+`firstOrderMs` and `lastOrderMs` of a section are measured after a seek; a section the module
+arrives at by a jump keeps the speed the order before set, which can differ.
+
+### The JSON `runtime`
+
+`runtime` is there only with `--runtime godot`: `name` (`godot`), `fps`, `frameMs`, `wrapper`
+(the file the rules come from), `runInGodot: false`, `rules` (every rule evaluated, each with its
+`wrapperLines`, `readmeLines` where the README states it, `threshold`, `severity` and the number of
+`findings`, so a clean result still says what was checked), `sections` (per section: `wrap`
+`adopted` or `seek`, `shortestRow`, `rowsUnderFrame`, `latency`, `firstOrderMs`, `lastOrderMs`,
+`rows01Ms`, `invisibleEnds`, `loopBacks`, `seekStart`), `findings` (`severity`, `check: "godot"`,
+`rule`, `message`), `unknowns`, and `summary` (`warnings`, `notes`, `renderedSeconds` for the
+seek renders). The web `findings` and `summary` do not include the profile's.
+
+### Unknowns
+
+The wrapper and its README do not say these, so the profile reports them as unknown. Test them in
+a game.
+
+- **The audio server's mix block.** The poll reads where libopenmpt has rendered to, and the
+  audio thread renders in blocks. A boundary can be seen up to a block later than one frame, and
+  a seek lands that much later.
+- **The output latency.** It delays when a change is heard after `transition_to` or
+  `set_intensity`, not where in the music the change lands.
+- **The game's real frame rate**, and its hitches: one frame that takes twice as long halves the
+  effective `--fps` for that poll.
+- **`sync_samples`.** The `seek-voices` rule assumes the extension's `sync_samples` is
+  libopenmpt's `seek.sync_samples` (the README says it makes a section start fresh), and renders
+  with this repository's libopenmpt, not the extension's 0.7.4.
+- **The extension's render settings** (interpolation, stereo separation, Amiga resampler
+  emulation). They change the sound, not the scheduling.
+- **Speed and tempo.** Whether the extension exposes them does not matter here: the wrapper does
+  not read them.
+
+### Example
+
+`examples/adaptive-starter/song.json` at 60 fps:
+
+```
+godot runtime (frame-polled, 60 fps): rules from engines/godot/cozy_adaptive.gd, one poll per frame (16.7 ms)
+  explore  shortest row  125.0 ms (O0 R0)  a change up to 16.7 ms + mix block late (0.13 rows at its fastest)  wrap seek
+  bridge   shortest row  125.0 ms (O8 R0)  a change up to 16.7 ms + mix block late (0.13 rows at its fastest)  wrap seek
+  combat   shortest row  125.0 ms (O9 R0)  a change up to 16.7 ms + mix block late (0.13 rows at its fastest)  wrap seek
+  rules checked: short-row, latency, settle, short-last-order, unseen-wrap, adopt-window, invisible-end, pattern-loop, adopt-row-1, seek-voices
+  findings:
+    note  every change lands up to 16.7 ms (one frame at 60 fps) after its order boundary, plus the audio server's mix block (unknown); ...
+```
+
+`wrap seek` means the section's last order runs on out of the section and the runtime seeks back;
+in Godot the first fragment of the order after it plays before the seek (the `latency` note).
+`demos/siege_engine.it` adds `seek-voices` notes for `explore` and `bridge`: after a seek, their
+first 4 s differ by up to 0.11 and 0.14 between the runtimes, because the web seek rebuilds
+voices the song has ringing there and the wrapper's does not.

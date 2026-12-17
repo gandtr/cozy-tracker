@@ -211,3 +211,29 @@ test('the CLI: --runtime godot --fps, usage errors, and --strict counting the pr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the cited wrapper and README lines still say what the rules follow from', () => {
+  const lines = (file) => fs.readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), 'utf8').split('\n');
+  const gd = lines('engines/godot/cozy_adaptive.gd'), readme = lines('engines/godot/README.md');
+  const at = (src, n) => src[n - 1];
+  // the poll (269-275), the boundary rule (282-283), the settle (240-242, 290-293), the section end (298)
+  assert.match(at(gd, 269), /func _process/);
+  assert.match(at(gd, 273), /get_current_order/);
+  assert.match(at(gd, 274), /get_current_row/);
+  assert.match(at(gd, 282), /row_wrapped := order == previous_order and row < _last_row/);
+  assert.match(at(gd, 283), /boundary := order != previous_order or row_wrapped/);
+  assert.match(at(gd, 240), /_settling = section_name/);
+  assert.match(at(gd, 241), /_last_order = -1/);
+  assert.match(at(gd, 290), /if _settling != "":/);
+  assert.match(at(gd, 298), /previous_order == int\(r\[1\]\)/);
+  // the adoption window (255) and the seek (244), sample sync off (95, 107)
+  assert.match(at(gd, 255), /order == int\(_range_of\(section_name\)\[0\]\) and row <= 1/);
+  assert.match(at(gd, 244), /_playback.call\("seek", first, 0\)/);
+  assert.match(at(gd, 95), /sync_samples", false/);
+  assert.match(at(gd, 107), /set_sync_samples", false/);
+  // README: low frame rates (92-95), pattern loops (97-104), rows that jump to themselves (106-112), sample sync (57-59)
+  assert.match(readme.slice(88, 95).join(' '), /a frame must\s+come at least once a row/);
+  assert.match(readme.slice(96, 104).join(' '), /an SBx loop back to an earlier row/);
+  assert.match(readme.slice(105, 112).join(' '), /A row that jumps to itself is invisible to the poll/);
+  assert.match(readme.slice(52, 59).join(' '), /sync_samples = false/);
+});

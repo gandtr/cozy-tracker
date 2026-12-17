@@ -110,3 +110,10 @@ sees its order end, and a transition queued there never starts. The web
 runtime times rows from the module's speed and tempo and sees it; this wrapper
 reads only the order and row, so give a self-looping section at least two
 rows, or call `transition_to(name, "", true)` to jump at once.
+
+Checking a song for this wrapper: `node tools/adaptive-check.js <song> --runtime godot --fps <n>`
+reports, at build time, what in a song this wrapper cannot schedule reliably at that frame rate
+(rows shorter than a frame, order ends the poll cannot see, pattern loops, arrivals it re-seeks,
+section starts that differ because it seeks with sample sync off). Its rules are derived from this
+file's source, line by line, and it does not run Godot: see
+[docs/adaptive-check.md](../../docs/adaptive-check.md#the-godot-profile).
