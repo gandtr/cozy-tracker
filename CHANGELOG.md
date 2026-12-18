@@ -19,6 +19,9 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
   Every path stays inside one workspace directory; every call is bounded in time, input, rendered
   audio and output. See [docs/mcp.md](docs/mcp.md). `tools/sound-library.js` now exports `GROUPS`
   and `modeOf`.
+- `cozy-adaptive-check --max-total-seconds <s>` (`maxTotalSeconds`): a limit on all the audio a
+  check renders, section passes and the Godot profile included, not only transitions. Without
+  it nothing changes.
 - `cozy-loudness` (`tools/loudness.js`): integrated loudness, short-term maximum and true peak by
   ITU-R BS.1770 / EBU R 128 for a set of cues, side by side, with outliers against the median
   marked. See [docs/loudness.md](docs/loudness.md).

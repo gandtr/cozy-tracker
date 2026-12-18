@@ -144,12 +144,25 @@ as embedded resources, followed by the loop from AGENTS.md and the composing gui
 
 ## The workspace and its limits
 
-Every path a tool takes is relative to the workspace. An absolute path is refused, and so is a
-path that leaves the workspace with `..` or through a symlink: the deepest existing part of the
-path is resolved with `realpath` and must stay inside the workspace's own real path. A dangling
-symlink on the way is refused. A song's `file` samples are checked the same way, since the tools
-read them relative to the workspace. Tools write only under the workspace, never over one of
-their inputs (the same check the commands use), and list every file they wrote.
+Every path a tool takes is relative to the workspace. One rule covers every file a tool or its
+child process opens:
+
+- **Reading.** The named file and every file it implies (a song's `file` samples, a module's
+  `.cozy.json` manifest, the listening ledger, the songs a directory holds) is resolved with
+  `realpath` and must be inside the workspace's own real path. An absolute path, `..` out of the
+  workspace, a symlink that leads out and a dangling symlink are refused. What a file is (song,
+  module, WAV) is decided from its real path, so a module name that links to a song is treated as
+  that song, samples included. `listening_status` finds the songs itself and passes the command
+  only files it has vetted; what leads out is listed as `refused`.
+- **Writing.** No existing component of a destination, from the workspace down, may be a symlink.
+  Child commands write only into a fresh staging directory in the operating system's temporary
+  directory, and the server puts each result in place: with an exclusive create where a file may
+  not be replaced (`save_song` and `import_module` without `overwrite`, so two calls racing for
+  the same new file cannot both write it), otherwise by renaming a temporary file beside the
+  destination over it. A tool never writes over one of its own inputs (the same check the
+  commands use), and lists every file it wrote. The reading tools write nothing at all.
+- **Arguments.** Children get absolute paths and options joined to their values
+  (`--flag=value`), so no file name or string can be read as an option.
 
 | Limit | Value |
 |---|---|
@@ -157,19 +170,20 @@ their inputs (the same check the commands use), and list every file they wrote.
 | A song passed inline | 2,000,000 bytes of JSON (the hosted policy's `maxJsonBytes`) |
 | A file a tool reads | 32 MiB |
 | Wall clock of one call | 120 s (`--timeout`) |
-| Audio rendered by one call | 600 s (`--max-render-seconds`) |
+| Audio rendered by one call | 600 s (`--max-render-seconds`): all of it, including every pass and transition of `check_adaptive` and every cue of `compare_loudness`; what does not fit is reported as not checked or not measured, and results give `renderedSeconds` |
 | A structured result returned inline | 48 KiB; larger ones are cut (and, for a tool that writes, kept whole in a file) |
 | Output of a child process | 32 MiB |
 | Tool calls running at once | 4; more are refused, not queued |
 | Paths in one call | 32 |
 
 Cheap pure work (validating, the preset catalog) runs in the server. Everything that compiles,
-renders or reads a module runs as a child process of the package's own commands (`json2it.js`,
-`lint.js --json`, `analyze.js`, `adaptive-check.js --json -`, `song-diff.js --json`,
-`loudness.js --json`, `listen.js status --json`, `it2json.js`, `mod-check.js`) or of
-`tools/mcp-worker.js` (the render), in the workspace, with the call's wall clock: a timeout or a
-cancellation kills it, the server keeps answering, and the child's output never reaches the
-server's stdout.
+renders or reads a module runs as a child process of the package's own commands (`json2it.js`
+and the other converters, `lint.js --json`, `analyze.js`, `adaptive-check.js --json=-
+--max-total-seconds=...`, `song-diff.js --json`, `listen.js status --json`, `mod-check.js`) or of
+`tools/mcp-worker.js` (rendering, loudness within one audio budget, module import), in the
+workspace, with the call's wall clock: a timeout or a cancellation kills it, the server keeps
+answering, and the child's output never reaches the server's stdout. `build_song`'s MOD check
+analyses samples and renders no song audio.
 
 ## Tests
 

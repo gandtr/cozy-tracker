@@ -467,6 +467,128 @@ describe('the bounds', { timeout: 30_000 }, () => {
   });
 });
 
+describe('the review findings: nothing leaves the workspace, read-only tools write nothing, limits hold', { timeout: 60_000 }, () => {
+  let w, out, s;
+  const tree = (dir) => {
+    const list = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); list.push(`${path.relative(dir, p)} ${e.isSymbolicLink() ? 'link' : e.isDirectory() ? 'dir' : fs.statSync(p).mtimeMs}`); if (e.isDirectory()) walk(p); } };
+    walk(dir);
+    return list.sort();
+  };
+  before(async () => {
+    w = path.join(tmp, 'ws2');
+    out = path.join(tmp, 'outside2');
+    fs.mkdirSync(path.join(w, 'songs'), { recursive: true });
+    fs.mkdirSync(out);
+    fs.writeFileSync(path.join(w, 'songs/a.json'), JSON.stringify(SONG));
+    fs.writeFileSync(path.join(w, 'songs/long.json'), JSON.stringify(LONG));
+    s = startServer(w, ['--max-render-seconds', '60']);
+    await s.request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+    ok(await s.call('build_song', { path: 'songs/a.json' }));
+    ok(await s.call('render_wav', { path: 'songs/a.json', output: 'build/a.wav' }));
+  });
+  after(async () => { await s.close(); });
+
+  test('1: import_module does not write through a symlinked WAV in the samples directory', async () => {
+    fs.writeFileSync(path.join(out, 'victim.wav'), 'keep');
+    fs.mkdirSync(path.join(w, 'wavs'));
+    fs.symlinkSync(path.join(out, 'victim.wav'), path.join(w, 'wavs/01.wav'));
+    toolError(await s.call('import_module', { path: 'build/a.it', output: 'songs/imp.json', samples_dir: 'wavs' }), /symlink/);
+    assert.equal(fs.readFileSync(path.join(out, 'victim.wav'), 'utf8'), 'keep');
+    assert.ok(!fs.existsSync(path.join(w, 'songs/imp.json')), 'nothing was written');
+  });
+
+  test('2: a module name that is a symlink to a song is judged by its real path, samples included', async () => {
+    const withFile = { ...structuredClone(SONG), samples: [...SAMPLES, { name: 'w', file: 'build/a.wav' }] };
+    fs.writeFileSync(path.join(w, 'songs/withfile.json'), JSON.stringify(withFile));
+    fs.symlinkSync(path.join(w, 'songs/withfile.json'), path.join(w, 'trick.it'));
+    const before = fs.readFileSync(path.join(w, 'build/a.wav'));
+    toolError(await s.call('render_wav', { path: 'trick.it', output: 'build/a.wav' }), /refusing to overwrite the input/);
+    assert.deepEqual(fs.readFileSync(path.join(w, 'build/a.wav')), before);
+    fs.writeFileSync(path.join(out, 'x.wav'), 'x');
+    fs.writeFileSync(path.join(w, 'songs/escape.json'), JSON.stringify({ ...structuredClone(SONG), samples: [...SAMPLES, { name: 'w', file: '../outside2/x.wav' }] }));
+    fs.symlinkSync(path.join(w, 'songs/escape.json'), path.join(w, 'trick2.it'));
+    toolError(await s.call('render_song', { path: 'trick2.it' }), /leaves the workspace/);
+    toolError(await s.call('render_wav', { path: 'trick2.it' }), /leaves the workspace/);
+  });
+
+  test('3: import_module does not read a sidecar manifest that is a symlink out of the workspace', async () => {
+    fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ layers: [], sections: { SECRET_SECTION: [0, 1] }, loop: 'SECRET_SECTION' }));
+    fs.mkdirSync(path.join(w, 'mods'));
+    fs.copyFileSync(path.join(w, 'build/a.it'), path.join(w, 'mods/side.it'));
+    fs.symlinkSync(path.join(out, 'manifest.json'), path.join(w, 'mods/side.cozy.json'));
+    const r = await s.call('import_module', { path: 'mods/side.it', output: 'songs/side.json' });
+    toolError(r, /symlink/);
+    assert.doesNotMatch(JSON.stringify(r), /SECRET_SECTION/);
+    assert.ok(!fs.existsSync(path.join(w, 'songs/side.json')));
+  });
+
+  test('4: listening_status does not read a ledger that is a symlink out of the workspace', async () => {
+    fs.writeFileSync(path.join(out, 'ledger.jsonl'), `${JSON.stringify({ song: 'songs/a.json', build: 'a'.repeat(64), what: 'whole', verdict: 'issue', note: 'SECRET_NOTE', by: 'SECRET_NAME', at: '2026-01-01T00:00:00Z', commit: null })}\n`);
+    fs.symlinkSync(path.join(out, 'ledger.jsonl'), path.join(w, 'listening.jsonl'));
+    try {
+      const r = await s.call('listening_status', { paths: ['songs/a.json'] });
+      toolError(r, /symlink/);
+      assert.doesNotMatch(JSON.stringify(r), /SECRET/);
+    } finally { fs.unlinkSync(path.join(w, 'listening.jsonl')); }
+    // A song directory symlinked out is skipped and reported, not read.
+    fs.mkdirSync(path.join(out, 'songs'));
+    fs.writeFileSync(path.join(out, 'songs/hidden.json'), JSON.stringify(SONG));
+    fs.symlinkSync(path.join(out, 'songs'), path.join(w, 'songs/elsewhere'));
+    const st = ok(await s.call('listening_status', { paths: ['songs'] }));
+    assert.ok(!st.songs.some((x) => /hidden/.test(x.song)));
+    assert.ok(st.refused.some((x) => /elsewhere/.test(x)));
+  });
+
+  test('5: names that start with - or -- are paths, never options; read-only tools write nothing', async () => {
+    for (const name of ['-x.it', '--dir=songs.it', '--json.it']) fs.copyFileSync(path.join(w, 'build/a.it'), path.join(w, name));
+    fs.copyFileSync(path.join(w, 'songs/a.json'), path.join(w, '--strict.json'));
+    fs.copyFileSync(path.join(w, 'songs/a.json'), path.join(w, '-b.json'));
+    const beforeTree = tree(w);
+    for (const name of ['-x.it', '--dir=songs.it', '--json.it']) {
+      assert.equal(ok(await s.call('analyze_module', { path: name })).analysis.channels, 3, name);
+      assert.match(ok(await s.call('analyze_module', { path: name, pattern: 0 })).grid, /C-5/);
+      assert.equal(ok(await s.call('render_song', { path: name })).clippedSamples, 0);
+    }
+    assert.equal(ok(await s.call('lint_song', { path: '--strict.json' })).errors.length, 0);
+    assert.equal(ok(await s.call('validate_song', { path: '-b.json' })).valid, true);
+    assert.equal(ok(await s.call('diff_songs', { old: '--strict.json', new: '-b.json' })).identical, true);
+    assert.equal(ok(await s.call('compare_loudness', { paths: ['-x.it', '--json.it'], tolerance: 10 })).cues.length, 2);
+    ok(await s.call('listening_status', { paths: ['-b.json', '-x.it'] }));
+    const c = await s.call('check_adaptive', { path: '--strict.json', via: ['--max-wall=1'] });
+    toolError(c, /adaptive/);
+    assert.deepEqual(tree(w), beforeTree, 'no read-only call wrote anything in the workspace');
+  });
+
+  test('6: two calls racing for the same new file: one writes it, the other is refused', async () => {
+    const both = (name, args) => Promise.all([s.call(name, args), s.call(name, args)]);
+    for (const [name, args] of [['import_module', { path: 'build/a.it', output: 'songs/race.json' }], ['save_song', { path: 'songs/race2.json', song: SONG }]]) {
+      const rs = await both(name, args);
+      assert.equal(rs.filter((r) => !r.isError).length, 1, `${name}: one succeeds`);
+      toolError(rs.find((r) => r.isError), /exists/);
+    }
+  });
+
+  test('7: the audio limit bounds everything a call renders', async () => {
+    fs.copyFileSync(path.join(ROOT, 'demos/siege_to_night.it'), path.join(w, 'siege.it'));
+    fs.copyFileSync(path.join(ROOT, 'demos/siege_to_night.cozy.json'), path.join(w, 'siege.cozy.json'));
+    for (const runtime of ['web', 'godot']) {
+      const c = ok(await s.call('check_adaptive', { path: 'siege.it', runtime }));
+      assert.ok(c.summary.renderedSeconds + (c.result?.runtime?.summary.renderedSeconds ?? 0) <= 60.05, `${runtime}: rendered ${c.summary.renderedSeconds} s`);
+      assert.ok(c.renderedSeconds <= 60.05);
+      assert.ok(c.summary.skipped > 0, 'what did not fit is listed as not checked');
+    }
+    const r = ok(await s.call('render_song', { path: 'songs/long.json' }));
+    assert.equal(r.stoppedAtAudioLimit, true);
+    assert.ok(r.renderedSeconds <= 60.05);
+    ok(await s.call('build_song', { path: 'songs/long.json' }));
+    fs.copyFileSync(path.join(w, 'build/long.it'), path.join(w, 'build/long2.it'));
+    const l = ok(await s.call('compare_loudness', { paths: ['build/long.it', 'build/long2.it'], tolerance: 40 }));
+    assert.ok(l.renderedSeconds <= 60.05, `${l.renderedSeconds}`);
+    assert.ok(l.cues.some((x) => x.note || x.status === 'error'), 'a cue past the budget is marked');
+  });
+});
+
 describe('the core handler, without a process', () => {
   const session = () => createSession({ root: ws });
 

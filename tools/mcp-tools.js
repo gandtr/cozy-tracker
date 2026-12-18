@@ -7,6 +7,11 @@
  * compiles, renders or reads a module runs as a child process of the package's own commands
  * (or tools/mcp-worker.js), with the call's wall clock and abort signal: a timeout or a
  * cancellation kills it, and its output never reaches the server's stdout.
+ *
+ * Files follow tools/mcp-workspace.js: every input and every file it implies is vetted by its
+ * real path (vetInput), children get absolute paths and --flag=value options, children write
+ * only into a staging directory, and the server puts each result in place (writeOut). A tool
+ * that reads writes nothing, not even scratch files in the workspace.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,8 +20,8 @@ import { outputClash } from './cli.js';
 import { PRESETS } from './synth-presets.js';
 import { GROUPS, modeOf, presetSample } from './sound-library.js';
 import {
-  ToolError, resolvePath, readSongFile, inlineSong, songSampleInputs, requireExt, runTool, childJson,
-  snapshot, written, listFiles, boundResult,
+  ToolError, MODULE_EXTS, kindOf, resolvePath, vetInput, sidecarOf, inlineSong, songSampleInputs, requireExt, runTool, childJson,
+  staging, writeOut, boundResult,
 } from './mcp-workspace.js';
 
 /** The sentence every result that describes audio ends with. */
@@ -25,7 +30,6 @@ const STATIC_NOTE = 'Read from the data, not from listening: nothing was listene
 const LINT_NOTE = 'Checked from the song source by simulation, not from a render: nothing was listened to.';
 const LISTEN_NOTE = 'Only a person who listened records a verdict (cozy-listen record, outside this server).';
 
-const MODULE_EXTS = ['.it', '.mod', '.xm', '.s3m', '.mptm', '.669', '.mtm', '.stm', '.med', '.okt'];
 const FORMATS = { it: '.it', mod: '.mod', sid: '.sid', midi: '.mid' };
 const CONVERTER = { it: 'json2it.js', mod: 'json2mod.js', sid: 'json2sid.js', midi: 'json2midi.js' };
 
@@ -60,13 +64,32 @@ const WRITES = { readOnlyHint: false, destructiveHint: true, idempotentHint: tru
 
 const rel = (ctx, abs) => path.relative(ctx.root, abs).split(path.sep).join('/');
 const run = (ctx, script, args) => runTool(script, args, { cwd: ctx.root, timeoutMs: ctx.timeoutMs, signal: ctx.signal, limits: ctx.limits });
-const printed = (r) => `${r.stdout}${r.stderr}`.trim();
+/** What a child printed, with absolute paths given back as workspace paths (`swap`: extra [from, to] pairs). */
+const printed = (ctx, r, swap = []) => {
+  let text = `${r.stdout}${r.stderr}`.trim();
+  for (const [from, to] of [...swap, [`${ctx.root}${path.sep}`, '']]) text = text.split(from).join(to);
+  return text;
+};
 
-/** A song file and the WAV files it reads, all checked against the workspace. */
-function songInput(ctx, p, label = 'path') {
-  requireExt(p, ['.json'], label);
-  const f = readSongFile(ctx.root, p, label);
-  return { ...f, inputs: [f.abs, ...songSampleInputs(ctx.root, f.song)] };
+/** A song file and the WAV files it reads, all vetted. */
+const songInput = (ctx, p, label = 'path') => vetInput(ctx.root, p, { kinds: ['song'], label });
+
+/** A song file's JSON alone, for tools that read nothing else (its samples are not opened). */
+function songOnly(ctx, p, label = 'path') {
+  const f = resolvePath(ctx.root, p, { kind: 'file', label });
+  if (kindOf(f.abs) !== 'song') throw new ToolError(`${label}: ${f.rel} is not a song (.json)`);
+  try { return { ...f, song: JSON.parse(fs.readFileSync(f.abs, 'utf8')) }; } catch (e) { throw new ToolError(`${f.rel} is not JSON: ${e.message}`); }
+}
+
+/** Run `fn(dir)` with a fresh staging directory outside the workspace, removed afterwards. */
+async function staged(fn) {
+  const st = staging();
+  try { return await fn(st.dir); } finally { st.done(); }
+}
+
+/** Refuse a destination that exists when it may not be replaced (writeOut checks again, atomically). */
+function refuseExisting(dest, overwrite, what) {
+  if (!overwrite && fs.existsSync(dest.abs)) throw new ToolError(`not ${what}: ${dest.rel} exists; pass overwrite: true to replace it`);
 }
 
 function clash(inputs, outputs) {
@@ -110,8 +133,7 @@ const validate_song = {
     if ((a.path === undefined) === (a.song === undefined)) throw new ToolError('give either path or song (one of them)');
     let song, source;
     if (a.path !== undefined) {
-      requireExt(a.path, ['.json']);
-      const f = readSongFile(ctx.root, a.path);
+      const f = songOnly(ctx, a.path);
       song = f.song; source = f.rel;
     } else { song = inlineSong(a.song, ctx.limits); source = 'inline'; }
     const sid = song !== null && typeof song === 'object' && !Array.isArray(song) && song.sid !== undefined;
@@ -139,11 +161,10 @@ const read_song = {
     generator: { type: ['string', 'null'], description: 'The generator beside it, or null.' } }, ['path', 'song', 'generator']),
   annotations: { title: 'Read a song', ...RO },
   async run(a, ctx) {
-    requireExt(a.path, ['.json']);
-    const f = readSongFile(ctx.root, a.path);
+    const f = songOnly(ctx, a.path);
     const song = inlineSong(f.song, ctx.limits);
     const gen = f.abs.replace(/\.json$/i, '.gen.js');
-    const generator = fs.existsSync(gen) ? rel(ctx, gen) : null;
+    const generator = fs.existsSync(gen) ? rel(ctx, gen) : null; // its existence only: nothing is read from it
     const text = JSON.stringify(song, null, 1);
     if (Buffer.byteLength(text) > ctx.limits.maxInlineResultBytes * 8) throw new ToolError(`${f.rel} is too large to return inline; read it with your own file tools`);
     return { text: `${f.rel}${generator ? ` (generated by ${generator}: edit the generator, not this JSON)` : ''}:\n${text}`, structured: { path: f.rel, song, generator } };
@@ -177,7 +198,8 @@ const lint_song = {
   annotations: { title: 'Lint a song', ...RO },
   async run(a, ctx) {
     const s = songInput(ctx, a.path);
-    const args = [s.rel, '--json'];
+    // lint.js takes option values as the next argument; they are integers checked by the schema.
+    const args = [s.abs, '--json'];
     if (a.max_ring !== undefined) args.push('--max-ring', String(a.max_ring));
     if (a.max_voices !== undefined) args.push('--max-voices', String(a.max_voices));
     const r = await run(ctx, 'lint.js', args);
@@ -219,14 +241,13 @@ const save_song = {
     const inputs = songSampleInputs(ctx.root, song);
     clash(inputs, [out.abs]);
     const gen = out.abs.replace(/\.json$/i, '.gen.js');
-    if (fs.existsSync(gen)) throw new ToolError(`not saved: ${rel(ctx, gen)} generates ${out.rel}; edit the generator and run it, or save to another path`);
+    let generated = false;
+    try { fs.lstatSync(gen); generated = true; } catch { /* no generator */ }
+    if (generated) throw new ToolError(`not saved: ${rel(ctx, gen)} generates ${out.rel}; edit the generator and run it, or save to another path`);
+    refuseExisting(out, a.overwrite, 'saved');
     const exists = fs.existsSync(out.abs);
-    if (exists && !a.overwrite) throw new ToolError(`not saved: ${out.rel} exists; pass overwrite: true to replace it`);
-    const text = JSON.stringify(song, null, 1);
-    fs.mkdirSync(path.dirname(out.abs), { recursive: true });
-    fs.writeFileSync(out.abs, text);
-    const bytes = Buffer.byteLength(text);
-    return { text: `${exists ? 'replaced' : 'wrote'} ${out.rel} (${bytes} bytes)`, structured: { path: out.rel, bytes, replaced: exists, files: [{ path: out.rel, bytes }] } };
+    const file = writeOut(ctx.root, out.rel, JSON.stringify(song, null, 1), { exclusive: !a.overwrite, label: 'path' });
+    return { text: `${exists ? 'replaced' : 'wrote'} ${file.path} (${file.bytes} bytes)`, structured: { path: file.path, bytes: file.bytes, replaced: exists, files: [file] } };
   },
 };
 
@@ -257,24 +278,31 @@ const build_song = {
     const outRel = a.output ?? `build/${path.basename(s.rel, path.extname(s.rel))}${ext}`;
     requireExt(outRel, [ext], 'output');
     const out = resolvePath(ctx.root, outRel, { kind: 'output', label: 'output' });
-    const outputs = [out.abs];
-    if (format === 'it') outputs.push(/\.it$/i.test(out.abs) ? out.abs.replace(/\.it$/i, '.cozy.json') : `${out.abs}.cozy.json`);
-    clash(s.inputs, outputs);
-    for (const o of outputs.slice(1)) resolvePath(ctx.root, rel(ctx, o), { kind: 'output', label: 'manifest' });
-    const before = snapshot(outputs);
-    ctx.progress(`compiling ${s.rel} to ${format}`);
-    const r = await run(ctx, CONVERTER[format], [s.rel, out.rel]);
-    if (r.code !== 0) throw new ToolError(`${CONVERTER[format].replace(/\.js$/, '')} failed: ${printed(r) || `exit ${r.code}`}`);
-    const files = written(outputs, before, ctx.root);
-    const structured = { path: s.rel, format, files, report: printed(r) };
-    let text = `${s.rel} → ${files.map((f) => `${f.path} (${f.bytes} bytes)`).join(', ') || 'nothing written'}\n${structured.report}`;
-    if (format === 'mod') {
-      ctx.progress('checking the MOD');
-      const c = await run(ctx, 'mod-check.js', [out.rel]);
-      structured.check = printed(c);
-      text += `\nmod-check${c.code ? ' (failed)' : ''}:\n${structured.check}`;
-    }
-    return finish(ctx, 'build_song', text, structured);
+    // json2it writes an adaptive song's manifest beside the module, and refuses to leave a stale one there.
+    const mRel = format === 'it' ? (/\.it$/i.test(out.rel) ? out.rel.replace(/\.it$/i, '.cozy.json') : `${out.rel}.cozy.json`) : null;
+    const manifest = mRel && resolvePath(ctx.root, mRel, { kind: 'output', label: 'manifest' });
+    clash(s.inputs, [out.abs, manifest?.abs]);
+    if (manifest && (s.song.adaptive === undefined || s.song.adaptive === null) && fs.existsSync(manifest.abs))
+      throw new ToolError(`refusing to build ${out.rel}: ${manifest.rel} is beside it, and this song has no adaptive block, so the module would be left with a manifest that does not belong to it. Delete or move ${manifest.rel}, or build to another path.`);
+    return staged(async (dir) => {
+      const tmp = path.join(dir, path.basename(out.abs));
+      const tmpManifest = manifest && path.join(dir, path.basename(manifest.abs));
+      const swap = [[`${dir}${path.sep}`, `${path.posix.dirname(out.rel) === '.' ? '' : `${path.posix.dirname(out.rel)}/`}`]];
+      ctx.progress(`compiling ${s.rel} to ${format}`);
+      const r = await run(ctx, CONVERTER[format], [s.abs, tmp]);
+      if (r.code !== 0) throw new ToolError(`${CONVERTER[format].replace(/\.js$/, '')} failed: ${printed(ctx, r, swap) || `exit ${r.code}`}`);
+      const structured = { path: s.rel, format, files: [], report: printed(ctx, r, swap) };
+      if (format === 'mod') {
+        ctx.progress('checking the MOD');
+        const c = await run(ctx, 'mod-check.js', [tmp]);
+        structured.check = printed(ctx, c, swap);
+      }
+      structured.files.push(writeOut(ctx.root, out.rel, null, { from: tmp }));
+      if (tmpManifest && fs.existsSync(tmpManifest)) structured.files.push(writeOut(ctx.root, manifest.rel, null, { from: tmpManifest, label: 'manifest' }));
+      let text = `${s.rel} → ${structured.files.map((f) => `${f.path} (${f.bytes} bytes)`).join(', ')}\n${structured.report}`;
+      if (structured.check !== undefined) text += `\nmod-check:\n${structured.check}`;
+      return finish(ctx, 'build_song', text, structured);
+    });
   },
 };
 
@@ -287,6 +315,7 @@ const RENDER_OUTPUT = {
   loudness: { type: 'object', description: 'ITU-R BS.1770 loudness: status, integratedLufs, shortTermMaxLufs, truePeakDbtp (null when not measurable).' },
   stoppedAtAudioLimit: bool('True when the render stopped at the server\'s audio limit while the module still played.'),
   timedOut: bool('True when the render stopped at the wall-clock limit.'),
+  renderedSeconds: num('All audio this call rendered, in seconds (within the server\'s limit per call).'),
   listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
 };
 const RENDER_INPUT = {
@@ -298,29 +327,29 @@ const RENDER_INPUT = {
 /** Render a song (compiled in memory) or a module in the worker; `wavRel` writes a WAV too. */
 async function renderAndMeasure(a, ctx, { tool, wavRel = null }) {
   if (a.solo && a.mute) throw new ToolError('give solo or mute, not both');
-  const isSong = /\.json$/i.test(a.path ?? '');
-  let inFile, inputs;
-  if (isSong) { const s = songInput(ctx, a.path); inFile = s; inputs = s.inputs; } else {
-    requireExt(a.path ?? '', MODULE_EXTS);
-    inFile = resolvePath(ctx.root, a.path, { kind: 'file' });
-    inputs = [inFile.abs];
-  }
+  // What the input is comes from its real path, here and in the worker alike.
+  const inFile = vetInput(ctx.root, a.path, { kinds: ['song', 'module'] });
+  const isSong = inFile.kind === 'song';
   let wav = null;
   if (wavRel !== null) {
     const wRel = wavRel || `build/${path.basename(inFile.rel, path.extname(inFile.rel))}.wav`;
     requireExt(wRel, ['.wav'], 'output');
     wav = resolvePath(ctx.root, wRel, { kind: 'output', label: 'output' });
-    clash(inputs, [wav.abs]);
+    clash(inFile.inputs, [wav.abs]);
   }
-  ctx.progress(`rendering ${inFile.rel}`);
-  const job = { op: 'render', input: inFile.abs, label: inFile.rel, wav: wav?.abs ?? null, rate: a.rate ?? 48000,
-    solo: a.solo ?? null, mute: a.mute ?? null, maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: Math.max(500, ctx.timeoutMs - 2000) };
-  const r = await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]);
-  const m = childJson('mcp-worker.js', r);
-  if (m.error) throw new ToolError(m.error);
+  const { m, file } = await staged(async (dir) => {
+    ctx.progress(`rendering ${inFile.rel}`);
+    const tmp = wav && path.join(dir, 'render.wav');
+    const job = { op: 'render', input: inFile.abs, label: inFile.rel, wav: tmp, rate: a.rate ?? 48000,
+      solo: a.solo ?? null, mute: a.mute ?? null, maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: Math.max(500, ctx.timeoutMs - 2000) };
+    const r = await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]);
+    const res = childJson('mcp-worker.js', r);
+    if (res.error) throw new ToolError(res.error);
+    return { m: res, file: wav ? writeOut(ctx.root, wav.rel, null, { from: tmp }) : null };
+  });
   const structured = { path: inFile.rel, seconds: m.seconds, rate: m.rate, peak: m.peak, peakDbfs: m.peakDbfs, rms: m.rms, rmsDbfs: m.rmsDbfs,
-    clippedSamples: m.clippedSamples, loudness: m.loudness, stoppedAtAudioLimit: m.truncated, timedOut: m.timedOut, listened: false };
-  if (wav) Object.assign(structured, { wav: wav.rel, files: [{ path: wav.rel, bytes: m.wav.bytes }] });
+    clippedSamples: m.clippedSamples, loudness: m.loudness, stoppedAtAudioLimit: m.truncated, timedOut: m.timedOut, renderedSeconds: m.seconds, listened: false };
+  if (file) Object.assign(structured, { wav: file.path, files: [file] });
   structured.note = AUDIO_NOTE;
   const only = a.solo ? ` (solo ${a.solo.join(',')})` : a.mute ? ` (muted ${a.mute.join(',')})` : '';
   const lvl = (x, u) => (x === null ? `-inf ${u}` : `${x} ${u}`);
@@ -334,7 +363,7 @@ async function renderAndMeasure(a, ctx, { tool, wavRel = null }) {
   if (m.peak > 1) lines.push('WARNING: clipping: lower mixvol or sample volumes');
   if (m.truncated) lines.push(`WARNING: stopped at the ${ctx.limits.maxRenderSeconds} s render limit; the module plays on`);
   if (m.timedOut) lines.push('WARNING: stopped at the wall-clock limit before the end');
-  if (wav) lines.push(`wrote ${wav.rel} (${m.wav.bytes} bytes)`);
+  if (file) lines.push(`wrote ${file.path} (${file.bytes} bytes)`);
   lines.push(AUDIO_NOTE);
   return finish(ctx, tool, lines.join('\n'), structured);
 }
@@ -395,18 +424,17 @@ const analyze_module = {
   }, ['path', 'note']),
   annotations: { title: 'Analyze a module', ...RO },
   async run(a, ctx) {
-    requireExt(a.path ?? '', MODULE_EXTS);
-    const f = resolvePath(ctx.root, a.path, { kind: 'file' });
+    const f = vetInput(ctx.root, a.path, { kinds: ['module'] });
     if (a.pattern === undefined) {
-      const r = await run(ctx, 'analyze.js', [f.rel]);
-      if (r.code !== 0) throw new ToolError(`analyze failed: ${printed(r)}`);
+      const r = await run(ctx, 'analyze.js', [f.abs]);
+      if (r.code !== 0) throw new ToolError(`analyze failed: ${printed(ctx, r)}`);
       const analysis = childJson('analyze.js', r);
       const t = `${f.rel}: "${analysis.title ?? ''}", ${analysis.format}, ${analysis.duration} s, tempo ${analysis.tempo} speed ${analysis.speed}, `
         + `${analysis.channels} channels, ${analysis.patterns} patterns, order length ${analysis.orders}, ${analysis.samples} samples, ${analysis.instruments} instruments`;
       return finish(ctx, 'analyze_module', withNote(t, STATIC_NOTE), { path: f.rel, analysis, note: STATIC_NOTE });
     }
-    const r = await run(ctx, 'analyze.js', [f.rel, '--pattern', String(a.pattern)]);
-    if (r.code !== 0) throw new ToolError(`analyze failed: ${printed(r)}`);
+    const r = await run(ctx, 'analyze.js', [f.abs, `--pattern=${a.pattern}`]);
+    if (r.code !== 0) throw new ToolError(`analyze failed: ${printed(ctx, r)}`);
     return finish(ctx, 'analyze_module', withNote(`${f.rel} pattern ${a.pattern}:\n${r.stdout.trimEnd()}`, STATIC_NOTE), { path: f.rel, pattern: a.pattern, grid: r.stdout, note: STATIC_NOTE });
   },
 };
@@ -434,6 +462,7 @@ const check_adaptive = {
     path: str('What was checked.'),
     summary: { type: 'object', description: 'checked, failed, warnings, notes, skipped, renderedSeconds, wallSeconds.' },
     passed: bool('True when no check failed.'),
+    renderedSeconds: num('All audio this call rendered, in seconds: passes, transitions and the Godot profile, within the server\'s limit per call; what did not fit is listed as not checked.'),
     result: { type: 'object', description: 'The full structured result (docs/adaptive-check.md, resource cozy://docs/adaptive-check).' },
     listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
     note: str('The closing sentence: what these numbers are, and that nobody listened.'),
@@ -441,29 +470,31 @@ const check_adaptive = {
   annotations: { title: 'Check an adaptive song', ...RO },
   async run(a, ctx) {
     if (a.fps !== undefined && a.runtime !== 'godot') throw new ToolError('fps is the Godot profile\'s frame rate: give it with runtime "godot"');
-    const isSong = /\.json$/i.test(a.path ?? '') && a.manifest === undefined;
-    const args = [];
-    let source;
-    if (isSong) { const s = songInput(ctx, a.path); args.push(s.rel); source = s.rel; } else {
-      requireExt(a.path ?? '', MODULE_EXTS);
-      const f = resolvePath(ctx.root, a.path, { kind: 'file' });
-      const mRel = a.manifest ?? (/\.it$/i.test(f.rel) ? f.rel.replace(/\.it$/i, '.cozy.json') : `${f.rel}.cozy.json`);
-      const m = resolvePath(ctx.root, mRel, { kind: 'file', label: 'manifest' });
-      args.push(f.rel, m.rel);
-      source = `${f.rel} + ${m.rel}`;
+    const f = vetInput(ctx.root, a.path, { kinds: ['song', 'module'] });
+    const args = [f.abs];
+    let source = f.rel;
+    if (f.kind === 'song' && a.manifest !== undefined) throw new ToolError('manifest goes with a module; a song carries its adaptive block');
+    if (f.kind === 'module') {
+      const m = a.manifest !== undefined ? resolvePath(ctx.root, a.manifest, { kind: 'file', label: 'manifest' }).abs : sidecarOf(ctx.root, f.abs, 'path');
+      if (!m) throw new ToolError(`${f.rel} has no .cozy.json manifest beside it; give manifest`);
+      args.push(m);
+      source = `${f.rel} + ${rel(ctx, m)}`;
     }
-    args.push('--json', '-', '--max-seconds', String(ctx.limits.maxRenderSeconds), '--max-wall', String(Math.max(1, Math.floor(ctx.timeoutMs / 1000) - 5)));
-    if (a.runtime) args.push('--runtime', a.runtime);
-    if (a.fps !== undefined) args.push('--fps', String(a.fps));
-    if (a.max_wait !== undefined) args.push('--max-wait', String(a.max_wait));
-    for (const v of a.via ?? []) args.push('--via', v);
+    // The budget bounds all audio the check renders (section passes, transitions, the Godot profile).
+    args.push('--json=-', `--max-total-seconds=${ctx.limits.maxRenderSeconds}`, `--max-seconds=${ctx.limits.maxRenderSeconds}`,
+      `--max-wall=${Math.max(1, Math.floor(ctx.timeoutMs / 1000) - 5)}`);
+    if (a.runtime) args.push(`--runtime=${a.runtime}`);
+    if (a.fps !== undefined) args.push(`--fps=${a.fps}`);
+    if (a.max_wait !== undefined) args.push(`--max-wait=${a.max_wait}`);
+    for (const v of a.via ?? []) args.push(`--via=${v}`);
     ctx.progress(`checking ${source}`);
     const r = await run(ctx, 'adaptive-check.js', args);
-    if (r.code === 2) throw new ToolError(`adaptive-check: ${printed(r)}`);
+    if (r.code === 2) throw new ToolError(`adaptive-check: ${printed(ctx, r)}`);
     const result = childJson('adaptive-check.js', r);
     const { formatReport } = await import('./adaptive-check.js');
     const failed = (result.summary?.failed ?? 0) + (result.runtime?.summary?.failed ?? 0);
-    const structured = { path: source, summary: result.summary, passed: failed === 0, result, listened: false, note: AUDIO_NOTE };
+    const renderedSeconds = Math.round(((result.summary?.renderedSeconds ?? 0) + (result.runtime?.summary?.renderedSeconds ?? 0)) * 10) / 10;
+    const structured = { path: source, summary: result.summary, passed: failed === 0, renderedSeconds, result, listened: false, note: AUDIO_NOTE };
     return finish(ctx, 'check_adaptive', withNote(formatReport(result, { source }), AUDIO_NOTE), structured);
   },
 };
@@ -484,9 +515,9 @@ const diff_songs = {
   }, ['old', 'new', 'identical', 'summary', 'diff']),
   annotations: { title: 'Diff two songs', ...RO },
   async run(a, ctx) {
-    const o = songInput(ctx, a.old, 'old'), n = songInput(ctx, a.new, 'new');
-    const r = await run(ctx, 'song-diff.js', ['--json', o.rel, n.rel]);
-    if (r.code === 2) throw new ToolError(`song-diff: ${printed(r)}`);
+    const o = songOnly(ctx, a.old, 'old'), n = songOnly(ctx, a.new, 'new');
+    const r = await run(ctx, 'song-diff.js', ['--json', '--', o.abs, n.abs]);
+    if (r.code === 2) throw new ToolError(`song-diff: ${printed(ctx, r)}`);
     const diff = childJson('song-diff.js', r);
     const { formatDiff } = await import('./song-diff-core.js');
     return finish(ctx, 'diff_songs', `${o.rel} → ${n.rel}\n${formatDiff(diff)}`, { old: o.rel, new: n.rel, identical: Boolean(diff.identical), summary: diff.summary, diff });
@@ -511,21 +542,25 @@ const compare_loudness = {
     tolerance: num('LU.'),
     cues: arr({ type: 'object' }, 'One row per cue: name, integrated, shortTermMax, range, truePeak, seconds, status, delta, gain, outlier.'),
     outliers: arr(str(''), 'The cues outside the tolerance.'),
+    renderedSeconds: num('Audio rendered for the modules, in seconds; a cue past the server\'s limit per call is not measured (status error), one cut short carries a note.'),
     listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
     note: str('The closing sentence: what these numbers are, and that nobody listened.'),
   }, ['reference', 'cues', 'outliers', 'listened', 'note']),
   annotations: { title: 'Compare loudness', ...RO },
   async run(a, ctx) {
     if (a.paths.length > ctx.limits.maxPaths) throw new ToolError(`at most ${ctx.limits.maxPaths} paths in one call`);
-    const files = a.paths.map((p, i) => { requireExt(p, [...MODULE_EXTS, '.wav'], `paths[${i}]`); return resolvePath(ctx.root, p, { kind: 'file', label: `paths[${i}]` }).rel; });
-    const args = [...files, '--json'];
-    if (a.target !== undefined) args.push('--target', String(a.target));
-    if (a.tolerance !== undefined) args.push('--tolerance', String(a.tolerance));
-    ctx.progress(`measuring ${files.length} cue(s)`);
-    const r = await run(ctx, 'loudness.js', args);
-    const result = childJson('loudness.js', r);
-    const { formatTable } = await import('./loudness.js');
-    return finish(ctx, 'compare_loudness', withNote(formatTable(result), AUDIO_NOTE), { ...result, listened: false, note: AUDIO_NOTE });
+    const seen = new Set(), cues = [];
+    a.paths.forEach((p, i) => {
+      const f = vetInput(ctx.root, p, { kinds: ['module', 'wav'], label: `paths[${i}]` });
+      if (!seen.has(f.abs)) { seen.add(f.abs); cues.push({ file: f.abs, label: f.rel }); } // the same file measured once, as cozy-loudness does
+    });
+    ctx.progress(`measuring ${cues.length} cue(s)`);
+    // The worker renders the modules within one audio budget for the whole call.
+    const job = { op: 'loudness', cues, target: a.target ?? null, tolerance: a.tolerance ?? 2, rate: 48000,
+      maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: Math.max(500, ctx.timeoutMs - 2000) };
+    const out = childJson('mcp-worker.js', await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]));
+    if (out.error) throw new ToolError(out.error);
+    return finish(ctx, 'compare_loudness', withNote(out.table, AUDIO_NOTE), { ...out.result, renderedSeconds: out.renderedSeconds, listened: false, note: AUDIO_NOTE });
   },
 };
 
@@ -592,6 +627,42 @@ const describe_preset = {
   },
 };
 
+const SKIP_DIRS = new Set(['node_modules', 'build', 'vendor', '.git']); // as cozy-listen status
+const MAX_SONGS = 200;
+
+/**
+ * The songs and modules under `rels` (default songs/, examples/ and demos/), found as cozy-listen
+ * status finds them, each vetted with what it reads. Returns { files: real paths, refused }.
+ */
+function collectSongs(ctx, rels) {
+  const files = [], refused = [], dirs = new Set();
+  const named = rels?.length ? rels : ['songs', 'examples', 'demos'].filter((d) => { try { fs.lstatSync(path.join(ctx.root, d)); return true; } catch { return false; } });
+  const visit = (p, isNamed, label) => {
+    let f;
+    try { f = resolvePath(ctx.root, p, { kind: 'path', label }); } catch (e) { if (isNamed) throw e; refused.push(e.message); return; }
+    if (fs.statSync(f.abs).isDirectory()) {
+      if (dirs.has(f.abs)) return;
+      dirs.add(f.abs);
+      for (const name of fs.readdirSync(f.abs).sort()) if (!name.startsWith('.') && !SKIP_DIRS.has(name)) visit(path.posix.join(f.rel, name), false, label);
+      return;
+    }
+    const kind = /\.sid$/i.test(f.abs) ? 'sid' : kindOf(f.abs);
+    if (kind !== 'song' && kind !== 'module' && kind !== 'sid') { if (isNamed) throw new ToolError(`${label}: ${f.rel} is not a song or a module`); return; }
+    if (!isNamed && kind !== 'song' && fs.existsSync(f.abs.replace(/\.[^./\\]+$/, '.json'))) return; // a built module beside its song
+    try {
+      if (kind === 'song') {
+        let song = null;
+        try { song = JSON.parse(fs.readFileSync(f.abs, 'utf8')); } catch { /* unreadable: status reports it unbuildable */ }
+        songSampleInputs(ctx.root, song, f.rel);
+      } else if (kind === 'module') sidecarOf(ctx.root, f.abs, f.rel);
+    } catch (e) { refused.push(e.message); return; }
+    if (files.length >= MAX_SONGS) throw new ToolError(`more than ${MAX_SONGS} songs; name fewer paths`);
+    files.push(f.abs);
+  };
+  named.forEach((p, i) => visit(p, Boolean(rels?.length), rels?.length ? `paths[${i}]` : p));
+  return { files, refused };
+}
+
 const listening_status = {
   name: 'listening_status',
   title: 'Has a person listened?',
@@ -607,18 +678,28 @@ const listening_status = {
     ledger: str('The ledger read.'),
     songs: arr({ type: 'object', properties: { song: str(''), build: str(''), state: str('heard, stale, issue, unheard or unbuildable.') } }, 'One row per song.'),
     summary: { type: 'object', description: 'Counts: songs, heard, stale, issue, unheard, unbuildable.' },
+    refused: arr(str(''), 'Files not checked because they, or a file they read, lead out of the workspace.'),
     note: str('Who records a verdict.'),
   }, ['ledger', 'songs', 'summary', 'note']),
   annotations: { title: 'Has a person listened?', ...RO },
   async run(a, ctx) {
-    const paths = (a.paths ?? []).map((p, i) => resolvePath(ctx.root, p, { kind: 'path', label: `paths[${i}]` }).rel);
-    if (paths.length > ctx.limits.maxPaths) throw new ToolError(`at most ${ctx.limits.maxPaths} paths in one call`);
-    const r = await run(ctx, 'listen.js', ['status', ...paths, '--json']);
-    if (r.code === 2) throw new ToolError(`listen status: ${printed(r)}`);
-    const result = childJson('listen.js', r);
+    if ((a.paths ?? []).length > ctx.limits.maxPaths) throw new ToolError(`at most ${ctx.limits.maxPaths} paths in one call`);
+    // The server finds the songs and vets each one, its samples or sidecar, and the ledger; the
+    // command gets only those files, by real path, so it opens nothing else in the workspace's name.
+    const { files, refused } = collectSongs(ctx, a.paths);
+    let ledger = path.join(ctx.root, 'listening.jsonl');
+    let exists = false;
+    try { fs.lstatSync(ledger); exists = true; } catch { /* no ledger yet: nothing heard */ }
+    if (exists) ledger = resolvePath(ctx.root, 'listening.jsonl', { kind: 'file', label: 'ledger' }).abs;
+    const result = files.length
+      ? childJson('listen.js', await run(ctx, 'listen.js', ['status', `--ledger=${ledger}`, '--json', '--', ...files]))
+      : { ledger: 'listening.jsonl', songs: [], summary: { songs: 0, heard: 0, stale: 0, issue: 0, unheard: 0, unbuildable: 0 } };
+    if (!result.songs) throw new ToolError(`listen status failed: ${JSON.stringify(result).slice(0, 2000)}`);
+    if (refused.length) result.refused = refused;
     const lines = result.songs.map((s) => `${s.state.padEnd(8)} ${s.song}${s.build ? `  build ${s.build.slice(0, 12)}` : ''}${s.error ? `: ${s.error}` : ''}`);
     const m = result.summary;
     lines.push(`summary: ${m.heard} heard, ${m.stale} heard an earlier build, ${m.issue} with an open issue, ${m.unheard} never heard (${m.songs} song(s))`);
+    for (const r of refused) lines.push(`not checked: ${r}`);
     lines.push(LISTEN_NOTE);
     return finish(ctx, 'listening_status', lines.join('\n'), { ...result, note: LISTEN_NOTE });
   },
@@ -642,24 +723,27 @@ const import_module = {
     ['path', 'output', 'files', 'report']),
   annotations: { title: 'Import a module as a song', ...WRITES },
   async run(a, ctx) {
-    requireExt(a.path ?? '', ['.it']);
+    // The module and its sidecar manifest, both vetted by their real paths.
+    const f = vetInput(ctx.root, a.path, { kinds: ['module'], sidecar: true });
+    requireExt(f.abs, ['.it']);
     requireExt(a.output ?? '', ['.json'], 'output');
-    const f = resolvePath(ctx.root, a.path, { kind: 'file' });
     const out = resolvePath(ctx.root, a.output, { kind: 'output', label: 'output' });
-    const side = f.abs.replace(/\.it$/i, '.cozy.json');
-    clash([f.abs, fs.existsSync(side) ? side : null], [out.abs]);
-    if (fs.existsSync(out.abs) && !a.overwrite) throw new ToolError(`not imported: ${out.rel} exists; pass overwrite: true to replace it`);
-    const args = [f.rel, out.rel];
-    let dir = null;
-    if (a.samples_dir !== undefined) { dir = resolvePath(ctx.root, a.samples_dir, { kind: 'outdir', label: 'samples_dir' }); args.push('--samples-dir', dir.rel); }
-    const beforeDir = dir ? listFiles(dir.abs) : new Map();
-    const before = snapshot([out.abs]);
-    ctx.progress(`converting ${f.rel}`);
-    const r = await run(ctx, 'it2json.js', args);
-    if (r.code !== 0) throw new ToolError(`it2json failed: ${printed(r)}`);
-    const files = written([out.abs], before, ctx.root);
-    if (dir) for (const [p, st] of listFiles(dir.abs)) if (beforeDir.get(p) !== st) files.push({ path: rel(ctx, p), bytes: fs.statSync(p).size });
-    const structured = { path: f.rel, output: out.rel, files, report: printed(r) };
+    clash(f.inputs, [out.abs]);
+    refuseExisting(out, a.overwrite, 'imported');
+    const dir = a.samples_dir === undefined ? null : resolvePath(ctx.root, a.samples_dir, { kind: 'outdir', label: 'samples_dir' });
+    const structured = await staged(async (stage) => {
+      ctx.progress(`converting ${f.rel}`);
+      const job = { op: 'import', input: f.abs, manifest: f.sidecar, samplesDir: dir?.rel ?? null, stage, output: out.rel };
+      const res = childJson('mcp-worker.js', await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]));
+      if (res.error) throw new ToolError(`it2json: ${res.error}`);
+      // Every destination is vetted before anything is written; the song first, created exclusively unless overwrite.
+      const wavs = res.wavs.map((w) => ({ ...w, dest: resolvePath(ctx.root, w.dest, { kind: 'output', label: 'samples_dir' }) }));
+      clash(f.inputs, [out.abs, ...wavs.map((w) => w.dest.abs)]);
+      const files = [writeOut(ctx.root, out.rel, null, { from: res.song, exclusive: !a.overwrite })];
+      for (const w of wavs) files.push(writeOut(ctx.root, w.dest.rel, null, { from: w.staged, label: 'samples_dir' }));
+      return { path: f.rel, output: out.rel, files, report: res.report };
+    });
+    const files = structured.files;
     return finish(ctx, 'import_module', `${f.rel} → ${files.map((x) => x.path).join(', ')}\n${structured.report}`, structured);
   },
 };
