@@ -287,7 +287,7 @@ const MAX_CALLS = 8;
 export function mount(doc) {
   const $ = (id) => doc.getElementById(id);
   const ui = {
-    start: $('start'), stop: $('stop'), canvas: $('field'), error: $('error'), live: $('live'),
+    controls: $('controls'), start: $('start'), stop: $('stop'), canvas: $('field'), error: $('error'), live: $('live'),
     section: $('section'), queued: $('queued'), intensity: $('intensity'), meter: $('meter'),
     layers: $('layers'), calls: $('calls'), where: $('where'),
   };
@@ -341,7 +341,10 @@ export function mount(doc) {
     render();
     announce('Music started: explore, intensity 0.');
     ui.stop.disabled = false;
-    ui.canvas.focus();
+    // On a phone, bring the buttons to the top: the field, the readout and the newest calls then
+    // share the screen. No smooth scrolling, so nothing moves on its own under reduced motion.
+    if (win.matchMedia('(max-width: 760px)').matches) ui.controls?.scrollIntoView({ block: 'start' });
+    ui.canvas.focus({ preventScroll: true });
     frame = win.requestAnimationFrame(tick);
   }
 
@@ -376,8 +379,8 @@ export function mount(doc) {
   ui.canvas.addEventListener('pointerdown', (e) => {
     if (!e.isPrimary) return;
     e.preventDefault();
-    ui.canvas.focus();
-    ui.canvas.setPointerCapture?.(e.pointerId);
+    ui.canvas.focus({ preventScroll: true });
+    try { ui.canvas.setPointerCapture(e.pointerId); } catch { /* a synthetic or already-ended pointer */ }
     aim(e);
   });
   ui.canvas.addEventListener('pointermove', (e) => { if (pointer && e.isPrimary) aim(e); });

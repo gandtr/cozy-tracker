@@ -41,8 +41,12 @@
   dd { margin:0; }
   .level { display:flex; gap:10px; align-items:center; }
   meter { flex:1; min-width:60px; height:12px; }
+  meter::-webkit-meter-bar { background:var(--line); border:0; border-radius:6px; }
+  meter::-webkit-meter-optimum-value { background:var(--gold); border-radius:6px; }
+  meter::-moz-meter-bar { background:var(--gold); }
+  meter { background:var(--line); border:0; border-radius:6px; }
   ul, ol { margin:0; padding-left:20px; }
-  #layers { list-style:none; padding:0; display:grid; grid-template-columns:1fr 1fr; gap:2px 12px; font-size:14px; }
+  #layers { list-style:none; padding:0; display:grid; gap:2px 12px; font-size:14px; }
   #layers li.off { color:var(--dim); }
   #layers li.on { font-weight:600; }
   #calls { font:13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre-wrap; padding-left:0; list-style:none; min-height:6em; }
@@ -64,7 +68,7 @@
     h2 { font-size:14px; margin-bottom:4px; }
     dl { grid-template-columns:auto 1fr auto 1fr; gap:2px 10px; margin-bottom:6px; font-size:14px; }
     dl .wide { grid-column:2 / -1; }
-    #layers { font-size:13px; }
+    #layers { grid-template-columns:1fr 1fr; font-size:13px; }
     #calls { font-size:12px; line-height:1.4; min-height:0; }
     .about { margin-top:14px; }
   }
@@ -79,7 +83,7 @@
     <code>setIntensity</code> and <code>transitionTo</code>, and lists each one as it makes it.
     Press Start and watch, or steer the lantern. How it works is below the field.</p>
 
-  <div class="controls">
+  <div class="controls" id="controls">
     <button id="start" class="primary" type="button">Start</button>
     <button id="stop" type="button" disabled>Stop</button>
   </div>
@@ -92,7 +96,7 @@
         A field with a lantern you move and shapes that drift past it.
       </canvas>
       <p class="legend" aria-hidden="true"><span><span class="g-drift">◆</span> drifting</span><span><span class="g-hot">◈</span> coming for the lantern</span><span><span class="g-hot">◇</span> driven off</span></p>
-      <p class="hint" id="help">Move with the arrow keys or W A S D while the field has focus, or drag on the field.</p>
+      <p class="hint" id="help">Steer: arrow keys, W A S D, or drag on the field.</p>
     </div>
 
     <div>
