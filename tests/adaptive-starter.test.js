@@ -390,12 +390,18 @@ try {
 } catch { /* not a git checkout: fall back to the filesystem */ }
 const present = (rel) => (tracked ? tracked.has(rel) : fs.existsSync(path.join(ROOT, rel)));
 
-// Relative paths a file loads: HTML src/href attributes, module specifiers, and quoted file names
-// (fetch and CozyAdaptive.create arguments). Returns [from, spec] pairs.
+// Paths a file loads: HTML src attributes and <link href>, module specifiers, and quoted file
+// names (fetch and CozyAdaptive.create arguments). Links (<a href>) are not loads: they are
+// checked on their own below.
+const withoutAnchors = (html) => html.replace(/<a\b[^>]*>/g, '');
 function references(file) {
-  const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
+  let text = fs.readFileSync(path.join(ROOT, file), 'utf8');
   const specs = new Set();
-  if (file.endsWith('.html')) for (const m of text.matchAll(/\b(?:src|href)="([^"]+)"/g)) specs.add(m[1]);
+  if (file.endsWith('.html')) {
+    text = withoutAnchors(text);
+    for (const m of text.matchAll(/\bsrc="([^"]+)"/g)) specs.add(m[1]);
+    for (const m of text.matchAll(/<link\b[^>]*\bhref="([^"]+)"/g)) specs.add(m[1]);
+  }
   for (const m of text.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) specs.add(m[1]);
   for (const m of text.matchAll(/\bimport\(\s*['"]([^'"]+)['"]/g)) specs.add(m[1]);
   for (const m of text.matchAll(/['"]((?:\.{1,2}\/)*[\w-]+(?:[./][\w-]+)*\.(?:js|it|json|css|png|svg|woff2))['"]/g)) specs.add(m[1]);
@@ -405,7 +411,8 @@ function references(file) {
 test('every relative import and asset of the page resolves to a tracked file, and nothing loads from the network', () => {
   const missing = [], network = [];
   for (const file of [`${DIR}/index.html`, `${DIR}/starter.js`]) {
-    const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    let text = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    if (file.endsWith('.html')) text = withoutAnchors(text);
     if (/\b(?:src|href)="(?:https?:)?\/\//.test(text) || /\bfrom\s+['"](?:https?:)?\/\//.test(text) || /fetch\(\s*['"](?:https?:)?\/\//.test(text)) network.push(file);
     for (const spec of references(file)) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(spec) || spec.startsWith('/') || spec.startsWith('#')) { network.push(`${file}: ${spec}`); continue; }
@@ -418,4 +425,36 @@ test('every relative import and asset of the page resolves to a tracked file, an
   const found = references(`${DIR}/starter.js`);
   for (const spec of ['../../player/cozy-adaptive.js', 'song.it', 'song.cozy.json']) assert.ok(found.includes(spec), `starter.js loads ${spec}`);
   assert.ok(references(`${DIR}/index.html`).includes('./starter.js'));
+});
+
+// The page links to the generator, its own source, the README, the adaptive-check docs and the
+// site. A relative link must reach a tracked file (a folder: its index.html), because the site
+// serves the repository as it is; an absolute one must be a well-formed https URL, and a link
+// into this repository on GitHub must name a tracked path on main.
+test('every link on the page resolves to a tracked file or is a well-formed absolute URL', () => {
+  const file = `${DIR}/index.html`;
+  const html = fs.readFileSync(path.join(ROOT, file), 'utf8');
+  const hrefs = [...html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)].map((m) => m[1]);
+  const bad = [];
+  for (const href of hrefs) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+      let url;
+      try { url = new URL(href); } catch { bad.push(`${href}: not a URL`); continue; }
+      if (url.protocol !== 'https:') { bad.push(`${href}: not https`); continue; }
+      const repo = url.host === 'github.com' && url.pathname.match(/^\/gandtr\/cozy-tracker(?:\/(?:blob|tree)\/main\/(.+))?$/);
+      if (url.host === 'github.com' && !repo) bad.push(`${href}: not this repository's main branch`);
+      if (repo?.[1] && !present(repo[1]) && ![...(tracked ?? [])].some((f) => f.startsWith(`${repo[1]}/`))) bad.push(`${href}: ${repo[1]} is not tracked`);
+      continue;
+    }
+    if (href.startsWith('/') || href.startsWith('#') || href === '') { bad.push(`${href}: use a relative path`); continue; }
+    let rel = path.posix.normalize(path.posix.join(path.posix.dirname(file), href));
+    if (href.endsWith('/')) rel = path.posix.join(rel, 'index.html');
+    if (!present(rel)) bad.push(`${href} -> ${rel} is not tracked`);
+  }
+  assert.deepEqual(bad, []);
+  const has = (re, what) => assert.ok(hrefs.some((h) => re.test(h)), `the page links to ${what}`);
+  has(/^song\.gen\.js$/, 'the generator');
+  has(/^https:\/\/github\.com\/gandtr\/cozy-tracker\/blob\/main\/examples\/adaptive-starter\/README\.md$/, "the example's README on GitHub");
+  has(/^\.\.\/\.\.\/$/, "the site's home page");
+  has(/docs\/adaptive-check\.md$/, 'the adaptive-check documentation');
 });
