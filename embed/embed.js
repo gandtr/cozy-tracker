@@ -180,7 +180,8 @@ async function loadSong() {
   try {
     bytes = await readBounded(res, kind === 'song' ? MAX_SONG_JSON_BYTES : MAX_MODULE_BYTES, kind === 'song' ? 'song JSON' : 'module');
   } catch (e) { throw new Shown(fetchError(e, href)); }
-  if (kind === 'song' || looksLikeJson(bytes)) {
+  // A module is known by its magic bytes first: a MOD or S3M title may begin with `{`.
+  if (kind === 'song' || (moduleKind(bytes).kind === 'unknown' && looksLikeJson(bytes))) {
     if (bytes.length > MAX_SONG_JSON_BYTES) throw new Shown(fetchError(tooLarge('song JSON', MAX_SONG_JSON_BYTES), href));
     let json;
     try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Shown('The song file is not valid JSON.'); }

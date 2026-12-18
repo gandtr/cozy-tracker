@@ -79,7 +79,7 @@ its own files: it refuses to replace an `index.html` it did not write (one witho
   module's host must allow cross-origin reads (`Access-Control-Allow-Origin`). GitHub Pages does
   by default. If the module stays beside the page on such a host, nothing else is needed.
 - The default player is the one on tracker.coze.org. To use your own copy of the site, pass its
-  embed address as `--player`; the tracker and home links follow it (`../player/`, `../`).
+  embed address as `--player`, ending in `/`; the tracker and home links follow it (`../player/`, `../`).
 
 ## Where the player appears
 

@@ -100,6 +100,7 @@ test('addresses that are not absolute https, or that carry credentials or fragme
     [{ url: 'https://songs.example.org/s/x/?a=1' }, /query/],
     [{ url: URL_OK, moduleUrl: 'http://cdn.example.org/a.it' }, /--module-url must be an https URL/],
     [{ url: URL_OK, player: 'ftp://x/embed/' }, /--player must be an https URL/],
+    [{ url: URL_OK, player: 'https://example.org/cozy/embed' }, /--player must end with \//],
     [{ url: URL_OK, site: 'cozy tracker' }, /X handle/],
     [{}, /--url is required/],
   ]) await assert.rejects(() => buildShare(MODULE, opts), (e) => e instanceof ShareError && re.test(e.message), JSON.stringify(opts));

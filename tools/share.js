@@ -78,7 +78,7 @@ export function checkUrl(value, what, { dir = false, query = true } = {}) {
   if (u.username || u.password) throw new ShareError(`${what} must not carry a user name or password`);
   if (u.hash) throw new ShareError(`${what} must not have a #fragment`);
   if (!query && u.search) throw new ShareError(`${what} must not have a query`);
-  if (dir && !u.pathname.endsWith('/')) throw new ShareError(`${what} must end with / (the page is its index.html): ${value}`);
+  if (dir && !u.pathname.endsWith('/')) throw new ShareError(`${what} must end with / (it names a directory, whose index.html is the page): ${value}`);
   return u.href;
 }
 
@@ -336,7 +336,8 @@ export function oembedJson(s) {
 export async function buildShare(file, options = {}) {
   if (!options.url) throw new ShareError('--url is required: the absolute address where the page will live, ending in /');
   const pageUrl = checkUrl(options.url, '--url', { dir: true, query: false });
-  const player = checkUrl(options.player ?? DEFAULT_PLAYER, '--player', { query: false });
+  // A directory, like --url: the tracker and the home page are found relative to it (../player/, ../).
+  const player = checkUrl(options.player ?? DEFAULT_PLAYER, '--player', { dir: true, query: false });
   const moduleUrlOption = options.moduleUrl === undefined ? null : checkUrl(options.moduleUrl, '--module-url');
   const site = options.site === undefined ? null : options.site;
   if (site !== null && !/^@[A-Za-z0-9_]{1,15}$/.test(site)) throw new ShareError(`--site must be an X handle like @name: ${site}`);
