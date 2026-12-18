@@ -10,6 +10,14 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- An embed player for posted links: `embed/?song=<url>` (on the site,
+  <https://tracker.coze.org/embed/>) plays one module (`.it`, `.mod`, `.xm`, `.s3m`, `.sid`) or song
+  JSON in an iframe, with Play/Stop, seek, volume, a level meter and a link to the full tracker; in
+  a frame from about 300 px tall it shows the playing pattern. The engine and the song load on the
+  first click. `cozy-share` (`tools/share.js`) writes a static share page for a song: Open Graph and
+  X player tags, an oEmbed file, a 1200 × 630 waveform card rendered from the module, and the
+  module, deterministically, with `--check`. The jukebox's tracks have share pages under `s/`, and
+  the jukebox links them. See [docs/share.md](docs/share.md).
 - A player and editor panel in the chat for clients that show MCP Apps, such as Claude Desktop with
   a local server. `open_player` shows a panel that plays a song or module (libopenmpt in the panel,
   or a server render for a stricter sandbox), with mute and solo per channel, click-a-row and

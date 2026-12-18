@@ -7,14 +7,19 @@
 // where song order i starts (long patterns are split), for positions and seeking.
 // onMetadata fires once the worklet has accepted the file; a rejected file fires
 // onError({ type, load: true }) instead. Progress reports {left, right} VU levels per voice.
+//
+// new SidPlayer({ context }) plays through an AudioContext the page made (the embed player makes
+// one inside the click that starts playback); its sample rate must be one cRSID takes (65535 Hz
+// or less). Without one the player makes its own at 48 kHz.
 
 import { CHUNK_ROWS } from '../tools/sid-tracks.js';
 
 const WASM = new URL('./vendor/crsid/crsid.wasm', import.meta.url);
 
 export class SidPlayer {
-  constructor() {
-    this.context = new AudioContext({ sampleRate: 48000 }); // cRSID takes rates up to 65535
+  constructor({ context = null } = {}) {
+    if (context && !(context.sampleRate <= 65535)) throw new Error(`SidPlayer: cRSID cannot run at ${context.sampleRate} Hz`);
+    this.context = context ?? new AudioContext({ sampleRate: 48000 }); // cRSID takes rates up to 65535
     this.gain = this.context.createGain();
     this.gain.connect(this.context.destination);
     this.handlers = [];

@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-const pages = { landing: read('index.html'), listen: read('listen/index.html'), player: read('player/index.html') };
+const pages = { landing: read('index.html'), listen: read('listen/index.html'), player: read('player/index.html'),
+  embed: read('embed/index.html'), share: read('s/cobalt-glider/index.html') };
 const jukeboxSource = read('listen/jukebox.js');
 
 // ---------- contrast ----------
@@ -118,6 +119,18 @@ test('player page body text reaches 4.5:1', () => {
   const color = body.match(/(?:^|[;\s])color:\s*(#[0-9a-f]{6})/i)[1];
   const background = body.match(/background:\s*(#[0-9a-f]{6})/i)[1];
   assert.ok(contrast(color, background) >= 4.5);
+});
+
+test('share page text colours reach 4.5:1 in its dark and light schemes', () => {
+  const css = styles(pages.share);
+  const dark = customProperties(pages.share);
+  const light = Object.fromEntries([...css.match(/prefers-color-scheme:\s*light\)\s*\{\s*:root\s*\{([^}]*)\}/)[1]
+    .matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  for (const [name, v] of [['dark', dark], ['light', light]]) {
+    for (const token of ['--text', '--dim', '--accent']) {
+      for (const surface of ['--bg', '--panel']) assert.ok(contrast(v[token], v[surface]) >= 4.5, `${name} ${token} on ${surface}`);
+    }
+  }
 });
 
 // ---------- reduced motion ----------

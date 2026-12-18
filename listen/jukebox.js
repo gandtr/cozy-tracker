@@ -8,6 +8,8 @@
  * opts.tracks replaces the built-in playlist (the site's demos, which the npm package leaves out):
  *   mountJukebox(el, { base: "music/", tracks: [{ file: "theme.it", title: "Theme", note: "title screen" }] });
  * opts.onPlay() runs whenever a track starts, e.g. to stop other audio on the page.
+ * A track's `share` (a URL) shows as a "share" link while it plays; the built-in tracks link their
+ * s/<slug>/ pages beside demos/.
  *
  * No autostart: audio begins only on an explicit user click.
  */
@@ -44,6 +46,10 @@ const TRACKS = [
   { file: 'skyline_relay.it', title: 'Skyline Relay', note: 'G minor chase · octave bass, harmonised chorus', ...OPUS55_SEP },
 ];
 const credit = (t) => [t.model, t.date].filter(Boolean).join(' · ');
+// A track's share page (tools/share-site.js writes s/<slug>/ for each built-in track): a page with
+// the player and the tags X and others read, for posting a link. A page's own tracks may name one
+// as `share`; the built-in tracks have theirs beside demos/ on the site.
+const builtInShare = (base, file) => `${base.replace(/[^/.][^/]*\/$/, '')}s/${file.replace(/\.it$/i, '').replace(/_/g, '-')}/`;
 
 const CSS = `
 .jb { background:var(--panel,#14171f); border:1px solid var(--line,#2a3040); border-radius:14px; overflow:hidden;
@@ -57,6 +63,8 @@ const CSS = `
 .jb .jb-now { padding:.75rem 1rem .2rem; display:flex; align-items:baseline; gap:.8rem; }
 .jb .jb-title { font-size:1.08rem; font-weight:700; }
 .jb .jb-time { margin-left:auto; color:var(--dim,#8b93a7); font-size:.84rem; }
+.jb .jb-share { color:var(--cyan,#4fc1ff); font-size:.8rem; text-underline-offset:3px; }
+.jb .jb-share:focus-visible { outline:2px solid var(--cyan,#4fc1ff); outline-offset:2px; border-radius:3px; }
 .jb .jb-controls { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; padding:.5rem 1rem .9rem; }
 .jb .jb-btn { flex-shrink:0; width:40px; height:40px; border-radius:50%; border:1px solid var(--line,#2a3040);
   background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; cursor:pointer; }
@@ -120,6 +128,7 @@ export function mountJukebox(container, opts = {}) {
       </div>
       <div class="jb-now">
         <div class="jb-title" aria-live="polite">pick a track</div>
+        <a class="jb-share" target="_blank" rel="noopener" hidden>share</a>
         <div class="jb-time mono">--:-- / --:--</div>
       </div>
       <div class="jb-controls">
@@ -282,6 +291,16 @@ export function mountJukebox(container, opts = {}) {
     updateNow(); markRows();
   }
 
+  function showShare(i) {
+    const link = q('.jb-share');
+    if (!link) return;
+    const href = typeof tracks[i].share === 'string' ? tracks[i].share : opts.tracks ? null : builtInShare(base, tracks[i].file);
+    link.hidden = !href;
+    if (!href) return;
+    link.href = href;
+    link.setAttribute('aria-label', `share page for ${tracks[i].title} (new tab)`);
+  }
+
   async function playTrack(i) {
     if (disposed) return;
     if (!Number.isInteger(i) || !tracks[i]) throw new RangeError('unknown track index');
@@ -311,6 +330,7 @@ export function mountJukebox(container, opts = {}) {
       syncPlay();
       q('.jb-title').textContent = tracks[i].title;
       q('.jb-hint').textContent = credit(tracks[i]);
+      showShare(i);
       markRows();
     } catch (error) {
       if (!current()) return;

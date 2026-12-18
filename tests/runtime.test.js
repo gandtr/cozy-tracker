@@ -18,6 +18,7 @@ import { createPreviewCompiler as createWorkerPreviewCompiler } from '../player/
 import { POLICY } from '../tools/hosted/policy.js';
 import { renderRoute, renderLoop } from '../tools/hosted/route.js';
 import { readBounded, readSongJson, tooLarge, MAX_SONG_JSON_BYTES, MAX_MODULE_BYTES } from '../player/read-bounded.js';
+import { sidFile } from '../player/module-kind.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
 import * as cellEdit from '../player/cell-edit.js';
 
@@ -1613,7 +1614,7 @@ function trackerPage({ confirmAnswer = true, search = '', routes: initialRoutes 
       constructor() { super('sid'); this.loads = []; }
       play(module) { this.loads.push(module); super.play(module); }
     },
-    readWav, sidReport, prgFromPsid, TrackerDoc, gridFromSong, updateGridCell, createPreviewCompiler,
+    readWav, sidReport, prgFromPsid, TrackerDoc, gridFromSong, updateGridCell, createPreviewCompiler, sidFile,
     gainFromPos, posFromGain, VOLUME_DEFAULT_POS, ...cellEdit,
     readBounded, readSongJson: (r) => readSongJson(r, jsonLimit), tooLarge, MAX_SONG_JSON_BYTES: jsonLimit, MAX_MODULE_BYTES: moduleLimit,
     window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } } },

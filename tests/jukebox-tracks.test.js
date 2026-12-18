@@ -82,3 +82,22 @@ test('a missing file in a page\'s own playlist reports the plain HTTP error', as
   await jukebox.playTrack(0);
   assert.equal(title(), 'could not load Gone: HTTP 404');
 });
+
+test('a playing built-in track links its share page beside demos/; a page\'s own tracks only when they name one', async () => {
+  const site = mount({ base: '../demos/' }, { '../demos/iron_lantern.it': new ArrayBuffer(4) });
+  await site.jukebox.playTrack(0);
+  const link = site.nodes.get('.jb-share');
+  assert.equal(link.hidden, false);
+  assert.equal(link.href, '../s/iron-lantern/');
+  assert.match(link.attributes['aria-label'], /share page for Iron Lantern/);
+  const landing = mount({ base: 'demos/' }, { 'demos/iron_lantern.it': new ArrayBuffer(4) });
+  await landing.jukebox.playTrack(0);
+  assert.equal(landing.nodes.get('.jb-share').href, 's/iron-lantern/');
+  const own = mount({ base: 'music/', tracks: [{ file: 'a.it', title: 'A' }, { file: 'b.it', title: 'B', share: 'https://example.org/s/b/' }] },
+    { 'music/a.it': new ArrayBuffer(4), 'music/b.it': new ArrayBuffer(4) });
+  await own.jukebox.playTrack(0);
+  assert.equal(own.nodes.get('.jb-share').hidden, true);
+  await own.jukebox.playTrack(1);
+  assert.equal(own.nodes.get('.jb-share').hidden, false);
+  assert.equal(own.nodes.get('.jb-share').href, 'https://example.org/s/b/');
+});

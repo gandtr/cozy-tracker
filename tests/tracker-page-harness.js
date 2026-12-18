@@ -11,6 +11,7 @@ import { TrackerDoc } from '../player/tracker-doc.js';
 import { resolvePreviewSample, compileSong, prgFromPsid, hostedAdmission, PUBLIC_MAX_SAMPLE_BYTES16, estimateSeconds } from '../player/compile.js';
 import { unpackPattern, noteName, volName } from '../tools/it2json-core.js';
 import { moduleKind, planItEdit, reportLines, handleConvertMessage } from '../player/module-edit.js';
+import { sidFile } from '../player/module-kind.js';
 import { readBounded, readSongJson, tooLarge, MAX_SONG_JSON_BYTES, MAX_MODULE_BYTES } from '../player/read-bounded.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
 import * as cellEdit from '../player/cell-edit.js';
@@ -229,7 +230,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
       setModel(model) { this.calls.push(['model', model]); }
     },
     readWav, readWavHeader, sidReport, prgFromPsid, TrackerDoc, gridFromSong, updateGridCell, createPreviewCompiler,
-    PUBLIC_MAX_SAMPLE_BYTES16, moduleKind, planItEdit, reportLines, createModuleConverter,
+    PUBLIC_MAX_SAMPLE_BYTES16, moduleKind, sidFile, planItEdit, reportLines, createModuleConverter,
     gainFromPos, posFromGain, VOLUME_DEFAULT_POS, ...cellEdit,
     readBounded, readSongJson: (r) => readSongJson(r, jsonLimit), tooLarge, MAX_SONG_JSON_BYTES: jsonLimit, MAX_MODULE_BYTES: moduleLimit,
     window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } },
