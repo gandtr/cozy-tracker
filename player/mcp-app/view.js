@@ -488,7 +488,7 @@ async function loadEditor(s) {
   $('grid').setAttribute('aria-readonly', 'false');
   fillInstruments();
   syncEditBar();
-  setStatus('Ready. Nothing plays until you press Play. Press Edit (or click a cell, then Edit) to change notes.');
+  setStatus('Ready. Nothing plays until you press Play. Click a cell (or press Edit) to change notes.');
 }
 
 function renderOrders() {
@@ -1028,6 +1028,7 @@ function syncEditBar() {
   if (!ed) return;
   const doc = ed.doc;
   $('edit').setAttribute('aria-pressed', String(ed.state.editMode));
+  $('edit').textContent = ed.state.editMode ? 'Edit: on' : 'Edit: off';
   $('octave').textContent = `octave ${ed.state.octave}`;
   $('undo').disabled = !doc.canUndo;
   $('redo').disabled = !doc.canRedo;
@@ -1124,11 +1125,18 @@ async function compileEdits() {
   if (ed.doc.version !== version) scheduleCompile(); // edited again meanwhile
 }
 
+const EDIT_ON_HINT = 'Edit is on: keys enter notes like a piano (z = C, s = C#, x = D … and q = C an octave up); Delete clears. Press Edit to turn it off.';
+const EDIT_OFF_HINT = 'Edit is off, so keys change nothing. Click a cell or press Edit to change notes.';
+
 function editKey(e) {
   const ed = player.editor;
   if (!ed) return false;
   const res = ed.key(e.key, cursorCell());
-  if (!res) return false;
+  if (!res) {
+    // Never swallow a keypress in silence: with Edit off, say how to turn it on.
+    if (!ed.state.editMode && (e.key || '').length === 1) setStatus(EDIT_OFF_HINT);
+    return false;
+  }
   e.preventDefault();
   if (res.error) setStatus(`Not entered: ${res.error}`);
   if (res.focus) { const el = $(res.focus === 'vol' ? 'cell-vol' : 'cell-fx'); el.focus(); el.select(); }
@@ -1334,7 +1342,13 @@ function onGridClick(e) {
   const th = el.closest?.('tbody th[data-row]');
   if (th) { const row = Number(th.dataset.row); player.cursor.row = row; placeCursor(); play(player.view, row); return; }
   const td = el.closest?.('td[data-row]');
-  if (td) { moveCursor(Number(td.dataset.row), Number(td.dataset.ch), { scroll: false }); $('grid').focus(); }
+  if (td) {
+    moveCursor(Number(td.dataset.row), Number(td.dataset.ch), { scroll: false });
+    $('grid').focus();
+    // A click on a cell means "I want to change this": turn Edit on rather than leave keys dead.
+    const ed = player.editor;
+    if (ed && !ed.state.editMode) { ed.state.editMode = true; syncEditBar(); setStatus(EDIT_ON_HINT); }
+  }
 }
 
 // ---- start ---------------------------------------------------------------------------------------
