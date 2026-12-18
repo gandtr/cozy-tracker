@@ -31,6 +31,10 @@ test('an .it module opened by ?song= shows its first pattern, orders, track name
   const t = trackerPage({ search: `?song=${url}&muted=1`, routes: { [url]: { body: demoBuffer('lantern_walk.it') } }, modulePatterns: true });
   await t.settled();
   assert.equal(t.engines.length, 0, 'no audio engine: loading never plays');
+  // The first order's pattern shows first; the rest of the preview is a task of its own.
+  assert.equal(t.state().grid.patterns[0].rows.length, 64);
+  assert.equal(t.$('order').children.length, 1, 'only the first order until the rest is read');
+  await t.runTimers();
   const { grid } = t.state();
   assert.ok(grid, 'the pattern grid is there before ▶');
   assert.deepEqual(plain(grid.channels), ['lead', 'bass', 'harmony', 'drums']);
@@ -56,6 +60,7 @@ test('the patterns an .it module shows at load are the song the converter reads 
     const t = trackerPage({ modulePatterns: true });
     t.serve(name, demoBuffer(name));
     await t.load(name);
+    await t.runTimers();
     const expected = gridFromSong(itToSong(demoBytes(name)).song);
     const { grid } = t.state();
     assert.ok(grid, name);
@@ -95,6 +100,90 @@ test('a module the page cannot read says ▶ shows its patterns instead of leavi
   await t.load('cut.it');
   assert.equal(t.state().grid, null);
   assert.match(t.$('meta').textContent, /its patterns show once it plays/);
+});
+
+// A minimal IT module, assembled by hand: `order` bytes, and patterns of { rows, data } (packed).
+function buildIt(order, patterns) {
+  const ordNum = order.length;
+  let size = 0xC0 + ordNum + 4 * patterns.length;
+  const pointers = patterns.map((p) => { const at = size; size += 8 + p.data.length; return at; });
+  const b = new Uint8Array(size), v = new DataView(b.buffer);
+  b.set(new TextEncoder().encode('IMPMBig'), 0);
+  v.setUint16(0x20, ordNum, true); v.setUint16(0x26, patterns.length, true); v.setUint16(0x28, 0x214, true); v.setUint16(0x2A, 0x214, true);
+  b[0x30] = 128; b[0x31] = 48; b[0x32] = 6; b[0x33] = 125;
+  b.set(order, 0xC0);
+  pointers.forEach((at, i) => {
+    v.setUint32(0xC0 + ordNum + 4 * i, at, true);
+    v.setUint16(at, patterns[i].data.length, true); v.setUint16(at + 2, patterns[i].rows, true);
+    b.set(patterns[i].data, at + 8);
+  });
+  return b;
+}
+// One 1,024-row pattern with a note in each of 64 channels on row 0.
+const wide = () => { const row0 = []; for (let c = 0; c < 64; c++) row0.push((c + 1) | 0x80, 1, 60); return Uint8Array.from([...row0, ...new Array(1024).fill(0)]); };
+
+test('a 67 KB .it of 65,534 orders of one 1,024-row, 64-channel pattern opens at once with its first pattern', async () => {
+  const it = buildIt([...new Array(65534).fill(0), 255], [{ rows: 1024, data: wide() }]);
+  assert.ok(it.length < 68 * 1024, `${it.length} bytes`);
+  const url = 'big.it';
+  const t = trackerPage({ search: `?song=${url}`, routes: { [url]: { body: it.buffer } }, modulePatterns: true });
+  const started = performance.now();
+  await t.settled();
+  await t.runTimers();
+  t.frame();
+  const ms = performance.now() - started;
+  assert.ok(ms < 250, `${ms.toFixed(0)} ms (the quadratic loop walk took 6.1 s)`);
+  const { grid } = t.state();
+  assert.equal(grid.patterns[0].rows.length, 1024, 'the first pattern shows');
+  assert.equal(grid.channels.length, 64);
+  assert.equal(grid.patterns[0].rows[0][63], 'C-5 .. .. ...');
+  assert.equal(t.$('order').children.length, 1, 'no 65,534-entry order strip before ▶');
+  assert.match(t.$('meta').textContent, /too large to preview before playing/);
+  assert.match(t.$('meta').textContent, /1 patterns · 65534 orders · length not estimated: it shows once ▶ plays/);
+  assert.equal(t.engines.length, 0);
+});
+
+test('a module over the preview\'s pattern bytes shows its first pattern and the note, and decodes no more', async () => {
+  // Five distinct patterns of about 64 KiB each (325 KB > PREVIEW.cells): a full first row, then
+  // one byte a cell repeating it.
+  const full = () => {
+    const bytes = [];
+    for (let c = 0; c < 64; c++) bytes.push((c + 1) | 0x80, 0x0F, 60, 1, 32, 1, 6);
+    bytes.push(0);
+    for (let c = 0; c < 64; c++) bytes.push((c + 1) | 0x80, 0xF0);
+    bytes.push(0);
+    for (let r = 2; r < 1024 && bytes.length < 65000; r++) { for (let c = 0; c < 62; c++) bytes.push(c + 1); bytes.push(0); }
+    return Uint8Array.from(bytes);
+  };
+  const it = buildIt([0, 1, 2, 3, 4, 255], Array.from({ length: 5 }, () => ({ rows: 1024, data: full() })));
+  const t = trackerPage({ modulePatterns: true });
+  t.serve('heavy.it', it.buffer);
+  const started = performance.now();
+  await t.load('heavy.it');
+  await t.runTimers();
+  const ms = performance.now() - started;
+  assert.ok(ms < 250, `${ms.toFixed(0)} ms`);
+  const { grid } = t.state();
+  assert.equal(grid.patterns[0].rows[5][0], 'C-5 01v20 A06', 'the first pattern, decoded (cell text in hex, drawn v32)');
+  assert.equal(grid.patterns[1].rows[5][0], '... .. .. ...', 'the others wait for ▶');
+  assert.equal(t.$('order').children.length, 1);
+  assert.match(t.$('meta').textContent, /too large to preview before playing \(over 4096 orders or 262144 bytes of patterns\)/);
+  assert.match(t.$('meta').textContent, /length not estimated/);
+});
+
+test('a song of 65,534 orders of one 1,024-row pattern says its length is not estimated, and edits stay quick', async () => {
+  const channels = Array.from({ length: 64 }, () => ({ 0: { note: 'C-5', instrument: 0 } }));
+  const song = { title: 'big', samples: [{ name: 's', synth: { wave: 'square' } }], patterns: [{ rows: 1024, channels }], order: new Array(65534).fill(0) };
+  const t = trackerPage({ search: '?muted=1' });
+  assert.equal(await t.tracker.load(song), true);
+  assert.match(t.$('meta').textContent, /65534 orders · length not estimated: over 1048576 rows to walk/);
+  t.$('edit').onclick();
+  const started = performance.now();
+  t.$('cellFx').value = 'B00'; // a jump: the length is looked at again (loop walk, row count)
+  t.$('cellFx').onchange();
+  const ms = performance.now() - started;
+  assert.ok(ms < 100, `${ms.toFixed(0)} ms`);
+  assert.match(t.$('meta').textContent, /loops forever: order 0 jumps back to order 0/);
 });
 
 // ---------- 2. the pattern view keeps a usable minimum height ----------
@@ -254,6 +343,7 @@ test('a module\'s length is the engine\'s once it plays; a module that jumps bac
   const iron = trackerPage({ modulePatterns: true });
   iron.serve('iron.it', demoBuffer('iron_lantern.it'));
   await iron.load('iron.it');
+  await iron.runTimers();
   assert.equal(lengthOf(iron), 'loops forever: order 8 jumps back to order 1', 'from its patterns, before ▶');
   await iron.play();
   iron.engines[0].fire('onMetadata', { title: 'Iron Lantern', tracker: 'itwriter', dur: 43.2, song: { channels: [''], orders: [{ pat: 0 }], patterns: [{ rows: [['']] }] } });

@@ -95,7 +95,10 @@ function nameVoices(grid, json) {
 // analysis times it (estimateSeconds, or admission's when hosted): a SID song's is in the
 // driver's whole frames and stands; an IT song's is an estimate until libopenmpt reports one.
 function songInfo(json, seconds) {
+  const unestimated = rowsPlayed(json) > PREVIEW.rows; // one meaning: a figure an edit could not recompute is not shown
+  if (unestimated) seconds = null;
   return {
+    unestimated,
     title: json.title, message: json.message,
     tracker: isSidSong(json) ? `SID ${json.sid.model || '6581'}` : 'IT (json)',
     totalPatterns: (json.patterns || []).length, totalOrders: (json.order || []).length,
@@ -105,32 +108,56 @@ function songInfo(json, seconds) {
   };
 }
 
+// What the page works through on its own thread before ▶, so a module or song from a public link
+// cannot stall it: a module's preview decodes at most `cells` packed pattern bytes (a pattern
+// shared by several orders counted once) and lists at most `orders` orders; a song's length is
+// estimated over at most `rows` rows played (its orders' pattern rows, summed). Past them the page
+// shows the first pattern and says the rest waits for ▶ (a module), or that the length is not
+// estimated (a song). The worst a module can ask within it2json's own limits (MAX_CELLS, 4 Mi
+// packed bytes) is about 0.7 s of event building here, so the preview's budget is smaller.
+const PREVIEW = { orders: 4096, cells: 1 << 18, rows: 1 << 20 };
+
+// A pattern's B and C commands, read once from its events (not its rows and channels): rows in
+// order, each { row, to, at } with `to` the rightmost B's order (null: none, or a B to no such
+// order in a SID song) and `at` the rightmost C's row (0 for SID; null: none).
+function flowRows(p, len, sid) {
+  const rows = new Map();
+  (p?.channels || []).forEach((ch) => {
+    for (const [r, ev] of Object.entries(ch || {})) {
+      const fx = ev?.fx, row = Number(r);
+      if (!(row < p.rows) || (fx?.[0] !== 'B' && fx?.[0] !== 'C')) continue;
+      const at = rows.get(row) ?? { row, to: null, at: null };
+      const n = parseInt(fx.slice(1), 16);
+      if (fx[0] === 'B') { if (!sid || n < len) at.to = n; } else at.at = sid ? 0 : n || 0;
+      rows.set(row, at);
+    }
+  });
+  return [...rows.values()].sort((a, b) => a.row - b.row);
+}
 // Where a song's flow jumps back (a B to its own or an earlier order, on a row playback reaches),
 // so it never reaches the end of its order list: { from, to } orders, or null. The flow is
 // estimateSeconds's (player/compile.js): the rightmost B picks the order, a C the row (row 0 for
-// SID), and a B to no such order goes on with the next. Patterns the order list does not have
-// (a module's +++ entries) are skipped.
+// SID), and a B to no such order goes on with the next. Each pattern's commands are indexed once
+// (flowRows) and each order costs a binary search, so a long order list of one big pattern stays
+// cheap. Patterns the song does not have (a module's +++ entries) have no commands.
 function loopOf(json) {
-  const order = json.order || [], len = order.length, sid = isSidSong(json);
+  const order = json.order || [], len = order.length, sid = isSidSong(json), index = new Map();
+  const flow = (i) => { if (!index.has(i)) index.set(i, flowRows(json.patterns?.[i], len, sid)); return index.get(i); };
   let oi = 0, row = 0;
   while (oi < len) {
-    const p = json.patterns?.[order[oi]];
-    let to = null, c = null;
-    for (; p && row < p.rows; row++) {
-      for (const ch of p.channels || []) {
-        const fx = ch?.[row]?.fx;
-        if (fx?.[0] === 'B') { const n = parseInt(fx.slice(1), 16); if (!sid || n < len) to = n; }
-        else if (fx?.[0] === 'C') c = fx;
-      }
-      if (to !== null || c !== null) break;
-    }
-    if (to !== null && to <= oi) return { from: oi, to };
-    const next = to !== null && to > oi && to < len ? to : oi + 1, at = c && !sid ? parseInt(c.slice(1), 16) || 0 : 0;
+    const f = flow(order[oi]);
+    let lo = 0, hi = f.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (f[m].row < row) lo = m + 1; else hi = m; }
+    const hit = f[lo]; // the first B or C playback reaches in this order; none: it plays to the end
+    if (hit?.to != null && hit.to <= oi) return { from: oi, to: hit.to };
+    const next = hit?.to != null && hit.to > oi && hit.to < len ? hit.to : oi + 1, at = hit?.at ?? 0;
     row = at < (json.patterns?.[order[next]]?.rows ?? 0) ? at : 0;
     oi = next;
   }
   return null;
 }
+// The rows a song's length estimate walks (estimateSeconds walks every row of every order).
+const rowsPlayed = (json) => (json.order || []).reduce((n, i) => n + (json.patterns?.[i]?.rows ?? 0), 0);
 
 // The info line's length, labelled with what it is: a song's estimate from its document
 // (estimateSeconds: the order list once), a SID song's in the driver's frames, a module's as the
@@ -139,21 +166,25 @@ function loopOf(json) {
 function lengthText(info, module) {
   const loop = info.loop ? `loops forever: order ${info.loop.from} jumps back to order ${info.loop.to}` : '';
   if (module) {
-    if (info.dur === undefined) return loop || (module === 'sid' ? 'length not known' : 'length shows once ▶ plays');
+    if (info.dur === undefined) return loop || (module === 'sid' ? 'length not known' : info.limited ? 'length not estimated: it shows once ▶ plays' : 'length shows once ▶ plays');
     return loop ? `${fmt(info.dur)} to the jump, then ${loop.replace('loops forever: ', 'it loops: ')}` : `${fmt(info.dur)} long`;
   }
-  return loop || `${info.estimated ? '~' : ''}${fmt(info.dur)} ${info.estimated ? 'estimated length' : 'long'}`;
+  if (loop) return loop;
+  if (info.dur === undefined) return info.unestimated ? `length not estimated: over ${PREVIEW.rows} rows to walk` : 'length not known';
+  return `${info.estimated ? '~' : ''}${fmt(info.dur)} ${info.estimated ? 'estimated length' : 'long'}`;
 }
 
 // An Impulse Tracker module's patterns as song JSON (events written as the song format writes
 // them), read from its headers and packed pattern data without decoding any sample: the pattern
 // view shows a module this way before ▶, and libopenmpt's own grid replaces it once it plays.
-// Throws on a file it cannot read; sizes are checked against the file (and the cells against
-// it2json's limit) before anything is unpacked.
-const IT_MAX_PACKED = 1 << 22;
+// Returns { song, rest }: `song` has the first order's pattern decoded (one pattern: at most 64 KiB
+// of packed data) and the others empty; rest() decodes the others into it when the module is
+// within PREVIEW (true), and otherwise leaves them (false). Every pattern header is checked when
+// the module is read, with it2json's refusals (1..1024 rows, data inside the file; unpackPattern's
+// 64 channels and channel markers): a file it cannot read throws.
 function itPatterns(buf) {
   const bytes = new Uint8Array(buf), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const u8 = (o) => view.getUint8(o), u16 = (o) => view.getUint16(o, true), u32 = (o) => view.getUint32(o, true);
+  const u16 = (o) => view.getUint16(o, true), u32 = (o) => view.getUint32(o, true);
   const need = (o, n) => { if (o < 0 || o + n > bytes.length) throw new Error('truncated IT file'); };
   const text = (o, n) => { need(o, n); return latin1(bytes.subarray(o, o + n)).replace(/\0.*$/s, ''); };
   need(0, 0xC0);
@@ -161,14 +192,15 @@ function itPatterns(buf) {
   const ordNum = u16(0x20), insNum = u16(0x22), smpNum = u16(0x24), patNum = u16(0x26), special = u16(0x2E);
   let off = 0xC0;
   need(off, ordNum + 4 * (insNum + smpNum + patNum));
-  const raw = [...bytes.subarray(off, off + ordNum)];
-  const order = raw.slice(0, raw.indexOf(255) < 0 ? raw.length : raw.indexOf(255)); // --- ends the song
+  const raw = bytes.subarray(off, off + ordNum), end = raw.indexOf(255);
+  const order = [...raw.subarray(0, end < 0 ? raw.length : end)]; // --- ends the song
   off += ordNum;
-  const pointers = Array.from({ length: insNum + smpNum + patNum }, (_, i) => u32(off + 4 * i));
-  off += 4 * pointers.length;
-  const patPtr = pointers.slice(insNum + smpNum);
+  const pointer = (i) => u32(off + 4 * i);
+  const patPtr = Array.from({ length: patNum }, (_, i) => pointer(insNum + smpNum + i));
+  let firstData = bytes.length;
+  for (let i = 0; i < insNum + smpNum + patNum; i++) { const p = pointer(i); if (p > 0 && p < firstData) firstData = p; }
+  off += 4 * (insNum + smpNum + patNum);
   // Pattern and channel names: chunks after the edit history and MIDI configuration (parseIt's walk).
-  const firstData = Math.min(bytes.length, ...pointers.filter((p) => p > 0));
   if (special & 2 && off + 2 <= firstData) {
     const n = u16(off);
     if (off + 2 + 8 * n <= firstData && !/^(PNAM|CNAM)$/.test(text(off, 4))) off += 2 + 8 * n;
@@ -178,40 +210,55 @@ function itPatterns(buf) {
   while (off + 8 <= firstData && /^[\x20-\x7e]{4}$/.test(text(off, 4))) {
     const id = text(off, 4), len = u32(off + 4);
     if (off + 8 + len > bytes.length) break;
-    const names = (w) => Array.from({ length: Math.floor(len / w) }, (_, i) => text(off + 8 + i * w, w));
+    const names = (w) => Array.from({ length: Math.min(256, Math.floor(len / w)) }, (_, i) => text(off + 8 + i * w, w));
     if (id === 'PNAM') patternNames = names(32);
     else if (id === 'CNAM') channelNames = names(20);
     off += 8 + len;
   }
-  let packed = 0;
+  // Every pattern's header, and the packed bytes of the distinct patterns (shared data counted once).
+  const packedAt = new Map();
   const patterns = patPtr.map((p, i) => {
     const pattern = { rows: 64, channels: [] };
     if (patternNames[i]) pattern.name = patternNames[i];
     if (!p) return pattern; // a null pointer is an empty 64-row pattern
     need(p, 8);
     const len = u16(p), rows = u16(p + 2);
-    if (rows < 1 || rows > 1024) throw new Error(`pattern ${i} has ${rows} rows`);
+    if (rows < 1 || rows > 1024) throw new Error(`pattern ${i} has ${rows} rows (1..1024 supported)`);
     need(p + 8, len);
-    if ((packed += len) > IT_MAX_PACKED) throw new Error('too many pattern cells');
     pattern.rows = rows;
-    for (const cell of unpackPattern(bytes.subarray(p + 8, p + 8 + len), rows, i)) {
-      const ev = {};
-      if (cell.note !== undefined) ev.note = cell.note < 120 ? noteName(cell.note) : cell.note === 255 ? '==' : cell.note === 254 ? '^^' : '~~~';
-      if (cell.instrument) ev.instrument = cell.instrument - 1;
-      const vol = cell.vol === undefined ? null : volName(cell.vol);
-      if (vol) ev.vol = vol;
-      if (cell.fx >= 1 && cell.fx <= 26) ev.fx = String.fromCharCode(64 + cell.fx) + cell.param.toString(16).toUpperCase().padStart(2, '0');
-      if (!Object.keys(ev).length) continue;
-      while (pattern.channels.length <= cell.ch) pattern.channels.push({});
-      pattern.channels[cell.ch][cell.row] = ev;
-    }
+    packedAt.set(p, len);
     return pattern;
   });
+  const decoded = new Map(); // pointer -> channels, so a shared pattern is unpacked once
+  const decode = (i) => {
+    const p = patPtr[i];
+    if (!p) return;
+    if (!decoded.has(p)) {
+      const channels = [];
+      for (const cell of unpackPattern(bytes.subarray(p + 8, p + 8 + packedAt.get(p)), patterns[i].rows, i)) {
+        const ev = {};
+        if (cell.note !== undefined) ev.note = cell.note < 120 ? noteName(cell.note) : cell.note === 255 ? '==' : cell.note === 254 ? '^^' : '~~~';
+        if (cell.instrument) ev.instrument = cell.instrument - 1;
+        const vol = cell.vol === undefined ? null : volName(cell.vol);
+        if (vol) ev.vol = vol;
+        if (cell.fx >= 1 && cell.fx <= 26) ev.fx = String.fromCharCode(64 + cell.fx) + cell.param.toString(16).toUpperCase().padStart(2, '0');
+        if (!Object.keys(ev).length) continue;
+        while (channels.length <= cell.ch) channels.push({});
+        channels[cell.ch][cell.row] = ev;
+      }
+      decoded.set(p, channels);
+    }
+    patterns[i].channels = decoded.get(p);
+  };
+  if (order.length && order[0] < patterns.length) decode(order[0]); // what the view shows first
   const channelnames = {};
   channelNames.forEach((n, c) => { if (n) channelnames[c] = n; });
   let message = '';
-  if (special & 1 && u16(0x36)) message = text(u32(0x38), u16(0x36)).replace(/\r\n?/g, '\n');
-  return { title: text(4, 26), message, channelnames, patterns, order };
+  if (special & 1 && u16(0x36)) message = text(u32(0x38), Math.min(u16(0x36), 8000)).replace(/\r\n?/g, '\n');
+  const song = { title: text(4, 26), message, channelnames, patterns, order };
+  const packed = [...packedAt.values()].reduce((a, b) => a + b, 0);
+  const within = order.length <= PREVIEW.orders && packed <= PREVIEW.cells;
+  return { song, within, rest: () => { if (!within) return false; patterns.forEach((_, i) => decode(i)); return true; } };
 }
 
 // What ⬇ json writes for a song.
@@ -508,7 +555,8 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   function refreshLength() {
     if (!doc || !info) return;
     indexTiming();
-    try { info = { ...info, dur: estimateSeconds(doc.json), loop: loopOf(doc.json) }; }
+    const unestimated = rowsPlayed(doc.json) > PREVIEW.rows; // estimateSeconds walks every row played
+    try { info = { ...info, unestimated, dur: unestimated ? undefined : estimateSeconds(doc.json), loop: loopOf(doc.json) }; }
     catch { info = { ...info, dur: undefined, loop: null }; }
     engineDur = undefined; // the module the engine timed is not this version any more
   }
@@ -1728,6 +1776,19 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     resetAdmission(hosted ? refusal ?? { ok: true, errors: [] } : null);
     return true;
   }
+  // The rest of an .it module's preview, a task after its load showed the first pattern: the other
+  // patterns, the whole order strip and where its flow loops, when the module is within PREVIEW.
+  // Dropped when another load came, or the engine's grid arrived first.
+  function previewRest(id, b, preview) {
+    if (destroyed || id !== loadId || binary !== b || moduleNote === '' || !preview.rest()) return;
+    const song = preview.song;
+    grid = gridFromSong(song);
+    orders = grid.orders.map((o) => o.pat);
+    while (chMute.length < grid.channels.length) { chMute.push(false); vuDisp.push(0); } // mutes set meanwhile stay
+    info = { ...info, loop: loopOf(song) };
+    buildOrderStrip();
+    showInfo();
+  }
   // loadModule(buf | Promise<buf>, name, { confirmDiscard }): a module file (.it/.mod/.xm/.s3m/.sid). An
   // Impulse Tracker module shows its patterns, order list, track names, title and message at once,
   // read from the file (itPatterns), nothing played; libopenmpt's grid and length replace them once ▶
@@ -1748,20 +1809,26 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       binary = { buf, sid, name };
       grid = null; orders = []; info = null; engineDur = undefined;
       const file = name.split('/').pop(), it = latin1(head) === 'IMPM';
-      let song = null;
-      if (it) try { song = itPatterns(buf); } catch { song = null; } // libopenmpt may still play it
+      let preview = null, song = null;
+      if (it) try { preview = itPatterns(buf); song = preview.song; } catch { song = null; } // libopenmpt may still play it
       if (song) {
-        grid = gridFromSong(song);
+        // The first order's pattern now; the other patterns, the order strip past the first order
+        // and the loop walk in a task of their own, after the page has drawn (previewRest).
+        grid = gridFromSong({ ...song, order: song.order.slice(0, 1) });
         orders = grid.orders.map((o) => o.pat);
         info = { tracker: 'Impulse Tracker', title: song.title, message: song.message, totalPatterns: song.patterns.length,
-          totalOrders: orders.length, dur: undefined, loop: loopOf(song) };
+          totalOrders: song.order.length, dur: undefined, loop: null, limited: !preview.within };
+        const id = loadId, b = binary;
+        setTimeout(() => previewRest(id, b, preview), 0);
       }
       cur = { order: 0, pattern: orders[0] ?? 0, row: 0, pos: 0 }; // the first order's pattern
       resetChannels(grid ? grid.channels.length : 0);
       $('title').textContent = '· ' + ((sid && sidFile(buf).meta.title) || song?.title || file);
       $('seek').value = 0;
       moduleNote = `${file} loaded — press ▶ to play` + (!hosted && it ? ', or ✎ edit to convert it to an editable song' : '') +
-        (grid || sid ? '' : '; its patterns show once it plays');
+        (grid || sid ? '' : '; its patterns show once it plays') +
+        (info?.limited ? `\ntoo large to preview before playing (over ${PREVIEW.orders} orders or ${PREVIEW.cells} bytes of patterns): ` +
+          'the first pattern shows; the others, the order list and the length once it plays' : '');
       $('meta').textContent = moduleNote;
       showInfo();
       buildOrderStrip();
