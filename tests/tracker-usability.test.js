@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import { trackerPage, pageSong, plain } from './tracker-page-harness.js';
 import { itToSong } from '../tools/it2json-core.js';
 import { gridFromSong } from '../player/pattern-grid.js';
+import { compileSong } from '../player/compile.js';
+import { renderTimeline } from '../tools/listen-render.js';
 
 const demoBytes = (name) => fs.readFileSync(new URL(`../demos/${name}`, import.meta.url));
 const demoBuffer = (name) => { const b = demoBytes(name); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
@@ -328,6 +330,67 @@ test('a song whose flow jumps back says it loops instead of a time, and a cell e
   t.$('cellFx').value = 'C10';
   t.$('cellFx').onchange();
   assert.equal(lengthOf(t), '~0:16 estimated length', 'a break goes on to the next order');
+});
+
+// The page's verdict on a song's flow, checked against libopenmpt: the song is compiled with one
+// more order (a sentinel pattern) after its order list, and libopenmpt plays it once; a song that
+// ends reaches the sentinel, one that loops forever comes back to a row it played first.
+const flowSong = (patterns, order) => ({ title: 'flow', bpm: 120, ticks: 6, samples: [{ name: 'sq', synth: { wave: 'square' } }],
+  patterns: patterns.map((channels) => ({ rows: 8, channels })), order });
+const N = { note: 'C-5', instrument: 0 };
+const FLOW_CASES = [
+  ['B and C on one row, to a later row of the same order: ends', flowSong([[{ 0: N, 1: { fx: 'B00' } }, { 1: { fx: 'C04' } }]], [0]), '~0:01 estimated length'],
+  ['B alone, back to the same order: endless', flowSong([[{ 0: N, 1: { fx: 'B00' } }]], [0]), 'loops forever: order 0 jumps back to order 0'],
+  ['two orders jumping to each other: endless', flowSong([[{ 0: N, 7: { fx: 'B01' } }], [{ 0: N, 7: { fx: 'B00' } }]], [0, 1]), 'loops forever: order 1 jumps back to order 0'],
+  ['a jump forward: ends', flowSong([[{ 0: N, 3: { fx: 'B02' } }], [{ 0: N }], [{ 0: N }]], [0, 1, 2]), '~0:03 estimated length'],
+  ['a break only: ends', flowSong([[{ 0: N, 3: { fx: 'C02' } }], [{ 0: N }]], [0, 1]), '~0:02 estimated length'],
+  ['a pattern loop (SBx) in a song that ends: ends', flowSong([[{ 0: N, 1: { fx: 'SB0' }, 3: { fx: 'SB2' } }], [{ 0: N }]], [0, 1]), '~0:02 estimated length'],
+  ['a pattern loop (SBx) in a song that jumps back: endless', flowSong([[{ 0: N, 1: { fx: 'SB0' }, 3: { fx: 'SB2' } }], [{ 0: N, 7: { fx: 'B00' } }]], [0, 1]), 'loops forever: order 1 jumps back to order 0'],
+  ['B and C back to a row played before: endless', flowSong([[{ 0: N, 5: { fx: 'B00' } }, { 5: { fx: 'C02' } }]], [0]), 'loops forever: order 0 jumps back to order 0, row 2'],
+  ['B and C back to an earlier order\'s last row, then on again: endless', flowSong([[{ 0: N }], [{ 0: N, 2: { fx: 'B00' } }, { 2: { fx: 'C07' } }]], [0, 1]), 'loops forever: order 1 jumps back to order 0, row 7'],
+];
+
+test('a jump back that enters an order at a row not played from before can end: the length shows, not a loop', async () => {
+  const t = trackerPage({ search: '?muted=1' });
+  await t.tracker.load(FLOW_CASES[0][1], { name: 'f.json' });
+  assert.equal(lengthOf(t), '~0:01 estimated length');
+  assert.doesNotMatch(t.$('meta').textContent, /loops forever/);
+});
+
+test('the page says a song loops exactly when libopenmpt never reaches the end of its order list', async () => {
+  for (const [name, song, text] of FLOW_CASES) {
+    const t = trackerPage({ search: '?muted=1' });
+    await t.tracker.load(structuredClone(song), { name: 'f.json' });
+    assert.equal(lengthOf(t), text, name);
+    const probe = structuredClone(song);
+    probe.patterns.push({ rows: 8, channels: [{ 0: N }] });
+    probe.order.push(probe.patterns.length - 1);
+    const r = await compileSong(probe, { mode: 'public' });
+    assert.ok(r.ok, `${name}: ${r.errors}`);
+    const played = await renderTimeline(new Uint8Array(r.it), { maxSeconds: 30 });
+    assert.equal(played.truncated, false, name);
+    const ends = [...played.rows.keys()].some((k) => k.startsWith(`${song.order.length}:`));
+    assert.equal(ends, !text.startsWith('loops forever'), `${name}: libopenmpt ${ends ? 'reaches the end' : 'loops'}`);
+  }
+});
+
+test('the longest flow walk within the row limit, a position a row, stays quick', async () => {
+  // Every row of a 256-row pattern breaks into the next order one row further on (row 255 to
+  // row 0), and the last of 4,095 orders jumps back to order 0 the same way: each pass enters
+  // every order one row earlier than the last, so playback comes back to where it began only
+  // after 256 passes, 1,048,320 positions of one row each (the song is 1,048,320 rows, within
+  // PREVIEW.rows).
+  const next = (r) => 'C' + ((r + 1) % 256).toString(16).toUpperCase().padStart(2, '0');
+  const diagonal = {}, back = {}, breaks = {};
+  for (let r = 0; r < 256; r++) { diagonal[r] = { fx: next(r) }; back[r] = { fx: 'B00' }; breaks[r] = { fx: next(r) }; }
+  const song = { title: 'walk', samples: [{ name: 's', synth: { wave: 'square' } }],
+    patterns: [{ rows: 256, channels: [diagonal] }, { rows: 256, channels: [back, breaks] }], order: [...new Array(4094).fill(0), 1] };
+  const t = trackerPage({ search: '?muted=1' });
+  const started = performance.now();
+  assert.equal(await t.tracker.load(song), true);
+  const ms = performance.now() - started;
+  assert.match(lengthOf(t), /^loops forever: order 4094 jumps back to order 0(, row \d+)?$/);
+  assert.ok(ms < 2000, `${ms.toFixed(0)} ms`);
 });
 
 test('a module\'s length is the engine\'s once it plays; a module that jumps back says so', async () => {

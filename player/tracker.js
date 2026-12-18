@@ -95,7 +95,8 @@ function nameVoices(grid, json) {
 // analysis times it (estimateSeconds, or admission's when hosted): a SID song's is in the
 // driver's whole frames and stands; an IT song's is an estimate until libopenmpt reports one.
 function songInfo(json, seconds) {
-  const unestimated = rowsPlayed(json) > PREVIEW.rows; // one meaning: a figure an edit could not recompute is not shown
+  const { loop, cut } = flowOf(json);
+  const unestimated = rowsPlayed(json) > PREVIEW.rows || cut; // one meaning: a figure an edit could not recompute is not shown
   if (unestimated) seconds = null;
   return {
     unestimated,
@@ -104,7 +105,7 @@ function songInfo(json, seconds) {
     totalPatterns: (json.patterns || []).length, totalOrders: (json.order || []).length,
     dur: seconds ?? undefined,
     estimated: !isSidSong(json) && seconds != null,
-    loop: loopOf(json),
+    loop,
   };
 }
 
@@ -134,37 +135,64 @@ function flowRows(p, len, sid) {
   });
   return [...rows.values()].sort((a, b) => a.row - b.row);
 }
-// Where a song's flow jumps back (a B to its own or an earlier order, on a row playback reaches),
-// so it never reaches the end of its order list: { from, to } orders, or null. The flow is
-// estimateSeconds's (player/compile.js): the rightmost B picks the order, a C the row (row 0 for
-// SID), and a B to no such order goes on with the next. Each pattern's commands are indexed once
-// (flowRows) and each order costs a binary search, so a long order list of one big pattern stays
-// cheap. Patterns the song does not have (a module's +++ entries) have no commands.
-function loopOf(json) {
+// Whether a song's flow loops forever: it does when playback comes back to a position it entered
+// before (an order AND the row it entered it at), since from there it plays the same again. A
+// jump back that enters at a row not played from before (a B with a C to a later row) can still
+// end. The flow is estimateSeconds's (player/compile.js): the rightmost B picks the order, a C the
+// row (row 0 for SID; past the pattern's end, row 0), a B to no such order goes on with the next;
+// pattern loops (SBx) end and are not followed. Each pattern's commands are indexed once (flowRows)
+// and each step costs a binary search; the walk stops after PREVIEW.rows rows played.
+// Returns { loop, cut }: `loop` is the jump back that closes the cycle, { from, to, row } (from
+// order `from` back to order `to`, entered at `row`), or null when playback reaches the end of
+// the order list; `cut` is true when the walk stopped first (loop null: not known).
+function flowOf(json) {
   const order = json.order || [], len = order.length, sid = isSidSong(json), index = new Map();
   const flow = (i) => { if (!index.has(i)) index.set(i, flowRows(json.patterns?.[i], len, sid)); return index.get(i); };
-  let oi = 0, row = 0;
-  while (oi < len) {
+  const rowsOf = (oi) => json.patterns?.[order[oi]]?.rows ?? 0;
+  // One step: from order `oi` entered at `row` to the position playback enters next ([order, row,
+  // rows played]); an order past the list is the end.
+  const step = (oi, row) => {
     const f = flow(order[oi]);
     let lo = 0, hi = f.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (f[m].row < row) lo = m + 1; else hi = m; }
-    const hit = f[lo]; // the first B or C playback reaches in this order; none: it plays to the end
-    if (hit?.to != null && hit.to <= oi) return { from: oi, to: hit.to };
-    const next = hit?.to != null && hit.to > oi && hit.to < len ? hit.to : oi + 1, at = hit?.at ?? 0;
-    row = at < (json.patterns?.[order[next]]?.rows ?? 0) ? at : 0;
-    oi = next;
+    const hit = f[lo]; // the first B or C playback reaches from this entry; none: it plays to the end
+    const next = hit?.to != null && hit.to < len ? hit.to : oi + 1, at = hit?.at ?? 0;
+    return [next, at < rowsOf(next) ? at : 0, Math.max(1, (hit ? hit.row + 1 : rowsOf(oi)) - row)];
+  };
+  // The positions entered, one bit each: order × 256 + entry row (an entry row is a C's, below 256).
+  const seen = new Uint8Array(Math.ceil(len * 256 / 8));
+  let oi = 0, row = 0, walked = 0;
+  while (oi < len) {
+    const key = oi * 256 + row;
+    if (seen[key >> 3] & (1 << (key & 7))) {
+      // Round the cycle once from here: somewhere in it the order goes back (or stays), and that B
+      // is the loop. A cycle cannot only go forward, so the walk finds one.
+      let [o, r] = [oi, row];
+      for (;;) {
+        const [no, nr] = step(o, r);
+        if (no <= o) return { loop: { from: o, to: no, row: nr }, cut: false };
+        [o, r] = [no, nr];
+      }
+    }
+    seen[key >> 3] |= 1 << (key & 7);
+    let played;
+    [oi, row, played] = step(oi, row);
+    walked += played;
+    if (walked > PREVIEW.rows) return { loop: null, cut: true };
   }
-  return null;
+  return { loop: null, cut: false };
 }
+const loopOf = (json) => flowOf(json).loop;
 // The rows a song's length estimate walks (estimateSeconds walks every row of every order).
 const rowsPlayed = (json) => (json.order || []).reduce((n, i) => n + (json.patterns?.[i]?.rows ?? 0), 0);
 
 // The info line's length, labelled with what it is: a song's estimate from its document
 // (estimateSeconds: the order list once), a SID song's in the driver's frames, a module's as the
-// engine reports it once it plays; a song or module whose flow jumps back loops forever, so it
-// says so instead of a time it never stops at.
+// engine reports it once it plays; a song or module whose flow comes back to a position it
+// entered before loops forever (flowOf), so it says so, and where it jumps back to, instead of a
+// time it never stops at.
 function lengthText(info, module) {
-  const loop = info.loop ? `loops forever: order ${info.loop.from} jumps back to order ${info.loop.to}` : '';
+  const loop = info.loop ? `loops forever: order ${info.loop.from} jumps back to order ${info.loop.to}${info.loop.row ? `, row ${info.loop.row}` : ''}` : '';
   if (module) {
     if (info.dur === undefined) return loop || (module === 'sid' ? 'length not known' : info.limited ? 'length not estimated: it shows once ▶ plays' : 'length shows once ▶ plays');
     return loop ? `${fmt(info.dur)} to the jump, then ${loop.replace('loops forever: ', 'it loops: ')}` : `${fmt(info.dur)} long`;
@@ -558,8 +586,11 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   function refreshLength() {
     if (!doc || !info) return;
     indexTiming();
-    const unestimated = rowsPlayed(doc.json) > PREVIEW.rows; // estimateSeconds walks every row played
-    try { info = { ...info, unestimated, dur: unestimated ? undefined : estimateSeconds(doc.json), loop: loopOf(doc.json) }; }
+    try {
+      const { loop, cut } = flowOf(doc.json);
+      const unestimated = rowsPlayed(doc.json) > PREVIEW.rows || cut; // estimateSeconds walks every row played
+      info = { ...info, unestimated, dur: unestimated ? undefined : estimateSeconds(doc.json), loop };
+    }
     catch { info = { ...info, dur: undefined, loop: null }; }
     engineDur = undefined; // the module the engine timed is not this version any more
   }
