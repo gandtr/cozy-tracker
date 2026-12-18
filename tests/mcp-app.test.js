@@ -11,6 +11,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -558,6 +559,33 @@ describe('the view protocol (bridge.js), with fake postMessage traffic', () => {
 // ---- the local test host ------------------------------------------------------------------------
 
 describe('the test host (tools/mcp-app-host.js)', { timeout: 60_000 }, () => {
+  // Review finding: the proxy decoded each chunk of a request body on its own, so a UTF-8 character
+  // split across two chunks became replacement characters and was saved that way.
+  test('a body whose UTF-8 characters are split across chunks reaches the server intact', async () => {
+    const { startHost } = await import('../tools/mcp-app-host.js');
+    fs.copyFileSync(path.join(ROOT, 'songs/demo.json'), path.join(ws, 'songs/utf8.json'));
+    const h = await startHost({ file: 'songs/utf8.json', root: ws });
+    try {
+      const song = JSON.parse(fs.readFileSync(path.join(ws, 'songs/utf8.json'), 'utf8'));
+      song.title = '夜の街 '.repeat(20);
+      const body = Buffer.from(JSON.stringify({ method: 'tools/call', params: { name: 'player_save',
+        arguments: { path: 'songs/utf8.json', song, hash: contentHash(fs.readFileSync(path.join(ws, 'songs/utf8.json'))) } } }));
+      const cut = body.indexOf(Buffer.from('夜')) + 1; // inside the first 夜's three bytes
+      const answer = await new Promise((resolve, reject) => {
+        const req = http.request(new URL('/rpc', h.url), { method: 'POST', headers: { 'x-cozy-token': h.token, 'content-type': 'application/json' } }, (res) => {
+          const parts = []; res.on('data', (d) => parts.push(d)); res.on('end', () => resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))));
+        });
+        req.on('error', reject);
+        req.write(body.subarray(0, cut));
+        setTimeout(() => req.end(body.subarray(cut)), 100);
+      });
+      assert.equal(answer.result.structuredContent.saved, true, JSON.stringify(answer).slice(0, 300));
+      const saved = JSON.parse(fs.readFileSync(path.join(ws, 'songs/utf8.json'), 'utf8'));
+      assert.equal(saved.title, song.title);
+      assert.ok(!saved.title.includes('\uFFFD'));
+    } finally { await h.close(); }
+  });
+
   for (const strict of [false, true]) {
     test(`serves the page and the view with the ${strict ? 'strict' : 'normal'} CSP, and guards its proxy`, async () => {
       const { startHost, CSP } = await import('../tools/mcp-app-host.js');

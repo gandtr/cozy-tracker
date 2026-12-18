@@ -77,6 +77,9 @@ function startServer(root, { modern = false } = {}) {
     traffic.push({ at: Date.now(), dir, method: m.method ?? null, id: m.id ?? null, bytes, error: m.error?.message ?? null });
     if (traffic.length > 500) traffic.shift();
   };
+  // Decoded as a stream, so a UTF-8 character split across two reads stays whole.
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
   child.stdout.on('data', (d) => {
     buf += d;
@@ -309,8 +312,11 @@ export async function startHost({ file, root = process.cwd(), port = 0, strict =
       if (req.headers['x-cozy-token'] !== token || !sameOrigin) { json(403, { error: 'forbidden' }); return; }
       if (req.method === 'GET' && u.pathname === '/traffic') { json(200, server.traffic); return; }
       if (req.method === 'POST' && (u.pathname === '/rpc' || u.pathname === '/report')) {
-        let body = '';
-        for await (const chunk of req) { body += chunk; if (body.length > 8 << 20) { json(413, { error: 'too large' }); return; } }
+        // The bytes first, decoded once: a UTF-8 character can be split across two chunks.
+        const parts = [];
+        let size = 0;
+        for await (const chunk of req) { parts.push(chunk); size += chunk.length; if (size > 8 << 20) { json(413, { error: 'too large' }); return; } }
+        const body = Buffer.concat(parts).toString('utf8');
         if (u.pathname === '/report') {
           reports.push(body);
           log(`diagnostics from the view:\n${body}\n`);
