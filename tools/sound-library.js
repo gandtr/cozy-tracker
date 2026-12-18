@@ -24,10 +24,10 @@ export const AUDITION = { bpm: 120, ticks: 6, rows: 64 };
 
 // Waves that hold until cut: one static period, or a longer moving loop.
 const CYCLE_WAVES = ['additive', 'chip'], LOOP_WAVES = ['ensemble', 'pwm', 'noiseloop'];
-const modeOf = (p) => (p.synth.wave === 'ensemble' && p.synth.seconds !== undefined ? 'shot' : CYCLE_WAVES.includes(p.synth.wave) ? 'cycle' : LOOP_WAVES.includes(p.synth.wave) ? 'loop' : 'shot');
+export const modeOf = (p) => (p.synth.wave === 'ensemble' && p.synth.seconds !== undefined ? 'shot' : CYCLE_WAVES.includes(p.synth.wave) ? 'cycle' : LOOP_WAVES.includes(p.synth.wave) ? 'loop' : 'shot');
 
 // Catalog sections, in order: [role, title].
-const GROUPS = [['percussion', 'Drums and percussion'], ['bass', 'Basses'], ['keys', 'Keys, mallets and plucked strings'], ['guitar', 'Guitars'],
+export const GROUPS = [['percussion', 'Drums and percussion'], ['bass', 'Basses'], ['keys', 'Keys, mallets and plucked strings'], ['guitar', 'Guitars'],
   ['lead', 'Leads: winds, bowed and synth'], ['pad', 'Pads, strings, chords and drones'], ['fx', 'Effects']];
 
 /**
