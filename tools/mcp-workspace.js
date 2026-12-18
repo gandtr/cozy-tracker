@@ -24,7 +24,7 @@ export const LIMITS = Object.freeze({
   maxInlineSongBytes: POLICY.maxJsonBytes, // a song passed inline: UTF-8 bytes of JSON.stringify(song)
   maxFileBytes: 32 * 1024 * 1024, // any file a tool reads (a song, a module, a WAV)
   callTimeoutMs: POLICY.maxRenderWallMs, // the wall clock of one tool call
-  maxRenderSeconds: 600, // audio rendered by render_song and check_adaptive
+  maxRenderSeconds: 600, // audio rendered by render_song, render_wav and check_adaptive
   maxInlineResultBytes: 48 * 1024, // structured results above this are written to a file and summarised
   maxChildOutputBytes: 32 * 1024 * 1024, // what a child process may print before it is stopped
   maxConcurrentCalls: 4, // tool calls running at once; more are refused, not queued
@@ -206,28 +206,30 @@ export function listFiles(dir) {
 }
 
 /**
- * Keep a structured result under the inline limit: when its JSON is larger, write the whole of
- * it to build/mcp/<tool>-<stamp>.json under the workspace and return a copy whose long arrays
- * are cut to their first items, with `truncated: true` and `fullReport` naming the file.
+ * Keep a structured result under the inline limit. A copy whose long arrays are cut to their
+ * first items is returned, with `truncated: true`. A tool that writes (`writeFile`) also writes
+ * the whole result to build/mcp/<tool>-<stamp>.json under the workspace and names it in
+ * `fullReport`; a read-only tool writes nothing and only cuts.
  */
-export function boundResult(root, tool, structured, limits = LIMITS) {
+export function boundResult(root, tool, structured, limits = LIMITS, { writeFile = false } = {}) {
   const text = JSON.stringify(structured);
-  if (Buffer.byteLength(text) <= limits.maxInlineResultBytes) return { structured, file: null };
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
-  const rel = `build/mcp/${tool}-${stamp}-${crypto.randomBytes(3).toString('hex')}.json`;
-  const out = resolvePath(root, rel, { kind: 'output', label: 'report' });
-  fs.mkdirSync(path.dirname(out.abs), { recursive: true });
-  fs.writeFileSync(out.abs, JSON.stringify(structured, null, 1));
+  if (Buffer.byteLength(text) <= limits.maxInlineResultBytes) return { structured, file: null, cut: false };
+  let file = null;
+  if (writeFile) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+    const out = resolvePath(root, `build/mcp/${tool}-${stamp}-${crypto.randomBytes(3).toString('hex')}.json`, { kind: 'output', label: 'report' });
+    fs.mkdirSync(path.dirname(out.abs), { recursive: true });
+    fs.writeFileSync(out.abs, JSON.stringify(structured, null, 1));
+    file = out.rel;
+  }
+  const mark = (o) => Object.assign(o, { truncated: true }, file ? { fullReport: file } : {});
   let keep = 50, small;
   do {
-    small = trimArrays(structured, keep);
-    small.truncated = true;
-    small.fullReport = out.rel;
+    small = mark(trimArrays(structured, keep));
     keep = Math.floor(keep / 2);
   } while (Buffer.byteLength(JSON.stringify(small)) > limits.maxInlineResultBytes && keep >= 1);
-  if (Buffer.byteLength(JSON.stringify(small)) > limits.maxInlineResultBytes)
-    small = { truncated: true, fullReport: out.rel };
-  return { structured: small, file: out.rel };
+  if (Buffer.byteLength(JSON.stringify(small)) > limits.maxInlineResultBytes) small = mark({});
+  return { structured: small, file, cut: true };
 }
 
 function trimArrays(v, n) {

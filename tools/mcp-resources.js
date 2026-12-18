@@ -15,7 +15,7 @@ function formatGuide() {
   const part = start >= 0 && end > start ? text.slice(start + 1, end) : text;
   return '# cozy-tracker song format\n\n'
     + 'From the package\'s AGENTS.md. Through the MCP server, the commands it names are tools: json2it, json2mod, json2sid '
-    + 'and json2midi are build_song; lint.js is lint_song; render.js is render_song; analyze.js is analyze_module; '
+    + 'and json2midi are build_song; lint.js is lint_song; render.js is render_song (render_wav when it writes the WAV); analyze.js is analyze_module; '
     + 'adaptive-check.js is check_adaptive; song-diff.js is diff_songs; loudness.js is compare_loudness; it2json.js is '
     + 'import_module; `listen.js status` is listening_status. Paths are relative to the workspace.\n\n' + part;
 }
@@ -103,7 +103,7 @@ export const PROMPTS = [
 2. validate_song: fix every error.
 3. lint_song: read every warning, and the limitations (what the simulation could not model).
 4. build_song${format === 'it' ? '' : ` with format "${format}"`}: read the converter's report.
-5. render_song${format === 'sid' || format === 'midi' ? ' (on the song, which it compiles in memory)' : ''}: the length is what you planned, the peak is below 1.0 with no clipped samples, and the RMS is not near silence. Use solo or mute to check one part.
+5. ${format === 'sid' ? 'render_song does not render SID songs: say that the SID build was not rendered, and rely on build_song\'s report.' : `render_song${format === 'midi' ? ' (on the song, which it compiles in memory)' : ''}: the length is what you planned, the peak is below 1.0 with no clipped samples, and the RMS is not near silence. Use solo or mute to check one part.`}
 6. analyze_module with a pattern number when you need to see what was written.${adaptive ? '\n7. check_adaptive: every section, layer level and transition; read the waits and seams it reports.' : ''}
 Finally, call listening_status and report what you ran and what it printed. Nobody has listened to a new song: lint results and levels do not establish musical quality, so say that no one has listened yet rather than claiming it sounds good.`,
       ].filter(Boolean);

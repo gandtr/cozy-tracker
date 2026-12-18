@@ -21,7 +21,7 @@ import { AUDIO_NOTE } from '../tools/mcp-tools.js';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const SERVER = path.join(ROOT, 'tools/mcp-server.js');
 
-const TOOL_NAMES = ['validate_song', 'read_song', 'lint_song', 'save_song', 'build_song', 'render_song', 'analyze_module', 'check_adaptive',
+const TOOL_NAMES = ['validate_song', 'read_song', 'lint_song', 'save_song', 'build_song', 'render_song', 'render_wav', 'analyze_module', 'check_adaptive',
   'diff_songs', 'compare_loudness', 'list_presets', 'describe_preset', 'listening_status', 'import_module'];
 
 const META = { 'io.modelcontextprotocol/protocolVersion': MODERN_VERSION, 'io.modelcontextprotocol/clientCapabilities': {} };
@@ -169,11 +169,13 @@ describe('the stdio server', { timeout: 60_000 }, () => {
       assert.equal(t.inputSchema.type, 'object');
       checkSubset(t.inputSchema);
       checkSubset(t.outputSchema);
-      assert.equal(typeof t.annotations.readOnlyHint, 'boolean');
+      assert.ok(t.title && t.outputSchema, t.name);
+      for (const hint of ['readOnlyHint', 'destructiveHint', 'openWorldHint']) assert.equal(typeof t.annotations[hint], 'boolean', `${t.name} ${hint}`);
       assert.equal(t.annotations.openWorldHint, false);
+      assert.equal(t.annotations.destructiveHint, !t.annotations.readOnlyHint, `${t.name}: every tool that writes can replace a file`);
     }
-    const ro = result.tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name);
-    assert.ok(ro.includes('validate_song') && ro.includes('listening_status') && !ro.includes('save_song'));
+    const writers = result.tools.filter((t) => !t.annotations.readOnlyHint).map((t) => t.name);
+    assert.deepEqual(writers, ['save_song', 'build_song', 'render_wav', 'import_module']);
   });
 
   /** Call a tool and check its structured result against the advertised output schema. */
@@ -233,18 +235,22 @@ describe('the stdio server', { timeout: 60_000 }, () => {
     toolError(await call('build_song', { path: 'songs/a.json', format: 'wav' }), /expected one of/);
   });
 
-  test('render_song measures a song and a module, writes a WAV on request, and says nobody listened', async () => {
+  test('render_song measures a song and a module and says nobody listened; render_wav writes the WAV', async () => {
     const r = await call('render_song', { path: 'songs/a.json' });
     const m = ok(r);
     assert.ok(m.seconds > 2 && m.seconds < 10, `${m.seconds}`);
     assert.ok(m.peak > 0 && m.peak < 1);
     assert.equal(m.clippedSamples, 0);
     assert.equal(typeof m.loudness.integratedLufs, 'number');
-    assert.deepEqual(m.files, []);
+    assert.equal(m.files, undefined);
+    assert.equal(m.stoppedAtAudioLimit, false);
     assert.ok(r.content[0].text.endsWith(AUDIO_NOTE));
     assert.equal(m.note, AUDIO_NOTE, 'the sentence is in the structured result too: some clients show only that');
-    const w = ok(await call('render_song', { path: 'build/a.it', wav: true, solo: [0] }));
+    toolError(await call('render_song', { path: 'build/a.it', wav: true }), /unknown argument wav/);
+    const w = ok(await call('render_wav', { path: 'build/a.it', solo: [0] }));
     assert.equal(w.wav, 'build/a.wav');
+    assert.deepEqual(w.files.map((f) => f.path), ['build/a.wav']);
+    assert.equal(w.note, AUDIO_NOTE);
     assert.ok(fs.statSync(path.join(ws, 'build/a.wav')).size > 44);
     toolError(await call('render_song', { path: 'build/a.it', solo: [0], mute: [1] }), /not both/);
   });
@@ -321,12 +327,12 @@ describe('the stdio server', { timeout: 60_000 }, () => {
     toolError(await call('save_song', { path: 'link/new.json', song: SONG }), /symlink/);
     toolError(await call('save_song', { path: 'dangling/new.json', song: SONG }), /symlink/);
     assert.ok(!fs.existsSync(path.join(outside, 'new.json')));
-    toolError(await call('render_song', { path: 'build/a.it', output: 'build/a.it' }), /\.wav/);
+    toolError(await call('render_wav', { path: 'build/a.it', output: 'build/a.it' }), /\.wav/);
     fs.copyFileSync(path.join(ws, 'build/a.wav'), path.join(ws, 'build/in.wav'));
     toolError(await call('build_song', { path: 'songs/a.json', format: 'midi', output: 'songs/a.json' }), /\.mid/);
     const withFile = { ...structuredClone(SONG), samples: [...SAMPLES, { name: 'w', file: 'build/in.wav' }] };
     fs.writeFileSync(path.join(ws, 'songs/withfile.json'), JSON.stringify(withFile));
-    toolError(await call('render_song', { path: 'songs/withfile.json', output: 'build/in.wav' }), /refusing to overwrite the input/);
+    toolError(await call('render_wav', { path: 'songs/withfile.json', output: 'build/in.wav' }), /refusing to overwrite the input/);
     const escaping = { ...structuredClone(SONG), samples: [...SAMPLES, { name: 'w', file: '../outside/x.wav' }] };
     fs.writeFileSync(path.join(ws, 'songs/escape.json'), JSON.stringify(escaping));
     toolError(await call('build_song', { path: 'songs/escape.json' }), /samples\[3\]\.file.*leaves the workspace/);
@@ -500,15 +506,24 @@ describe('the core handler, without a process', () => {
     assert.ok(sent.some((m) => m.method === 'notifications/progress' && m.params.progressToken === 7));
   });
 
-  test('a large result is written to a file under the workspace and summarised', async () => {
+  test('a large result is cut; a read-only tool writes nothing, a tool that writes keeps the whole result in a file', async () => {
     const s = createSession({ root: ws, limits: { maxInlineResultBytes: 2000 } });
+    const reports = path.join(ws, 'build/mcp');
+    fs.rmSync(reports, { recursive: true, force: true });
     const a = await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { _meta: META, name: 'check_adaptive', arguments: { path: 'songs/adaptive.json' } } }, s);
     const sc = a.result.structuredContent;
     assert.equal(sc.truncated, true);
-    assert.match(sc.fullReport, /^build\/mcp\/check_adaptive-.*\.json$/);
-    assert.ok(fs.statSync(path.join(ws, sc.fullReport)).size > 2000);
+    assert.equal(sc.fullReport, undefined);
     assert.ok(Buffer.byteLength(JSON.stringify(sc)) <= 2000);
-    assert.match(a.result.content[0].text, /too large/);
+    assert.match(a.result.content[0].text, /too large.*writes no files/s);
+    assert.ok(!fs.existsSync(reports), 'a read-only tool wrote nothing');
+
+    const tiny = createSession({ root: ws, limits: { maxInlineResultBytes: 300 } });
+    const b = await handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { _meta: META, name: 'build_song', arguments: { path: 'songs/a.json', format: 'mod', output: 'build/big.mod' } } }, tiny);
+    const bc = b.result.structuredContent;
+    assert.equal(bc.truncated, true);
+    assert.match(bc.fullReport, /^build\/mcp\/build_song-.*\.json$/);
+    assert.match(JSON.parse(fs.readFileSync(path.join(ws, bc.fullReport), 'utf8')).report, /bytes/);
   });
 
   test('cancellation aborts the call and suppresses the response', async () => {

@@ -47,7 +47,7 @@ Options:
 |---|---|---|
 | `--root <dir>` | the working directory | The workspace. |
 | `--timeout <seconds>` | 120 | The wall clock of one tool call. |
-| `--max-render-seconds <s>` | 600 | Audio rendered by `render_song` and `check_adaptive`. |
+| `--max-render-seconds <s>` | 600 | Audio rendered by `render_song`, `render_wav` and `check_adaptive`. |
 
 The server logs to stderr. It exits when its stdin closes, stopping the calls in progress.
 
@@ -98,9 +98,10 @@ a name or with non-object arguments is a protocol error (-32602), as the specifi
 | `lint_song` | The linter's warnings, notes and the simulation's limitations, as data. | no |
 | `save_song` | Validate a song and write it; refuses an invalid song, an existing file without `overwrite: true`, and a song that has a generator beside it. | yes |
 | `build_song` | Compile to `it` (with the adaptive manifest), `mod` (then mod-check), `sid` or `midi`; the files written and the converter's report. | yes |
-| `render_song` | Duration, peak, RMS, clipped samples, integrated loudness, true peak of a song (compiled in memory) or a module; `solo`, `mute`, and a WAV on request. | only the WAV |
+| `render_song` | Duration, peak, RMS, clipped samples, integrated loudness, true peak of a song (compiled in memory) or a module; `solo` and `mute` for stems. | no |
+| `render_wav` | The same render, written as a 16-bit stereo WAV (default `build/<name>.wav`), with the same measurements. | yes |
 | `analyze_module` | A module's structure and statistics, or one decoded pattern grid. | no |
-| `check_adaptive` | The adaptive check: sections, layers, waits, seams, transitions; `runtime: "godot"`, `fps`, `max_wait`, `via`. | only a large report |
+| `check_adaptive` | The adaptive check: sections, layers, waits, seams, transitions; `runtime: "godot"`, `fps`, `max_wait`, `via`. | no |
 | `diff_songs` | What changed musically between two songs, summary and structure. | no |
 | `compare_loudness` | The loudness table of a set of cues, against their median or a target. | no |
 | `list_presets` | The sound library by family, with mode, range and description. | no |
@@ -108,12 +109,17 @@ a name or with non-object arguments is a protocol error (-32602), as the specifi
 | `listening_status` | Whether a person has heard each song's current build. Recording a verdict or preparing a review is not offered. | no |
 | `import_module` | An `.it` module back to song JSON (and WAV samples), with what did not carry over. | yes |
 
-Every tool has a JSON Schema for its arguments and its structured result, and annotations:
-`readOnlyHint` for the tools that only read, `destructiveHint` for `save_song` and
-`import_module` (they can replace a file when asked to), and `openWorldHint: false` for all.
-A result over the inline limit is written whole to `build/mcp/<tool>-<time>.json` in the
-workspace; the call returns it with long lists cut, `truncated: true` and `fullReport` naming
-the file.
+Every tool has a title, a JSON Schema (draft 2020-12, the default dialect) for its arguments and
+for its structured result, and explicit annotations. A tool either only reads or always writes:
+no flag turns a reading tool into a writing one. The eleven reading tools have `readOnlyHint:
+true`. The four that write (`save_song`, `build_song`, `render_wav`, `import_module`) have
+`readOnlyHint: false` and `destructiveHint: true`, since each can replace an existing file (a
+build output, or a song when `overwrite` is given). All are idempotent and have `openWorldHint:
+false`. Each structured result is also returned as JSON text.
+
+A result over the inline limit comes back with its long lists cut to their first items and
+`truncated: true`. A reading tool writes nothing even then. A writing tool also writes the
+whole result to `build/mcp/<tool>-<time>.json` in the workspace and names it in `fullReport`.
 
 ## Resources and prompts
 
@@ -152,7 +158,7 @@ their inputs (the same check the commands use), and list every file they wrote.
 | A file a tool reads | 32 MiB |
 | Wall clock of one call | 120 s (`--timeout`) |
 | Audio rendered by one call | 600 s (`--max-render-seconds`) |
-| A structured result returned inline | 48 KiB; larger ones go to a file |
+| A structured result returned inline | 48 KiB; larger ones are cut (and, for a tool that writes, kept whole in a file) |
 | Output of a child process | 32 MiB |
 | Tool calls running at once | 4; more are refused, not queued |
 | Paths in one call | 32 |

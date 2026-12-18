@@ -42,8 +42,8 @@ const output = (properties, required = []) => ({
   type: 'object',
   properties: {
     ...properties,
-    truncated: bool('Present and true when the result was too large to return whole: long lists are cut and the full result is in fullReport.'),
-    fullReport: str('The workspace-relative path of the JSON file holding the full result, when truncated.'),
+    truncated: bool('Present and true when the result was too large to return whole: long lists are cut to their first items.'),
+    fullReport: str('For a tool that writes: the workspace-relative path of the JSON file holding the full result, when truncated.'),
   },
   required,
 });
@@ -53,8 +53,8 @@ const SONG_PATH = 'Path of a song JSON file, relative to the workspace.';
 const CHANNELS = arr(int('A zero-based channel number.', { minimum: 0, maximum: 63 }), '', { minItems: 1, maxItems: 64 });
 
 const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const WRITES = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const OVERWRITES = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
+// Every tool that writes can replace a file (a build output, or a song when asked to), so all of them are destructive.
+const WRITES = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 
 // ---- shared steps -----------------------------------------------------------------------------
 
@@ -76,8 +76,10 @@ function clash(inputs, outputs) {
 
 /** Bound the structured result and say so in the text when it was cut. */
 function finish(ctx, tool, text, structured) {
-  const b = boundResult(ctx.root, tool, structured, ctx.limits);
-  return { text: b.file ? `${text}\n\nThe result was too large to return whole: the full result is in ${b.file}.` : text, structured: b.structured };
+  const b = boundResult(ctx.root, tool, structured, ctx.limits, { writeFile: !ctx.readOnly });
+  if (!b.cut) return { text, structured };
+  const why = b.file ? `the full result is in ${b.file}` : 'long lists were cut to their first items (this tool writes no files; narrow the request, or run the command-line tool for everything)';
+  return { text: `${text}\n\nThe result was too large to return whole: ${why}.`, structured: b.structured };
 }
 
 const withNote = (text, note) => `${text.trimEnd()}\n${note}`;
@@ -207,7 +209,7 @@ const save_song = {
   }, ['path', 'song']),
   outputSchema: output({ path: str('The file written.'), bytes: int('Its size.'), replaced: bool('True when an existing file was replaced.'), files: FILES },
     ['path', 'bytes', 'replaced', 'files']),
-  annotations: { title: 'Save a song', ...OVERWRITES },
+  annotations: { title: 'Save a song', ...WRITES },
   async run(a, ctx) {
     requireExt(a.path, ['.json']);
     const song = inlineSong(a.song, ctx.limits);
@@ -276,80 +278,100 @@ const build_song = {
   },
 };
 
+const RENDER_OUTPUT = {
+  path: str('What was rendered.'),
+  seconds: num('Rendered length in seconds.'), rate: int('Sample rate.'),
+  peak: num('Sample peak, full scale 1.'), peakDbfs: { type: ['number', 'null'], description: 'Peak in dBFS (null for silence).' },
+  rms: num('RMS, full scale 1.'), rmsDbfs: { type: ['number', 'null'], description: 'RMS in dBFS.' },
+  clippedSamples: int('Samples past full scale.'),
+  loudness: { type: 'object', description: 'ITU-R BS.1770 loudness: status, integratedLufs, shortTermMaxLufs, truePeakDbtp (null when not measurable).' },
+  stoppedAtAudioLimit: bool('True when the render stopped at the server\'s audio limit while the module still played.'),
+  timedOut: bool('True when the render stopped at the wall-clock limit.'),
+  listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
+};
+const RENDER_INPUT = {
+  solo: { ...CHANNELS, description: 'Render only these zero-based channels.' },
+  mute: { ...CHANNELS, description: 'Silence these zero-based channels.' },
+  rate: { type: 'integer', enum: [22050, 44100, 48000], description: 'Sample rate in Hz (default 48000).' },
+};
+
+/** Render a song (compiled in memory) or a module in the worker; `wavRel` writes a WAV too. */
+async function renderAndMeasure(a, ctx, { tool, wavRel = null }) {
+  if (a.solo && a.mute) throw new ToolError('give solo or mute, not both');
+  const isSong = /\.json$/i.test(a.path ?? '');
+  let inFile, inputs;
+  if (isSong) { const s = songInput(ctx, a.path); inFile = s; inputs = s.inputs; } else {
+    requireExt(a.path ?? '', MODULE_EXTS);
+    inFile = resolvePath(ctx.root, a.path, { kind: 'file' });
+    inputs = [inFile.abs];
+  }
+  let wav = null;
+  if (wavRel !== null) {
+    const wRel = wavRel || `build/${path.basename(inFile.rel, path.extname(inFile.rel))}.wav`;
+    requireExt(wRel, ['.wav'], 'output');
+    wav = resolvePath(ctx.root, wRel, { kind: 'output', label: 'output' });
+    clash(inputs, [wav.abs]);
+  }
+  ctx.progress(`rendering ${inFile.rel}`);
+  const job = { op: 'render', input: inFile.abs, label: inFile.rel, wav: wav?.abs ?? null, rate: a.rate ?? 48000,
+    solo: a.solo ?? null, mute: a.mute ?? null, maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: Math.max(500, ctx.timeoutMs - 2000) };
+  const r = await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]);
+  const m = childJson('mcp-worker.js', r);
+  if (m.error) throw new ToolError(m.error);
+  const structured = { path: inFile.rel, seconds: m.seconds, rate: m.rate, peak: m.peak, peakDbfs: m.peakDbfs, rms: m.rms, rmsDbfs: m.rmsDbfs,
+    clippedSamples: m.clippedSamples, loudness: m.loudness, stoppedAtAudioLimit: m.truncated, timedOut: m.timedOut, listened: false };
+  if (wav) Object.assign(structured, { wav: wav.rel, files: [{ path: wav.rel, bytes: m.wav.bytes }] });
+  structured.note = AUDIO_NOTE;
+  const only = a.solo ? ` (solo ${a.solo.join(',')})` : a.mute ? ` (muted ${a.mute.join(',')})` : '';
+  const lvl = (x, u) => (x === null ? `-inf ${u}` : `${x} ${u}`);
+  const L = m.loudness;
+  const lines = [
+    `${inFile.rel}${only}: ${m.seconds} s at ${m.rate} Hz${isSong ? ' (compiled in memory)' : ''}`,
+    `peak ${m.peak} (${lvl(m.peakDbfs, 'dBFS')}), rms ${m.rms} (${lvl(m.rmsDbfs, 'dBFS')}), clipped samples: ${m.clippedSamples}`,
+    `loudness: integrated ${lvl(L.integratedLufs, 'LUFS')}${L.status === 'ok' ? '' : ` (${L.status})`}, short-term max ${lvl(L.shortTermMaxLufs, 'LUFS')}, true peak ${lvl(L.truePeakDbtp, 'dBTP')}`,
+  ];
+  if (m.peak === 0) lines.push('WARNING: silence');
+  if (m.peak > 1) lines.push('WARNING: clipping: lower mixvol or sample volumes');
+  if (m.truncated) lines.push(`WARNING: stopped at the ${ctx.limits.maxRenderSeconds} s render limit; the module plays on`);
+  if (m.timedOut) lines.push('WARNING: stopped at the wall-clock limit before the end');
+  if (wav) lines.push(`wrote ${wav.rel} (${m.wav.bytes} bytes)`);
+  lines.push(AUDIO_NOTE);
+  return finish(ctx, tool, lines.join('\n'), structured);
+}
+
 const render_song = {
   name: 'render_song',
   title: 'Render and measure',
   description: 'Render a song or a module offline through libopenmpt (the same player the browser and the game runtime use) and '
     + 'measure the audio: duration, peak and RMS in dBFS, clipped samples, integrated loudness (LUFS), short-term maximum and '
     + 'true peak (dBTP). Use it after building to check levels: aim for a peak below 0 dBFS with no clipped samples, an RMS '
-    + 'well above silence, and the length you planned. A song (.json) is compiled in memory and nothing is written; a module '
-    + '(.it, .mod, .xm, .s3m ...) is read as it is. `solo` or `mute` render stems (zero-based channels). `wav: true` also '
-    + 'writes a 16-bit stereo WAV (default build/<name>.wav). These numbers are measurements, not a judgement of the music: '
-    + 'nobody listens here. A render stops at the server\'s audio limit (see `truncated`).',
+    + 'well above silence, and the length you planned. A song (.json) is compiled in memory; a module (.it, .mod, .xm, .s3m ...) '
+    + 'is read as it is. `solo` or `mute` render stems (zero-based channels). Writes nothing: render_wav writes the audio to a '
+    + 'file. These numbers are measurements, not a judgement of the music: nobody listens here. A render stops at the '
+    + 'server\'s audio limit (see `stoppedAtAudioLimit`).',
+  inputSchema: input({ path: str('Path of a song JSON file or a module, relative to the workspace.'), ...RENDER_INPUT }, ['path']),
+  outputSchema: output({ ...RENDER_OUTPUT, note: str('The closing sentence: what these numbers are, and that nobody listened.') },
+    ['path', 'seconds', 'peak', 'rms', 'clippedSamples', 'loudness', 'listened', 'note']),
+  annotations: { title: 'Render and measure', ...RO },
+  run: (a, ctx) => renderAndMeasure(a, ctx, { tool: 'render_song' }),
+};
+
+const render_wav = {
+  name: 'render_wav',
+  title: 'Render to a WAV file',
+  description: 'Render a song or a module through libopenmpt, as render_song does, and write the audio as a 16-bit stereo WAV '
+    + 'file in the workspace (default build/<name>.wav; an existing file there is replaced), for a person to listen to or for '
+    + 'another tool. `solo` or `mute` write a stem. Returns the file written and the same measurements as render_song. Use '
+    + 'render_song when you only need the numbers. Nobody listens here: hand the file to a person.',
   inputSchema: input({
     path: str('Path of a song JSON file or a module, relative to the workspace.'),
-    wav: bool('Also write the render as a WAV file (default false).'),
-    output: str('Optional WAV path relative to the workspace (implies wav), ending in .wav.'),
-    solo: { ...CHANNELS, description: 'Render only these zero-based channels.' },
-    mute: { ...CHANNELS, description: 'Silence these zero-based channels.' },
-    rate: { type: 'integer', enum: [22050, 44100, 48000], description: 'Sample rate in Hz (default 48000).' },
+    output: str('Optional WAV path relative to the workspace, ending in .wav (default build/<name>.wav).'),
+    ...RENDER_INPUT,
   }, ['path']),
-  outputSchema: output({
-    path: str('What was rendered.'),
-    seconds: num('Rendered length in seconds.'), rate: int('Sample rate.'),
-    peak: num('Sample peak, full scale 1.'), peakDbfs: { type: ['number', 'null'], description: 'Peak in dBFS (null for silence).' },
-    rms: num('RMS, full scale 1.'), rmsDbfs: { type: ['number', 'null'], description: 'RMS in dBFS.' },
-    clippedSamples: int('Samples past full scale.'),
-    loudness: { type: 'object', description: 'ITU-R BS.1770 loudness: status, integratedLufs, shortTermMaxLufs, truePeakDbtp (null when not measurable).' },
-    truncated: bool('True when the render stopped at the audio limit while the module still played.'),
-    timedOut: bool('True when the render stopped at the wall-clock limit.'),
-    wav: { type: ['string', 'null'], description: 'The WAV written, or null.' },
-    files: FILES,
-    listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
-    note: str('The closing sentence: what these numbers are, and that nobody listened.'),
-  }, ['path', 'seconds', 'peak', 'rms', 'clippedSamples', 'loudness', 'files', 'listened', 'note']),
-  annotations: { title: 'Render and measure', ...WRITES },
-  async run(a, ctx) {
-    if (a.solo && a.mute) throw new ToolError('give solo or mute, not both');
-    const isSong = /\.json$/i.test(a.path ?? '');
-    let inFile, inputs;
-    if (isSong) { const s = songInput(ctx, a.path); inFile = s; inputs = s.inputs; } else {
-      requireExt(a.path ?? '', MODULE_EXTS);
-      inFile = resolvePath(ctx.root, a.path, { kind: 'file' });
-      inputs = [inFile.abs];
-    }
-    let wav = null;
-    if (a.wav || a.output !== undefined) {
-      const wRel = a.output ?? `build/${path.basename(inFile.rel, path.extname(inFile.rel))}.wav`;
-      requireExt(wRel, ['.wav'], 'output');
-      wav = resolvePath(ctx.root, wRel, { kind: 'output', label: 'output' });
-      clash(inputs, [wav.abs]);
-    }
-    ctx.progress(`rendering ${inFile.rel}`);
-    const job = { op: 'render', input: inFile.abs, label: inFile.rel, wav: wav?.abs ?? null, rate: a.rate ?? 48000,
-      solo: a.solo ?? null, mute: a.mute ?? null, maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: Math.max(500, ctx.timeoutMs - 2000) };
-    const r = await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]);
-    const m = childJson('mcp-worker.js', r);
-    if (m.error) throw new ToolError(m.error);
-    const files = wav ? [{ path: wav.rel, bytes: m.wav.bytes }] : [];
-    const structured = { path: inFile.rel, seconds: m.seconds, rate: m.rate, peak: m.peak, peakDbfs: m.peakDbfs, rms: m.rms, rmsDbfs: m.rmsDbfs,
-      clippedSamples: m.clippedSamples, loudness: m.loudness, truncated: m.truncated, timedOut: m.timedOut, wav: wav?.rel ?? null, files, listened: false, note: AUDIO_NOTE };
-    const only = a.solo ? ` (solo ${a.solo.join(',')})` : a.mute ? ` (muted ${a.mute.join(',')})` : '';
-    const lvl = (x, u) => (x === null ? `-inf ${u}` : `${x} ${u}`);
-    const L = m.loudness;
-    const lines = [
-      `${inFile.rel}${only}: ${m.seconds} s at ${m.rate} Hz${isSong ? ' (compiled in memory)' : ''}`,
-      `peak ${m.peak} (${lvl(m.peakDbfs, 'dBFS')}), rms ${m.rms} (${lvl(m.rmsDbfs, 'dBFS')}), clipped samples: ${m.clippedSamples}`,
-      `loudness: integrated ${lvl(L.integratedLufs, 'LUFS')}${L.status === 'ok' ? '' : ` (${L.status})`}, short-term max ${lvl(L.shortTermMaxLufs, 'LUFS')}, true peak ${lvl(L.truePeakDbtp, 'dBTP')}`,
-    ];
-    if (m.peak === 0) lines.push('WARNING: silence');
-    if (m.peak > 1) lines.push('WARNING: clipping: lower mixvol or sample volumes');
-    if (m.truncated) lines.push(`WARNING: stopped at the ${ctx.limits.maxRenderSeconds} s render limit; the module plays on`);
-    if (m.timedOut) lines.push('WARNING: stopped at the wall-clock limit before the end');
-    if (wav) lines.push(`wrote ${wav.rel} (${m.wav.bytes} bytes)`);
-    lines.push(AUDIO_NOTE);
-    return finish(ctx, 'render_song', lines.join('\n'), structured);
-  },
+  outputSchema: output({ ...RENDER_OUTPUT, wav: str('The WAV written.'), files: FILES, note: str('The closing sentence: what these numbers are, and that nobody listened.') },
+    ['path', 'seconds', 'peak', 'rms', 'clippedSamples', 'loudness', 'listened', 'wav', 'files', 'note']),
+  annotations: { title: 'Render to a WAV file', ...WRITES },
+  run: (a, ctx) => renderAndMeasure(a, ctx, { tool: 'render_wav', wavRel: a.output ?? '' }),
 };
 
 const analyze_module = {
@@ -618,7 +640,7 @@ const import_module = {
   }, ['path', 'output']),
   outputSchema: output({ path: str('The module read.'), output: str('The song written.'), files: FILES, report: str('What the converter printed, including what did not carry over.') },
     ['path', 'output', 'files', 'report']),
-  annotations: { title: 'Import a module as a song', ...OVERWRITES },
+  annotations: { title: 'Import a module as a song', ...WRITES },
   async run(a, ctx) {
     requireExt(a.path ?? '', ['.it']);
     requireExt(a.output ?? '', ['.json'], 'output');
@@ -642,7 +664,7 @@ const import_module = {
   },
 };
 
-export const TOOLS = [validate_song, read_song, lint_song, save_song, build_song, render_song, analyze_module, check_adaptive, diff_songs,
+export const TOOLS = [validate_song, read_song, lint_song, save_song, build_song, render_song, render_wav, analyze_module, check_adaptive, diff_songs,
   compare_loudness, list_presets, describe_preset, listening_status, import_module];
 
 // ---- argument checking ------------------------------------------------------------------------

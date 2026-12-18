@@ -228,7 +228,7 @@ async function callTool(params, session, signal, era) {
   const started = performance.now();
   try {
     const timeoutMs = session.limits.callTimeoutMs;
-    const { text, structured } = await tool.run(args, { root: session.root, limits: session.limits, signal, timeoutMs, progress, era });
+    const { text, structured } = await tool.run(args, { root: session.root, limits: session.limits, signal, timeoutMs, progress, era, readOnly: tool.annotations.readOnlyHint === true });
     return { content: [{ type: 'text', text }, { type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
   } catch (e) {
     if (e instanceof ToolError) return failure(`${tool.name}: ${e.message}`);
