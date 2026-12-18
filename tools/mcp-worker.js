@@ -14,7 +14,9 @@
  *     As `cozy-it2json`: the song and its WAVs are written into `stage`.
  *   { "op": "player", "input", "label", "stage", "deadlineMs" }
  *     For the player panel (tools/mcp-app.js): a song compiled in memory (or a module as it is), its
- *     structure and every pattern's cells as libopenmpt formats them; the module is written to `stage`.
+ *     structure (no cells); the module is written to `stage`.
+ *   { "op": "player-page", "input" (a module in staging), "label", "pattern", "from", "budget" }
+ *     One page of one pattern's cells, from row `from`, up to `budget` characters of JSON.
  *   { "op": "player-pcm", "input" (a module in staging), "label", "stage", "rate", "maxSeconds", "deadlineMs" }
  *     The player's fallback render: mono 16-bit little-endian PCM and a row timeline, written to `stage`.
  */
@@ -191,26 +193,36 @@ async function player(job) {
       const fromSong = typeof names[c] === 'string' ? names[c] : '';
       return fromSong || cstr(lib, lib._openmpt_module_get_channel_name(mod, c)) || `Ch ${c + 1}`;
     });
-    const nPat = lib._openmpt_module_get_num_patterns(mod);
-    const rows = [], cells = [];
-    for (let p = 0; p < nPat; p++) {
-      if (performance.now() - begun > job.deadlineMs) return fail(`${job.label}: stopped at the wall clock while reading its patterns`);
-      const n = lib._openmpt_module_get_pattern_num_rows(mod, p);
-      rows.push(n);
-      const grid = [];
-      for (let r = 0; r < n; r++) {
-        const row = [];
-        for (let c = 0; c < channels; c++) row.push(cell(lib, mod, p, r, c));
-        grid.push(row);
-      }
-      cells.push(grid);
-    }
+    // The structure only: cells are formatted a page at a time (player-page), so this costs the same for any size of module.
+    const rows = Array.from({ length: lib._openmpt_module_get_num_patterns(mod) }, (_, p) => lib._openmpt_module_get_pattern_num_rows(mod, p));
+    if (performance.now() - begun > job.deadlineMs) return fail(`${job.label}: stopped at the wall clock while reading its structure`);
     const orders = Array.from({ length: lib._openmpt_module_get_num_orders(mod) }, (_, i) => lib._openmpt_module_get_order_pattern(mod, i));
     const seconds = Math.round(lib._openmpt_module_get_duration_seconds(mod) * 1000) / 1000;
     const model = { title: metadata(lib, mod, 'title') || m0.song?.title || '', format: metadata(lib, mod, 'type'), seconds, channels, channelNames, rows, orders };
     const file = path.join(job.stage, 'module.bin');
     fs.writeFileSync(file, m0.bytes, { flag: 'wx' });
-    process.stdout.write(JSON.stringify({ model, cells, module: file }));
+    process.stdout.write(JSON.stringify({ model, module: file }));
+  } finally { close(); }
+}
+
+/** One page of a pattern's cells from row `from`: rows until `budget` characters of JSON (at least one row). */
+async function playerPage(job) {
+  const { lib, mod, close } = await openModule(new Uint8Array(fs.readFileSync(job.input)));
+  if (!mod) return fail(`libopenmpt could not load ${job.label}`);
+  try {
+    const channels = lib._openmpt_module_get_num_channels(mod);
+    if (job.pattern >= lib._openmpt_module_get_num_patterns(mod)) return fail(`no pattern ${job.pattern}`);
+    const total = lib._openmpt_module_get_pattern_num_rows(mod, job.pattern);
+    if (job.from > total) return fail(`pattern ${job.pattern} has ${total} rows`);
+    const cells = [];
+    let r = job.from, used = 0;
+    while (r < total) {
+      const row = Array.from({ length: channels }, (_, c) => cell(lib, mod, job.pattern, r, c));
+      const size = JSON.stringify(row).length;
+      if (cells.length && used + size > job.budget) break;
+      cells.push(row); used += size; r++;
+    }
+    process.stdout.write(JSON.stringify({ rows: total, from: job.from, next: r < total ? r : null, cells }));
   } finally { close(); }
 }
 
@@ -248,8 +260,8 @@ async function playerPcm(job) {
 }
 
 const job = (() => { try { return JSON.parse(process.argv[2] ?? ''); } catch { return null; } })();
-const OPS = { render, loudness, import: importModule, player, 'player-pcm': playerPcm };
-if (!job || !Object.hasOwn(OPS, job.op)) fail('mcp-worker: expected one JSON argument with op render, loudness, import, player or player-pcm');
+const OPS = { render, loudness, import: importModule, player, 'player-page': playerPage, 'player-pcm': playerPcm };
+if (!job || !Object.hasOwn(OPS, job.op)) fail('mcp-worker: expected one JSON argument with op render, loudness, import, player, player-page or player-pcm');
 else {
   try { await OPS[job.op](job); } catch (e) { fail(e.message); }
 }

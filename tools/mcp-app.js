@@ -41,6 +41,7 @@ export const CHUNK_BYTES = 32 * 1024;
 /** What player_pattern returns at most, in characters of cells (the rest comes with `from`). */
 const PATTERN_BUDGET = 36 * 1024;
 const CACHE_ENTRIES = 2;
+const PAGES_KEPT = 16;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -203,7 +204,7 @@ async function entryFor(a, ctx) {
       const job = { op: 'player', input: f.abs, label: f.rel, stage, deadlineMs: workerDeadline(ctx) };
       const res = childJson('mcp-worker.js', await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]));
       if (res.error) throw new ToolError(res.error);
-      return { etag, rel: f.rel, kind: f.kind, model: res.model, cells: res.cells, module: fs.readFileSync(res.module), pcm: null, timeline: null };
+      return { etag, rel: f.rel, kind: f.kind, model: res.model, module: fs.readFileSync(res.module), pages: new Map(), pcm: null, timeline: null };
     });
     cache.set(etag, e);
     while (cache.size > CACHE_ENTRIES) cache.delete(cache.keys().next().value);
@@ -214,6 +215,25 @@ async function entryFor(a, ctx) {
 async function staged(fn) {
   const st = staging();
   try { return await fn(st.dir); } finally { st.done(); }
+}
+
+/** One page of a pattern's cells, formatted by the worker from the cached module (the newest pages kept). */
+async function pageFor(e, pattern, from, ctx) {
+  const key = `${pattern}:${from}`;
+  let page = e.pages.get(key);
+  if (!page) {
+    page = await staged(async (stage) => {
+      const file = path.join(stage, 'module.bin');
+      fs.writeFileSync(file, e.module, { flag: 'wx' });
+      const job = { op: 'player-page', input: file, label: e.rel, pattern, from, budget: PATTERN_BUDGET };
+      const res = childJson('mcp-worker.js', await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]));
+      if (res.error) throw new ToolError(res.error);
+      return res;
+    });
+    e.pages.set(key, page);
+    while (e.pages.size > PAGES_KEPT) e.pages.delete(e.pages.keys().next().value);
+  }
+  return page;
 }
 
 /** The server render for the fallback path, made on first request. */
@@ -333,18 +353,14 @@ const player_pattern = {
   _meta: link(['app']),
   async run(a, ctx) {
     const e = await entryFor(a, ctx);
-    const grid = e.cells[a.pattern];
-    if (!grid) throw new ToolError(`no pattern ${a.pattern} (the module has ${e.cells.length})`);
+    const total = e.model.rows[a.pattern];
+    if (total === undefined) throw new ToolError(`no pattern ${a.pattern} (the module has ${e.model.rows.length})`);
     const from = a.from ?? 0;
-    if (from > grid.length) throw new ToolError(`pattern ${a.pattern} has ${grid.length} rows`);
-    let to = from, used = 0;
-    while (to < grid.length) {
-      const size = JSON.stringify(grid[to]).length;
-      if (to > from && used + size > PATTERN_BUDGET) break;
-      used += size; to++;
-    }
-    const structured = { path: e.rel, etag: e.etag, pattern: a.pattern, rows: grid.length, from, next: to < grid.length ? to : null, cells: grid.slice(from, to) };
-    return { text: `${e.rel} pattern ${a.pattern}: rows ${from}-${to - 1} of ${grid.length}`, structured };
+    if (from > total) throw new ToolError(`pattern ${a.pattern} has ${total} rows`);
+    const page = await pageFor(e, a.pattern, from, ctx);
+    const to = from + page.cells.length;
+    const structured = { path: e.rel, etag: e.etag, pattern: a.pattern, rows: total, from, next: page.next, cells: page.cells };
+    return { text: `${e.rel} pattern ${a.pattern}: rows ${from}-${to - 1} of ${total}`, structured };
   },
 };
 

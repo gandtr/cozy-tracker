@@ -19,7 +19,8 @@ import { createSession, handleMessage, MODERN_VERSION } from '../tools/mcp-core.
 import { TOOLS } from '../tools/mcp-tools.js';
 import { APP_TOOLS, UI_EXTENSION, UI_MIME, PLAYER_URI, CHUNK_BYTES, PCM_FORMAT, playerHtml, workletBundle, uiSupported } from '../tools/mcp-app.js';
 import { LIMITS } from '../tools/mcp-workspace.js';
-import { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrder, UI_PROTOCOL_VERSION } from '../player/mcp-app/bridge.js';
+import * as bridgeModule from '../player/mcp-app/bridge.js';
+const { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrder, UI_PROTOCOL_VERSION } = bridgeModule;
 import { compileSong } from '../tools/listen-core.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -328,6 +329,33 @@ describe('open_player, player_chunk, player_pattern', () => {
     assert.ok(parts > 1, `${parts} parts`);
     assert.equal(rows.length, 200);
     assert.ok(rows.every((r) => r.length === 40 && r[0] === 'C-5 01 v20 J37'), JSON.stringify(rows[0]?.slice(0, 2)));
+  });
+
+  // Review finding: the worker formatted every cell of every pattern before any paging, so a valid
+  // 64-channel module of 124 patterns of 256 rows (about 34 MB of cells) overflowed the child's
+  // output limit and open_player failed. The work is now bounded by one page.
+  test('a large valid module opens, and its patterns page, within one page of work', async () => {
+    const big = { title: 'big', bpm: 125, ticks: 6, samples: [{ name: 'sq', synth: { wave: 'square', volume: 10 } }],
+      patterns: Array.from({ length: 124 }, (_, i) => ({ rows: 256, channels: Array.from({ length: 64 }, (_, c) => (c === 0 ? { 0: { note: 'C-5', instrument: 0 }, 255: { note: '^^' } } : c === 63 ? { 0: { note: '^^' } } : {})) })),
+      order: Array.from({ length: 124 }, (_, i) => i) };
+    if (!fs.existsSync(path.join(ws, 'build/big.it'))) {
+      fs.writeFileSync(path.join(ws, 'songs/big.json'), JSON.stringify(big));
+      execFileSync(process.execPath, [path.join(ROOT, 'tools/json2it.js'), path.join(ws, 'songs/big.json'), path.join(ws, 'build/big.it')], { stdio: 'pipe' });
+    }
+    const t0 = performance.now();
+    const s = ok(await callFits('open_player', { path: 'build/big.it' }));
+    assert.equal(s.channels, 64);
+    assert.equal(s.patterns, 124);
+    assert.ok(s.rows.every((n) => n === 256));
+    let from = 0, rows = 0, parts = 0;
+    while (from !== null) {
+      const p = ok(await callFits('player_pattern', { path: 'build/big.it', pattern: 123, from, etag: s.etag }));
+      assert.ok(p.cells.every((r) => r.length === 64));
+      rows += p.cells.length; from = p.next; parts++;
+    }
+    assert.equal(rows, 256);
+    assert.ok(parts > 1);
+    assert.ok(performance.now() - t0 < 30_000, `${Math.round(performance.now() - t0)} ms`);
   });
 
   test('every result stays within the limits even when they are small', async () => {
