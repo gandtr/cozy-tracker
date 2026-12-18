@@ -218,25 +218,32 @@ export function godotSection(name, [first, last], pass, { rate, fps }) {
 
 /**
  * The start of each section after a seek, with sample sync on (the web runtime's seek) and off (the
- * wrapper's), every channel sounding, over its first order (at least 50 ms, at most 4 s). Returns
- * { [section]: { seconds, maxDiff, diffRmsDb } } and the audio rendered, in seconds.
+ * wrapper's), every channel sounding, over its first order (at least 50 ms, at most 4 s).
+ * `limits`: { seconds (the audio left for these renders), reason (why one past it is skipped),
+ * wallLeft (milliseconds of wall clock left) }. A comparison that does not fit is skipped, and the
+ * next is still tried. Returns { starts: { [section]: { seconds, maxDiff, diffRmsDb } },
+ * skipped: [{ section, reason }], rendered (the audio rendered, in seconds) }.
  */
-export async function seekStarts(bytes, sections, firstOrderSeconds, rate) {
+export async function seekStarts(bytes, sections, firstOrderSeconds, rate, { seconds: budget = Infinity, reason = 'audio budget', wallLeft = () => Infinity } = {}) {
   const lib = await loadLib();
-  const out = {};
-  let rendered = 0;
+  const out = {}, skipped = [];
+  const budgetFrames = Number.isFinite(budget) ? Math.floor(budget * rate + 1e-6) : Infinity;
+  let rendered = 0, renderedFrames = 0;
   for (const [name, [first]] of Object.entries(sections)) {
     const seconds = Math.min(4, Math.max(0.05, firstOrderSeconds[name] ?? 1));
     const frames = Math.round(seconds * rate);
+    if (wallLeft() <= 0) { skipped.push({ section: name, reason: 'wall clock' }); continue; }
+    if (renderedFrames + 2 * frames > budgetFrames) { skipped.push({ section: name, reason }); continue; }
     const on = renderFrom(lib, bytes, first, frames, rate, true), off = renderFrom(lib, bytes, first, frames, rate, false);
     rendered += 2 * frames / rate;
+    renderedFrames += 2 * frames;
     if (!on || !off) { out[name] = null; continue; }
     let max = 0, sum = 0;
     for (const k of [0, 1]) for (let i = 0; i < frames; i++) { const d = on[k][i] - off[k][i]; max = Math.max(max, Math.abs(d)); sum += d * d; }
     const rms = Math.sqrt(sum / (2 * frames));
     out[name] = { seconds: Math.round(seconds * 1000) / 1000, maxDiff: Math.round(max * 10000) / 10000, diffRmsDb: rms > 0 ? Math.round(20 * Math.log10(rms) * 10) / 10 : null };
   }
-  return { starts: out, rendered };
+  return { starts: out, skipped, rendered };
 }
 
 // A plain libopenmpt render of `frames` from order/row 0, set up as the web runtime sets up its
@@ -357,6 +364,11 @@ export function formatGodot(rt, width) {
       `${s.seekStart && s.seekStart.maxDiff >= 0.001 ? `  start after a seek differs by ${s.seekStart.maxDiff}` : ''}`);
   }
   lines.push(`  rules checked: ${rt.rules.length ? rt.rules.map((r) => r.id).join(', ') : 'none (the profile failed)'}`);
+  const notChecked = rt.sections.filter((s) => s.seekStart?.status === 'skipped');
+  if (notChecked.length) {
+    lines.push('  not checked:');
+    for (const s of notChecked) lines.push(`    seek-voices ${s.section} (${s.seekStart.reason})`);
+  }
   lines.push('  findings:');
   if (!rt.findings.length) lines.push('    none');
   for (const f of rt.findings) lines.push(`    ${{ fail: 'FAIL', warn: 'WARN', note: 'note' }[f.severity]}  ${f.message}`);

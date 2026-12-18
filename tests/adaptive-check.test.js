@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import itwriter from '../vendor/itwriter/index.js';
 import { resolveSample, ROOT } from '../tools/resolve-sample.js';
-import { checkAdaptive, formatReport, transitionPlan, isBridgeName, InputError } from '../tools/adaptive-check.js';
+import { checkAdaptive, formatReport, transitionPlan, isBridgeName, InputError, checkHooks } from '../tools/adaptive-check.js';
 import { songSampleFiles } from '../tools/cli.js';
 
 const TOOL = fileURLToPath(new URL('../tools/adaptive-check.js', import.meta.url));
@@ -330,3 +330,38 @@ for (const name of ['siege_engine', 'siege_to_night']) {
     assert.ok(r.timing.every((x) => x.ended && x.exact));
   });
 }
+
+test('a pass the wall clock stops before its first frame is not a check, and a run that measured nothing fails', async () => {
+  const s = song([held(8, chord), held(8, chord)], { layers: three, sections: { a: [0, 0], b: [1, 1] }, loop: 'a' });
+  for (const options of [{}, { maxTotalSeconds: 5 }, { maxTotalSeconds: 5, runtime: 'godot' }]) {
+    checkHooks.passDeadline = () => -1; // the wall clock runs out while the pass is being set up
+    let r;
+    try { r = await checkAdaptive(s, options); } finally { checkHooks.passDeadline = null; }
+    const label = JSON.stringify(options);
+    assert.ok(r.coverage.every((c) => c.status === 'skipped' || c.status === 'identical'), label);
+    assert.ok(r.coverage.filter((c) => c.status === 'skipped').every((c) => c.reason === 'wall clock'), label);
+    assert.equal(r.summary.checked, 0, label);
+    assert.equal(r.summary.renderedSeconds, 0, label);
+    assert.ok(findings(r, 'fail', 'summary').some((f) => /^no check ran: nothing was rendered/.test(f.message)), label);
+    assert.ok(r.summary.failed >= 1, label);
+  }
+});
+
+test('a pass that runs to its own limit without an order ending fails, whatever budget was in force', async () => {
+  // one 64-row order at speed 128 (A80), tempo 32: 10 s a row, 640 s an order
+  const s = song([{ rows: 64, channels: [{ 0: { note: 'C-4', instrument: 0, vol: 'v32', fx: 'A80' } }] }], { layers: [], sections: { long: [0, 0] }, loop: 'long' }, { bpm: 32 });
+  const wait = (r) => r.findings.filter((f) => f.check === 'wait');
+  for (const [maxTotalSeconds, severity] of [[null, 'fail'], [300.06, 'fail'], [300, 'fail'], [299.9, 'warn']]) {
+    const r = await checkAdaptive(s, { maxTotalSeconds });
+    assert.deepEqual(wait(r).map((f) => f.severity), [severity], `${maxTotalSeconds}: ${JSON.stringify(wait(r))}`);
+    if (severity === 'fail') {
+      assert.match(wait(r)[0].message, /no order ended within 300(\.1)? s \(it did not come back to its start within 300 s/);
+      assert.equal(r.coverage[0].status, 'checked', `${maxTotalSeconds}`);
+    } else {
+      assert.match(wait(r)[0].message, /no order ended before the audio budget \(--max-total-seconds 299\.9\) ran out/);
+      assert.equal(r.coverage[0].status, 'partial');
+      // nothing essential was measured: the run fails all the same
+      assert.ok(findings(r, 'fail', 'summary').some((f) => /^no check ran/.test(f.message)));
+    }
+  }
+});
