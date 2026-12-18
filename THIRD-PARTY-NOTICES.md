@@ -73,7 +73,10 @@ their own licenses. Their license texts stay with them in the tree.
 ## Fonts and images
 
 - `assets/fonts/` holds Latin-subset WOFF2 files of three typefaces, used by the project's own
-  pages (`index.html`, `listen/`). All three are licensed under the SIL Open Font License 1.1;
+  pages (`index.html`, `listen/`). The MCP App panel (`ui://cozy-tracker/player`, built by
+  `tools/mcp-app.js`) embeds three of the files unchanged (IBM Plex Mono 400 and 600, Archivo
+  700), from identical copies in `player/mcp-app/fonts/` with their licence texts, and shows
+  those texts. All three are licensed under the SIL Open Font License 1.1;
   the subsets were taken unchanged from the Fontsource packages (https://fontsource.org).
   - **Archivo** 700, 800. Copyright 2020 The Archivo Project Authors
     (https://github.com/Omnibus-Type/Archivo). Text: [assets/fonts/OFL-Archivo.txt](assets/fonts/OFL-Archivo.txt)
@@ -83,7 +86,8 @@ their own licenses. Their license texts stay with them in the tree.
     Text: [assets/fonts/OFL-IBMPlexMono.txt](assets/fonts/OFL-IBMPlexMono.txt)
 - `assets/logo.png` and `assets/banner.png` are Cozy brand images by Gand. They are not licensed
   under the MIT License (see the trademark note in [LICENSE](LICENSE)); they are here so the
-  project's own pages render.
+  project's own pages render. So is the Cozy Tracker mark, `assets/icon-tracker.png`, and its
+  64-pixel copy `player/mcp-app/mark-64.png`, which the MCP App panel shows in its header.
 
 ## Reference material
 

@@ -3,7 +3,7 @@
  * mcp-app-host — a local test host for the player panel (docs/mcp-app.md). A dev tool, zero
  * dependencies, on 127.0.0.1 only.
  *
- * Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern] [--no-model-context]
+ * Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern] [--no-model-context] [--no-open-links]
  *
  * It plays the HOST side of MCP Apps (the ext-apps specification 2026-01-26,
  * https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx):
@@ -20,7 +20,9 @@
  *   (refusing tools whose visibility lacks "app", as "Visibility" requires of hosts), follows
  *   size-changed, offers the inline and fullscreen display modes (ui/request-display-mode: the
  *   frame grows to the window), takes ui/update-model-context and shows what the model would get
- *   (--no-model-context answers it as an unknown method, as a host without it would), sends
+ *   (--no-model-context answers it as an unknown method, as a host without it would), lists the
+ *   links the view asks it to open (ui/open-link) without opening them (--no-open-links refuses
+ *   them and does not advertise openLinks, so the panel's fallbacks show), sends
  *   host-context-changed (theme, display mode) and ui/resource-teardown on request, and shows the
  *   traffic and the view's diagnostics (which the view sends as notifications/message).
  *
@@ -62,7 +64,7 @@ export const CSP = {
 };
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms';
 
-const USAGE = 'Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern] [--no-model-context]';
+const USAGE = 'Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern] [--no-model-context] [--no-open-links]';
 
 /** A JSON-RPC client over the server's stdio. */
 function startServer(root, { modern = false } = {}) {
@@ -138,8 +140,9 @@ code { font-size: 11px; }
 </div>
 <h2 style="font-size:14px">Model context from the view (ui/update-model-context${o.noModelContext ? ': refused, --no-model-context' : ''})</h2><pre id="model-context">(none)</pre>
 <h2 style="font-size:14px">Messages the view sent to the chat (ui/message)</h2><pre id="chat">(none)</pre>
+<h2 style="font-size:14px">Links the view asked to open (ui/open-link${o.noOpenLinks ? ': refused, --no-open-links' : ': listed here, not opened'})</h2><pre id="links">(none)</pre>
 <script>
-const CONFIG = ${JSON.stringify({ token: o.token, sandboxOrigin: o.sandboxOrigin, csp: o.csp, toolArgs: o.toolArgs, toolResult: o.toolResult, tool: o.tool, noModelContext: !!o.noModelContext }).replace(/</g, '\\u003c')};
+const CONFIG = ${JSON.stringify({ token: o.token, sandboxOrigin: o.sandboxOrigin, csp: o.csp, toolArgs: o.toolArgs, toolResult: o.toolResult, tool: o.tool, noModelContext: !!o.noModelContext, noOpenLinks: !!o.noOpenLinks }).replace(/</g, '\\u003c')};
 document.getElementById('csp').textContent = CONFIG.csp;
 let frame = null, theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', initialized = false, nextId = 1, mode = 'inline';
 const waiting = new Map();
@@ -173,7 +176,7 @@ async function onMessage(e) {
       case 'ui/initialize':
         return reply(m.id, { protocolVersion: m.params?.protocolVersion === '2026-01-26' ? '2026-01-26' : '2026-01-26',
           hostInfo: { name: 'cozy-tracker test host', version: '0.1.0' },
-          hostCapabilities: { serverTools: {}, serverResources: {}, logging: {}, openLinks: {}, message: { text: {} }, ...(CONFIG.noModelContext ? {} : { updateModelContext: { text: {} } }) }, hostContext: context() });
+          hostCapabilities: { serverTools: {}, serverResources: {}, logging: {}, ...(CONFIG.noOpenLinks ? {} : { openLinks: {} }), message: { text: {} }, ...(CONFIG.noModelContext ? {} : { updateModelContext: { text: {} } }) }, hostContext: context() });
       case 'tools/call': case 'resources/read': case 'resources/list': case 'tools/list': {
         const r = await rpc(m.method, m.params ?? {});
         refreshServer();
@@ -184,7 +187,13 @@ async function onMessage(e) {
         c.textContent = (Array.isArray(m.params?.content) ? m.params.content : [m.params?.content]).map((x) => x?.text ?? JSON.stringify(x)).join('\\n') + '\\n---\\n' + (c.textContent === '(none)' ? '' : c.textContent);
         return reply(m.id, {});
       }
-      case 'ui/open-link': return reply(m.id, {});
+      case 'ui/open-link': {
+        // A dev host: it lists the link rather than open it (a real host opens it in the browser).
+        if (CONFIG.noOpenLinks) return fail(m.id, -32601, 'Method not found: ui/open-link');
+        const l = document.getElementById('links');
+        l.textContent = new Date().toISOString().slice(11, 19) + ' ' + String(m.params?.url) + '\\n' +(l.textContent === '(none)' ? '' : l.textContent);
+        return reply(m.id, {});
+      }
       case 'ui/request-display-mode': {
         const want = m.params?.mode;
         if (want === 'inline' || want === 'fullscreen') {
@@ -258,7 +267,7 @@ refreshServer();
 </script></body></html>`;
 
 /** Start the host: resolves to { url, sandboxUrl, close(), reports }. */
-export async function startHost({ file, root = process.cwd(), port = 0, strict = false, modern = false, noModelContext = false, log = () => {} }) {
+export async function startHost({ file, root = process.cwd(), port = 0, strict = false, modern = false, noModelContext = false, noOpenLinks = false, log = () => {} }) {
   const server = startServer(root, { modern });
   const token = crypto.randomBytes(16).toString('hex');
   const csp = strict ? CSP.strict : CSP.normal;
@@ -304,7 +313,7 @@ export async function startHost({ file, root = process.cwd(), port = 0, strict =
       if (req.headers.host !== new URL(origin).host) { res.writeHead(421); res.end(); return; }
       if (req.method === 'GET' && u.pathname === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(page({ file, strict, modern, sandboxOrigin, csp, token, toolArgs, toolResult: call.result, tool, noModelContext }));
+        res.end(page({ file, strict, modern, sandboxOrigin, csp, token, toolArgs, toolResult: call.result, tool, noModelContext, noOpenLinks }));
         return;
       }
       // Everything else: the page's own requests, with the token, from the page's origin.
@@ -354,14 +363,14 @@ export async function startHost({ file, root = process.cwd(), port = 0, strict =
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values: v, positionals } = parseCli(USAGE, {
-    root: { type: 'string' }, port: { type: 'string' }, strict: { type: 'boolean' }, modern: { type: 'boolean' }, 'no-model-context': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    root: { type: 'string' }, port: { type: 'string' }, strict: { type: 'boolean' }, modern: { type: 'boolean' }, 'no-model-context': { type: 'boolean' }, 'no-open-links': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   });
   if (v.help) { console.error(USAGE); process.exit(0); }
   if (positionals.length !== 1) usageError(USAGE, 'give one song or module, relative to the root');
   const port = v.port === undefined ? 0 : Number(v.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) usageError(USAGE, '--port takes a port number (0 for any free port)');
   try {
-    const h = await startHost({ file: positionals[0], root: v.root ?? process.cwd(), port, strict: Boolean(v.strict), modern: Boolean(v.modern), noModelContext: Boolean(v['no-model-context']), log: (t) => process.stderr.write(t) });
+    const h = await startHost({ file: positionals[0], root: v.root ?? process.cwd(), port, strict: Boolean(v.strict), modern: Boolean(v.modern), noModelContext: Boolean(v['no-model-context']), noOpenLinks: Boolean(v['no-open-links']), log: (t) => process.stderr.write(t) });
     process.stdout.write(`cozy-tracker MCP App test host (${v.strict ? 'strict' : 'normal'} CSP): ${h.url}\n`);
     const stop = () => { h.close().then(() => process.exit(0)); };
     process.on('SIGINT', stop);

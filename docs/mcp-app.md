@@ -22,9 +22,30 @@ record that code ran (frames rendered, clocks advancing, channel levels), not th
 - **Loop pattern** repeats the pattern at the current order. How exactly depends on the
   playback path (below), and the panel says which applies.
 - **M** and **S** in each channel's heading mute and solo it, as in the browser tracker: a solo
-  silences every other channel. Mute and solo stay through Stop, Play, a jump and a reload.
+  silences every other channel. While libopenmpt plays in the panel, a level meter under each
+  channel's name shows its level. Mute and solo stay through Stop, Play, a jump and a reload.
 - **Larger** asks the client for its larger display mode (`fullscreen`), when the client offers
   one; **Back to the chat** returns.
+
+**Themes.** The panel looks like the browser tracker: its navy surfaces, each channel in the
+tracker's colour, and the note, instrument, volume and effect columns in theirs. The light theme
+uses the same hues, darkened until every text colour meets WCAG 2.2 AA (4.5:1). The panel follows
+the client's theme (`hostContext.theme`), or the system's (`prefers-color-scheme`) when the client
+sends none. **Theme** at the foot of the panel sets Auto, Light or Dark. The choice is kept in the
+panel's `localStorage` when the client's sandbox allows it, so later panels use it too; otherwise
+it lasts as long as the panel. The page around the tracker takes the client's own colours, corner
+radius, focus ring and font (its style variables) while the panel shows the client's theme, and
+its own colours when you pick the other one. The grid is set in IBM Plex Mono and the title in
+Archivo, embedded in the page (SIL Open Font License 1.1); a client whose sandbox refuses embedded
+fonts shows its own fonts instead. The diagnostics say which theme is in use, why, whether the
+choice could be stored, and whether the fonts loaded.
+
+**The link.** The panel contains one link, to the project site (tracker.coze.org). A click asks
+the client to open it (`ui/open-link`,
+[specification, "MCP Apps Specific Messages"](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx#mcp-apps-specific-messages));
+if the client refuses, the panel tries a new window, and if the sandbox blocks that too it shows
+the address to copy. The panel never opens any other address, and never one taken from a song or
+a tool result. Nothing is fetched: the click only asks the client.
 
 **Keys** (the grid has focus; everything is also reachable with Tab, and focus is visible):
 
@@ -139,6 +160,8 @@ Other options:
 - `--port <n>` chooses the port.
 - `--modern` talks to the server per request (protocol 2026-07-28) instead of through
   `initialize`.
+- `--no-open-links` neither advertises nor takes `ui/open-link`, so the site link's fallbacks
+  show. Without it, the host lists the links the panel asks it to open, and opens none.
 - `--no-model-context` answers `ui/update-model-context` as an unknown method, as a client
   without it would, so the **Tell the assistant** button appears after a save.
 
@@ -211,10 +234,14 @@ model, and chunks keep every message small, well under the roughly 150,000 chara
 Claude stops passing a tool result inline. A resource is read whole. An edited song goes to the
 server whole, in one call (at most 2,000,000 bytes of JSON).
 
-**The resource.** One HTML document of about 0.89 MB, built by the server from
+**The resource.** One HTML document of about 1.0 MB, built by the server from
 `player/mcp-app/`. It fetches nothing. The libopenmpt AudioWorklet (`player/vendor/chiptune3/`
 and `player/adaptive-sections.js`, unedited) is bundled into one module and embedded as gzip and
-base64; the page carries both licence texts.
+base64; the page carries both licence texts. Also inline, as `data:` URLs: the two fonts
+(`player/mcp-app/fonts/`, copies of the site's `assets/fonts/` files, with their licence texts)
+and the Cozy Tracker mark (`player/mcp-app/mark-64.png`; the specification's default CSP allows
+`data:` images). The theme logic is `player/mcp-app/theme.js` and the site link
+`player/mcp-app/site.js`, both tested headlessly.
 
 The editor is `player/mcp-app/editor.js` over the browser tracker's own files:
 `player/tracker-doc.js` (the document, undo and redo), `player/pattern-grid.js` (the cell text)
@@ -258,6 +285,9 @@ its own, so there is one copy of the rules.
   2026-01-26 specification text does not);
 - `ui/request-display-mode` from the Larger button, and the client's `availableDisplayModes`;
 - the size reported;
+- the theme in use and why, whether the theme choice could be stored, and whether the embedded
+  fonts loaded;
+- what happened to a click on the site link (the client opened it, a window opened, or neither);
 - the channels muted, and the worklet's channel levels over the last second.
 
 ## What the client does not document

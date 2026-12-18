@@ -2,6 +2,8 @@ import { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrderRow, l
 import { createEditor, saveAndTell } from './editor.js';
 import { cellString, EMPTY_CELL } from '../pattern-grid.js';
 import { volDecimal } from '../cell-edit.js';
+import { resolveTheme, createThemeStore, channelCss, THEME_CHOICES } from './theme.js';
+import { openSite, SITE_URL } from './site.js';
 /**
  * The cozy-tracker player panel (an MCP App view): plays a song or a module in the chat, and
  * edits a song JSON. tools/mcp-app.js inlines this file, with bridge.js, editor.js and the
@@ -60,6 +62,8 @@ const CHECKS = [
   ['host.displayMode', 'ui/request-display-mode from the Larger button'],
   ['clipboard', 'copy the diagnostics to the clipboard'],
   ['chat.message', 'ui/message: a message sent to the chat'],
+  ['host.openLink', 'the site link: ui/open-link, then window.open'],
+  ['fonts', 'the embedded fonts (data: URLs) loaded'],
 ];
 for (const [name] of CHECKS) diag.checks.set(name, { status: 'not run', detail: '' });
 
@@ -116,6 +120,8 @@ function diagText() {
     `CSP violations: ${diag.violations.length ? diag.violations.join(' | ') : 'none'}`,
     `playback: ${diag.playback}`,
     `channels muted: ${player.model ? muted().join(', ') || 'none' : '-'}${player.levels ? `; worklet channel peaks over the last second: ${player.levels.peak.map((v) => v.toFixed(2)).join(' ')}` : ''}`,
+    `look: theme ${look.theme} (choice ${themeStore.choice}, host ${ctx.theme ?? '-'}, system ${systemTheme() ?? '-'}); frame ${look.hostMatch ? 'in the host\'s style variables' : 'in the panel\'s own colours'}; theme choice storage: ${themeStore.status}`,
+    `site link: ${look.site ?? 'not used'}`,
     `editing: ${player.editor ? `on (${player.editor.doc.dirty ? 'unsaved edits' : 'no unsaved edits'}, ${player.saves.length} save(s))` : player.model?.edit?.reason ? `read-only: ${player.model.edit.reason}` : 'off'}`,
     '',
     ...CHECKS.map(([name, label]) => { const c = diag.checks.get(name); return `[${c.status.toUpperCase()}] ${label}${c.detail ? `: ${c.detail}` : ''}`; }),
@@ -333,6 +339,7 @@ function onWorkletMessage(m) {
     player.framesSeen++;
     // The peak channel levels libopenmpt reported over the last second: a muted channel reads 0 (diagnostics).
     if (Array.isArray(d.vu)) {
+      player.vu = d.vu;
       const now = performance.now();
       if (!player.levels || now - player.levels.at > 1000) { player.levels = { at: now, peak: d.vu.map(() => 0) }; scheduleDiag(); }
       d.vu.forEach((v, c) => { player.levels.peak[c] = Math.max(player.levels.peak[c] ?? 0, Math.max(v?.left ?? 0, v?.right ?? 0)); });
@@ -371,6 +378,7 @@ const player = {
   view: 0, // the order position shown
   cursor: { row: 0, ch: 0 },
   editor: null, hash: null, saves: [], savedEditor: null, saving: false, conflict: false, compileGen: 0, compileTimer: null, told: null,
+  vu: null, // the worklet's latest channel levels, for the meters in the grid's head
 };
 /** The play generation (bridge.js createGate): Play begins a run; Stop, teardown and another song cancel it. */
 const gate = createGate();
@@ -418,11 +426,12 @@ function showLoopNote() {
   $('loop-note').textContent = text;
   $('loop-note').hidden = !text;
 }
-function setStatus(text) { $('status').textContent = text; }
+function setStatus(text) { const el = $('status'); el.textContent = text; el.title = text; } // two lines show; the title holds the rest
 function setPlayState() {
   $('play').textContent = player.playing ? 'Playing' : 'Play';
   $('play').setAttribute('aria-pressed', String(player.playing));
   $('stop').disabled = !player.playing;
+  if (!player.playing) clearLevels();
 }
 
 // ---- opening a file ----------------------------------------------------------------------------
@@ -510,6 +519,7 @@ function renderOrders() {
   });
   player.shownOrder = -1;
   markOrder();
+  markLoop();
 }
 
 function markOrder() {
@@ -520,6 +530,12 @@ function markOrder() {
   b?.classList.add('now');
   b?.setAttribute('aria-current', 'true');
   player.shownOrder = at;
+}
+
+/** The looped order's chip carries a loop mark (styling only). */
+function markLoop() {
+  for (const b of document.querySelectorAll('.order.looped')) b.classList.remove('looped');
+  if (player.loop !== null) document.querySelector(`.order[data-order="${player.loop}"]`)?.classList.add('looped');
 }
 
 function patternRows(p) {
@@ -550,6 +566,22 @@ function jsonCell(ev) {
   return [c.slice(0, 3), c.slice(4, 6), vol === '..' ? '...' : volDecimal(vol), c.slice(10, 13)].join(' ');
 }
 const isEmptyCell = (c) => /^\.{3}/.test(c) && !/[^.\s]/.test(c);
+const CELL_PARTS = ['n', 'i', 'v', 'f']; // note, instrument, volume, effect: view.css colours each
+/** A cell's text, its four fields in spans of their own for the column colours (the text stays the same). */
+function fillCell(td, text) {
+  const parts = text.split(' ');
+  td.textContent = '';
+  if (parts.length !== 4 || isEmptyCell(text)) { td.textContent = text; return; }
+  parts.forEach((part, i) => {
+    if (i) td.append(' ');
+    const s = document.createElement('span');
+    s.className = /^\.+$/.test(part) ? 'z' : CELL_PARTS[i];
+    s.textContent = part;
+    td.append(s);
+  });
+}
+/** Beat and bar rows: the song format has no rows-per-beat, so the browser tracker's 4 and 16. */
+const BEAT_ROWS = 4, BAR_ROWS = 16;
 
 // ---- the grid ----------------------------------------------------------------------------------
 
@@ -601,12 +633,13 @@ async function showPattern(p) {
   rows.forEach((cells, r) => {
     const tr = body.insertRow();
     tr.setAttribute('role', 'row');
+    if (r % BAR_ROWS === 0) tr.className = 'bar'; else if (r % BEAT_ROWS === 0) tr.className = 'beat';
     const th = document.createElement('th'); th.setAttribute('role', 'rowheader'); th.textContent = hex2(r); th.dataset.row = String(r);
     th.title = `Play from row ${r}`; tr.append(th);
     cells.forEach((c, ch) => {
       const td = tr.insertCell();
       td.setAttribute('role', 'gridcell');
-      td.textContent = c;
+      fillCell(td, c);
       td.id = `cell-${r}-${ch}`;
       td.dataset.row = String(r); td.dataset.ch = String(ch);
       if (isEmptyCell(c)) td.className = 'empty';
@@ -631,6 +664,7 @@ function syncChannelHeads() {
     m.setAttribute('aria-pressed', String(!!player.mute[c])); m.setAttribute('aria-label', `Mute ${name}`); m.title = `Mute ${name}`;
     s.setAttribute('aria-pressed', String(player.solo === c)); s.setAttribute('aria-label', `Solo ${name}`); s.title = `Solo ${name}`;
   }
+  gridStyle();
 }
 
 function placeCursor() {
@@ -713,6 +747,7 @@ function paint() {
     if (player.shownPattern !== pos.pattern) { showPattern(pos.pattern); syncEditBar(); return; }
   }
   if (player.playing) highlightRow(player.shownPattern === pos.pattern ? pos.row : -1);
+  paintLevels();
 }
 
 // ---- playback ----------------------------------------------------------------------------------
@@ -972,6 +1007,7 @@ function setLoop(order) {
   $('loop').setAttribute('aria-pressed', String(order !== null));
   $('loop').textContent = order === null ? 'Loop pattern' : `Loop order ${order}`;
   showLoopNote();
+  markLoop();
   if (player.playing && player.mode === 'pcm-webaudio' && player.source) {
     const span = spanFor(order);
     player.span = span;
@@ -1029,6 +1065,8 @@ function syncEditBar() {
   const doc = ed.doc;
   $('edit').setAttribute('aria-pressed', String(ed.state.editMode));
   $('edit').textContent = ed.state.editMode ? 'Edit: on' : 'Edit: off';
+  $('edit-bar').classList.toggle('on', ed.state.editMode);
+  $('grid').classList.toggle('editing', ed.state.editMode);
   $('octave').textContent = `octave ${ed.state.octave}`;
   $('undo').disabled = !doc.canUndo;
   $('redo').disabled = !doc.canRedo;
@@ -1058,7 +1096,7 @@ function onDocChange(change) {
       const td = $(`cell-${change.row}-${change.channel}`);
       if (td) {
         const text = jsonCell(ed.doc.json.patterns[change.pattern]?.channels?.[change.channel]?.[String(change.row)]);
-        td.textContent = text;
+        fillCell(td, text);
         td.className = isEmptyCell(text) ? 'empty' : '';
         if (change.row === player.cursor.row && change.channel === player.cursor.ch) td.classList.add('cursor');
       }
@@ -1222,14 +1260,107 @@ async function reloadFromDisk() {
   } catch (e) { setStatus(`Could not reload: ${errText(e)}`); }
 }
 
+// ---- the look: theme, channel colours, level meters, fonts, the site link -----------------------
+
+const themeStore = createThemeStore(() => window.localStorage);
+const look = { theme: null, hostMatch: false, site: null };
+const media = (q) => (typeof matchMedia === 'function' ? matchMedia(q) : null);
+const systemQuery = media('(prefers-color-scheme: dark)');
+const reducedMotion = media('(prefers-reduced-motion: reduce)');
+const systemTheme = () => (systemQuery ? (systemQuery.matches ? 'dark' : 'light') : null);
+
+/** The theme: the person's choice, else the host's, else the system's (theme.js resolveTheme). */
+function applyTheme() {
+  const host = bridge?.state.hostContext?.theme;
+  const theme = resolveTheme({ choice: themeStore.choice, host, system: systemTheme() });
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.style.colorScheme = theme;
+  // The frame takes the host's style variables only while it shows the host's own theme (view.css).
+  look.hostMatch = host === theme;
+  if (look.hostMatch) root.dataset.hostMatch = ''; else delete root.dataset.hostMatch;
+  if (look.theme !== theme) { look.theme = theme; gridStyle(); }
+  for (const c of THEME_CHOICES) { const r = $(`theme-${c}`); if (r) r.checked = themeStore.choice === c; }
+  scheduleDiag();
+}
+
+let gridCss = null, gridCssText = '';
+/** The channel colours for this theme and the muted columns dimmed, in one style element the view owns. */
+function gridStyle() {
+  if (!gridCss) { gridCss = document.createElement('style'); gridCss.id = 'grid-css'; document.head.append(gridCss); }
+  const n = player.model ? channelCount() : 0;
+  const off = player.model ? muted() : [];
+  const text = `${channelCss(n, look.theme ?? 'dark')}\n${off.map((c) => `#grid td[data-ch="${c}"] span{opacity:.45}`).join('\n')}`;
+  if (text !== gridCssText) { gridCssText = text; gridCss.textContent = text; }
+}
+
+let levelsAt = 0, levelsShown = false;
+/** The level meters in the grid's head, from the worklet's channel levels (about 4 a second with reduced motion). */
+function paintLevels() {
+  if (player.mode !== 'worklet' || !player.playing || !player.vu) return;
+  const now = performance.now();
+  if (reducedMotion?.matches && now - levelsAt < 250) return;
+  levelsAt = now;
+  for (const th of document.querySelectorAll('#grid thead th[data-ch]')) {
+    const v = player.vu[Number(th.dataset.ch)];
+    th.style.setProperty('--lvl', v ? Math.min(1, ((v.left ?? 0) + (v.right ?? 0)) / 1.6).toFixed(3) : '0');
+  }
+  levelsShown = true;
+}
+function clearLevels() {
+  player.vu = null;
+  if (!levelsShown) return;
+  levelsShown = false;
+  for (const th of document.querySelectorAll('#grid thead th[data-ch]')) th.style.removeProperty('--lvl');
+}
+
+/** Whether the embedded fonts loaded: a CSP without font-src for data: (the specification's default) refuses them. */
+async function checkFonts() {
+  await measure('fonts', async () => {
+    if (!document.fonts?.load) throw new Error('no document.fonts');
+    const faces = ['400 12px "Cozy Plex Mono"', '600 12px "Cozy Plex Mono"', '700 16px "Cozy Archivo"'];
+    const got = await Promise.all(faces.map((f) => withTimeout(document.fonts.load(f), 3000, f).then((l) => l.length > 0, () => false)));
+    const n = got.filter(Boolean).length;
+    if (n < faces.length) throw new Error(`${n} of ${faces.length} faces loaded (the CSP refuses data: fonts here); the fallback fonts show`);
+    return 'IBM Plex Mono 400 and 600, Archivo 700';
+  }).catch(() => {});
+}
+
+/**
+ * The site link: the host opens it (ui/open-link), else a window of the panel's own, else the
+ * address shows to copy (site.js openSite: one fixed URL, never one from a song or a tool).
+ */
+async function onSiteClick(e) {
+  e.preventDefault();
+  const advertised = !!bridge?.state.hostCapabilities?.openLinks;
+  let result = null;
+  await measure('host.openLink', async () => {
+    result = await openSite({ request: bridge?.state.initialized ? bridge.request : null, openWindow: typeof window.open === 'function' ? (u, t) => window.open(u, t) : null, advertised });
+    const by = result.via === 'host' ? 'opened by the host (ui/open-link)' : result.via === 'window' ? 'opened by window.open (the sandbox allows popups)' : 'not opened: the address is shown to copy';
+    look.site = `${by}; ui/open-link: ${result.host}${advertised ? '' : ' (openLinks not advertised)'}; window.open: ${result.window ?? 'not tried'}`
+      + `${result.window ? ' (script cannot read the sandbox flags: window.open\'s answer is the only sign of allow-popups)' : ''}`;
+    if (!result.via) throw new Error(look.site);
+    return look.site;
+  }).catch(() => {});
+  const copy = $('site-copy');
+  copy.textContent = '';
+  copy.hidden = !!result?.via;
+  if (!result?.via) {
+    const url = document.createElement('span');
+    url.className = 'url';
+    url.textContent = SITE_URL;
+    copy.append('Not opened here; copy ', url);
+  }
+}
+
 // ---- host context: theme, styles, size, display mode -------------------------------------------
 
 function applyContext() {
   const ctx = bridge.state.hostContext ?? {};
   const root = document.documentElement;
-  if (ctx.theme === 'light' || ctx.theme === 'dark') { root.dataset.theme = ctx.theme; root.style.colorScheme = ctx.theme; }
   const vars = ctx.styles?.variables;
   if (vars && typeof vars === 'object') for (const [k, v] of Object.entries(vars)) if (/^--[\w-]+$/.test(k) && typeof v === 'string') root.style.setProperty(k, v);
+  applyTheme();
   const full = ctx.displayMode === 'fullscreen';
   document.body.classList.toggle('full', full);
   const canFull = Array.isArray(ctx.availableDisplayModes) && ctx.availableDisplayModes.includes('fullscreen');
@@ -1376,7 +1507,14 @@ async function main() {
   $('loop').addEventListener('click', () => toggleLoop());
   $('follow').addEventListener('click', () => setFollow(!player.follow));
   $('expand').addEventListener('click', () => toggleDisplayMode());
+  for (const c of THEME_CHOICES) $(`theme-${c}`).addEventListener('change', (e) => { if (e.target.checked) { themeStore.save(c); applyTheme(); } });
+  systemQuery?.addEventListener?.('change', () => applyTheme());
+  themeStore.load();
+  applyTheme();
+  $('site').addEventListener('click', (e) => { onSiteClick(e); });
+  $('volume').style.setProperty('--v', `${$('volume').value}%`);
   $('volume').addEventListener('input', () => {
+    $('volume').style.setProperty('--v', `${$('volume').value}%`);
     if (player.gain) player.gain.gain.value = volumeGain();
     if (player.audio) player.audio.volume = volumeGain();
     $('volume-out').textContent = `${$('volume').value}%`;
@@ -1410,6 +1548,7 @@ async function main() {
   scheduleDiag();
 
   const probes = staticProbes();
+  checkFonts();
   if (window.parent === window) {
     setStatus('Not inside a host: open this through an MCP client that shows app panels.');
     diag.notes.push('no parent window: not framed by a host');

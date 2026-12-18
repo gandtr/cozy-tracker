@@ -22,6 +22,11 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
   through `ui/update-model-context` that the file changed. Diagnostics measure what the host
   allows. A local test host comes with it: `node tools/mcp-app-host.js`. See
   [docs/mcp-app.md](docs/mcp-app.md).
+- The player panel in the browser tracker's look, in a dark and a light theme (WCAG 2.2 AA text in
+  both): it follows the chat client's theme, with Auto, Light and Dark to choose from; the grid
+  shows the column colours, beat rows, the playing row, the cursor and edit cursor, and channel
+  level meters. The panel shows the Cozy Tracker mark and one link to tracker.coze.org, which the
+  client opens on a click (`ui/open-link`).
 - The plugin as a skills-only package for OpenAI's plugin directory: `node tools/pack-plugin.js
   openai [--out <file>] [--check]` writes a deterministic ZIP (one top-level folder; the Agent
   Plugins manifest made from `.codex-plugin/plugin.json`, the one source of the listing; the

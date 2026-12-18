@@ -158,21 +158,60 @@ let htmlCache = null;
  */
 export function viewLibrary() {
   const bridge = read('player/mcp-app/bridge.js').replace(/^export /gm, '');
-  return `${bridge}\n${[...SHARED_VIEW_FILES, 'player/mcp-app/editor.js'].map(scoped).join('\n')}`;
+  return `${bridge}\n${[...SHARED_VIEW_FILES, ...PANEL_FILES].map(scoped).join('\n')}`;
+}
+
+/** The panel's own files after the tracker's: the editor, the theme logic and the site link. */
+export const PANEL_FILES = ['player/mcp-app/editor.js', 'player/mcp-app/theme.js', 'player/mcp-app/site.js'];
+
+/**
+ * The type the panel embeds: copies of the site's self-hosted WOFF2 files (assets/fonts, SIL OFL
+ * 1.1, byte for byte: a test checks) kept beside the panel in player/mcp-app/fonts, because the
+ * package ships player/ and not the site's assets/. They go in as data: URLs, under names of
+ * their own so a copy installed on the machine is not taken instead. IBM Plex Mono (400, 600)
+ * sets the grid, the readouts and the order list; Archivo 700 the title. Text uses the host's
+ * font (`--font-sans`), so the panel reads as part of the chat. A sandbox whose CSP has no
+ * `font-src` for data: (the specification's default has none) refuses them and the fallbacks
+ * apply; the diagnostics say which happened.
+ */
+export const EMBEDDED_FONTS = [
+  { family: 'Cozy Plex Mono', weight: 400, file: 'player/mcp-app/fonts/ibm-plex-mono-latin-400.woff2', licence: 'player/mcp-app/fonts/OFL-IBMPlexMono.txt' },
+  { family: 'Cozy Plex Mono', weight: 600, file: 'player/mcp-app/fonts/ibm-plex-mono-latin-600.woff2', licence: 'player/mcp-app/fonts/OFL-IBMPlexMono.txt' },
+  { family: 'Cozy Archivo', weight: 700, file: 'player/mcp-app/fonts/archivo-latin-700.woff2', licence: 'player/mcp-app/fonts/OFL-Archivo.txt' },
+];
+const fontFaces = () => EMBEDDED_FONTS.map((f) => `@font-face { font-family: "${f.family}"; font-style: normal; font-weight: ${f.weight}; font-display: swap; `
+  + `src: url("data:font/woff2;base64,${fs.readFileSync(path.join(PACKAGE_ROOT, f.file)).toString('base64')}") format("woff2"); }`).join('\n');
+
+/** The Cozy Tracker mark (assets/icon-tracker.png at 64 px, for 28 px at 2x) as a data: URL: img-src allows data: in the specification's default CSP. */
+const markUrl = () => `data:image/png;base64,${fs.readFileSync(path.join(PACKAGE_ROOT, 'player/mcp-app/mark-64.png')).toString('base64')}`;
+
+/** The one URL the panel links to (player/mcp-app/site.js SITE_URL; tests check the page names no other). */
+export function siteLink() {
+  const text = read('player/mcp-app/site.js');
+  const url = text.match(/^export const SITE_URL = '([^']+)';$/m)?.[1];
+  const label = text.match(/^export const SITE_LABEL = '([^']+)';$/m)?.[1];
+  if (!url || !label) throw new Error('player/mcp-app/site.js must export SITE_URL and SITE_LABEL as string constants');
+  return { url, label };
 }
 
 export function playerHtml() {
   if (htmlCache) return htmlCache;
   const view = read('player/mcp-app/view.js').replace(/^import [^\n]*\n/gm, '');
-  const licences = ['player/vendor/chiptune3/LICENSE', 'player/vendor/chiptune3/OPENMPT-LICENSE.txt']
+  const fontLicences = [...new Set(EMBEDDED_FONTS.map((f) => f.licence))];
+  const licences = ['player/vendor/chiptune3/LICENSE', 'player/vendor/chiptune3/OPENMPT-LICENSE.txt', ...fontLicences]
     .map((rel) => `<h3>${rel}</h3><pre>${escapeHtml(read(rel))}</pre>`).join('\n');
+  const site = siteLink();
   const parts = {
+    '/*@FONTS@*/': fontFaces(),
     '/*@CSS@*/': read('player/mcp-app/view.css'),
     '/*@SCRIPT@*/': `${viewLibrary()}\n${view}`,
     // gzip, then base64: 0.7 MB instead of 1.5 MB of JavaScript (whose embedded binary would triple as JSON);
     // the view inflates it with DecompressionStream. mtime 0 in the header keeps the document the same on every build.
     '@WORKLET_GZ_BASE64@': zlib.gzipSync(Buffer.from(workletBundle(), 'utf8'), { level: 9 }).toString('base64'),
     '@LICENCES@': licences,
+    '@LOGO@': markUrl(),
+    '@SITE_URL@': escapeHtml(site.url),
+    '@SITE_LABEL@': escapeHtml(site.label),
   };
   let html = read('player/mcp-app/view.template.html');
   for (const [mark, text] of Object.entries(parts)) {
