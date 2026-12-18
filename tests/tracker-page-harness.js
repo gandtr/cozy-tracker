@@ -54,8 +54,15 @@ const moduleMeta = { title: 'Module', tracker: 'Impulse Tracker', song: { channe
 // Module conversions run handleConvertMessage in this realm, as the worker would, after a task;
 // holdConversions(true) keeps each one pending until its release(). `conversions` lists them
 // ({ options, cancelled, release }).
+// preview: the page as cozy-preview serves it (the <meta name="cozy-preview"> it adds). handler(url,
+// init): answers a fetch before the routes (a Response, or nothing to fall through); every fetch is
+// recorded with its init in `requests`. promptAnswer: what prompt() returns (a string, null, or a
+// function of the message and default); `prompts` lists { text, value }. setHidden(on) sets
+// document.hidden.
 export function trackerPage({ confirmAnswer = true, search = '', routes: initialRoutes = {}, jsonLimit = MAX_SONG_JSON_BYTES,
-  moduleLimit = MAX_MODULE_BYTES, policy, spyStringify = false, modulePatterns = false, engineMeta } = {}) {
+  moduleLimit = MAX_MODULE_BYTES, policy, spyStringify = false, modulePatterns = false, engineMeta,
+  preview = false, handler, promptAnswer = null } = {}) {
+  const requests = [], prompts = [];
   const elements = new Map(), listeners = new Map(), engines = [], confirms = [], downloads = [], fetched = [], sources = [];
   const sampleRequests = [], stringified = [], conversions = [];
   const drawn = [], replaced = [];
@@ -113,6 +120,11 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   const pageEl = (id) => { if (!elements.has(id)) elements.set(id, new Node()); return elements.get(id); };
   const body = new Node('body');
   const doc = { getElementById: pageEl, createElement: (tag) => new Node(tag), body, documentElement: new Node('html'), activeElement: body };
+  if (preview) {
+    const meta = new Node('meta');
+    meta.setAttribute('name', 'cozy-preview'); meta.setAttribute('content', '/__cozy/hello'); meta.setAttribute('data-prefix', '/project/');
+    doc.querySelector = (sel) => (sel === 'meta[name="cozy-preview"]' ? meta : null);
+  }
   pageEl('url').value = '../songs/lantern_walk.json'; // the song box's value in the markup
   const $ = (id) => pageEl('tracker').parts?.get(id) ?? pageEl(id); // tracker parts, else the page's own
   class Engine {
@@ -155,8 +167,11 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     setTempo(v) { this.calls.push(['tempo', v]); }
     setPitch(v) { this.calls.push(['pitch', v]); }
   }
-  const fetch = async (url) => {
+  const fetch = async (url, init) => {
     fetched.push(url);
+    requests.push({ url: String(url), init });
+    const answer = await handler?.(String(url), init);
+    if (answer) return answer;
     if (url.startsWith('http://localhost/sid/')) // the SID driver, as the site serves it
       return { ok: true, status: 200, text: async () => fs.readFileSync(new URL('../sid/' + url.slice(21), import.meta.url), 'utf8') };
     const route = routes.get(url);
@@ -226,6 +241,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; }, cancelAnimationFrame() {}, devicePixelRatio: 1,
     setTimeout: (fn) => { timers.set(nextTimer, fn); return nextTimer++; }, clearTimeout: (id) => { timers.delete(id); },
     confirm: (text) => { confirms.push(text); return confirmAnswer; },
+    prompt: (text, value) => { prompts.push({ text, value }); return typeof promptAnswer === 'function' ? promptAnswer(text, value) : promptAnswer; },
     fetch, URL: class extends URL { static createObjectURL(blob) { lastBlob = blob; return 'blob:test'; } static revokeObjectURL() {} },
     URLSearchParams, Blob, TextDecoder, TextEncoder, console, queueMicrotask, structuredClone,
   });
@@ -262,5 +278,6 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   return { drawn, replaced, frame, tracker: page.tracker, state, $, key, document: doc, mousedown, windowEvent, engines, serve, load, play, settled, confirms, downloads, mount, fetched,
     runTimers, sources, sampleRequests, stringified, holdSamples: (on) => { holdSamples = on; },
     conversions, holdConversions: (on) => { holdConversions = on; },
-    compileRequests, holdCompiles: (on) => { holdCompiles = on; } };
+    compileRequests, holdCompiles: (on) => { holdCompiles = on; },
+    requests, prompts, setHidden: (on) => { doc.hidden = on; } };
 }

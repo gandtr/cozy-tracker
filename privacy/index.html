@@ -99,8 +99,9 @@
       <li>The MCP server reads and writes files only inside the project directory it is started
       for. It refuses paths that lead out of that directory, and it listens on no port: it talks
       to the assistant that started it through that program's standard input and output.</li>
-      <li>The optional preview server, <code>tools/serve.py</code>, listens on your own computer
-      (localhost) only.</li>
+      <li>The optional preview server <code>cozy-preview</code> listens on your own computer
+      (127.0.0.1) only, and <code>tools/serve.py</code> listens on localhost unless you tell it
+      to share on a network. Neither sends anything anywhere.</li>
     </ul>
     <p>What you do with the results is between you and the assistant you use. An AI assistant
     sends what its tools return, such as a song, a lint report or render measurements, to its

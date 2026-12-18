@@ -96,6 +96,22 @@ a measurement as a listening result. When the user should listen, say what to li
 loop seam, the transitions, the change you made. With a shell and a cozy-tracker checkout,
 `node tools/listen.js review` prepares short excerpts for them; the server does not offer it.
 
+## Let the user hear it
+
+After a song builds, offer the preview: a local page with the browser tracker where the user can
+play the song, step through its patterns and orders, mute tracks, edit cells and save the song
+back to its file. Start it only when the user wants it:
+
+- With a shell, from the project directory, in the background:
+  `node "${CLAUDE_PLUGIN_ROOT}/tools/preview.js" <song.json or module>` (where that variable is
+  not filled in, use the plugin's folder, the root of the cozy-tracker repository; installed from
+  npm, the command is `cozy-preview <song>`).
+- It prints one line with a URL that carries a one-time token. Give the user that URL. It listens
+  on 127.0.0.1 only and sends nothing anywhere. Stop the process you started when the user is done.
+- A song saved from the page changed on disk: read it again before you revise it. A song with a
+  generator is not saved over; the page says to edit the generator.
+- Say plainly that you still have not heard anything: the preview lets the user listen, not you.
+
 ## What to report
 
 - What you wrote or changed, and where: the song, its generator, the built files.

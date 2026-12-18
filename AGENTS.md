@@ -41,6 +41,7 @@ node tools/sound-library.js --audition <preset>  # → build/audition/<preset>.i
 node tools/mcp-server.js --root .                # these tools for an AI assistant over MCP (docs/mcp.md)
 claude plugin validate .                         # the repository as a plugin: .claude-plugin/, skills/ (docs/plugin.md)
 python3 tools/serve.py 8123                      # local pages: /, /listen/, /player/
+node tools/preview.js songs/<name>.json          # the tracker on a project, to listen, edit and save (docs/preview.md)
 ```
 
 A tool exits non-zero, with a message, on arguments it does not take. The converters refuse to
