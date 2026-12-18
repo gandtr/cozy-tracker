@@ -99,8 +99,8 @@ guides and this loop.
 | Format errors by path; fix every one first | `validate_song` | `cozy-lint <song.json>` (it validates first) |
 | Read every warning: clashes, too many voices, echo overlaps, effects not simulated | `lint_song` | `cozy-lint <song.json>` (`--strict` fails on warnings, `--json` for a report) |
 | Build | `build_song` (`format`: `it`, `mod`, `sid` or `midi`) | `cozy-json2it`, `cozy-json2mod` then `cozy-mod-check <file.mod>`, `cozy-json2sid`, `cozy-json2midi`, each `<song.json> [out]` |
-| Render and measure | `render_song` (`solo`, `mute`); `render_wav` writes the WAV | `cozy-render build/<name>.it --stats-only` (`--solo 0,3`, `--mute 2`; give a WAV path to write one) |
-| See what was written | `analyze_module` with `pattern` | `cozy-analyze build/<name>.it --pattern N` |
+| Render and measure | `render_song` (`solo`, `mute`); `render_wav` writes the WAV | `cozy-render <the module this build wrote> --stats-only` (`--solo 0,3`, `--mute 2`; give a WAV path to write one) |
+| See what was written | `analyze_module` with `pattern` | `cozy-analyze <the module this build wrote> --pattern N` |
 | An adaptive song | `check_adaptive` (`max_wait`, `via`) | `cozy-adaptive-check <song.json>` (`--max-wait <s>`, `--via <section>`) |
 | After a revision | `diff_songs` | `cozy-diff old.json new.json` |
 | Cues that play in one game | `compare_loudness` | `cozy-loudness a.it b.it` (`--target <LUFS>`) |
@@ -111,6 +111,12 @@ tools are `node <plugin folder>/tools/<file>.js`: `lint.js`, `json2it.js`, `json
 `mod-check.js`, `json2sid.js`, `json2midi.js`, `render.js`, `analyze.js`, `adaptive-check.js`,
 `song-diff.js`, `loudness.js`, `listen.js` and `it2json.js`. Outputs default to `build/` under the
 directory you run them in.
+
+In mode B, render and analyze the file the build step just wrote, by the path the converter
+printed: `build/<name>.it` after `cozy-json2it`, `build/<name>.mod` after `cozy-json2mod`. Never
+measure a module left over from an earlier build: it is not this song. `cozy-render` does not
+read MIDI files. To measure a song you exported as MIDI, also build its `.it` from the same JSON
+and render that, and say that the numbers are the module's, not the MIDI file's.
 
 What to look for:
 
