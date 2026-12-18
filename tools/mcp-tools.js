@@ -20,9 +20,10 @@ import { outputClash } from './cli.js';
 import { PRESETS } from './synth-presets.js';
 import { GROUPS, modeOf, presetSample } from './sound-library.js';
 import {
-  ToolError, MODULE_EXTS, kindOf, resolvePath, vetInput, sidecarOf, inlineSong, songSampleInputs, requireExt, runTool, childJson,
-  staging, writeOut, boundResult,
+  ToolError, kindOf, resolvePath, vetInput, sidecarOf, inlineSong, songSampleInputs, requireExt, requireSongPath, runTool, childJson,
+  staging, writeOut, rollback,
 } from './mcp-workspace.js';
+import { songFileKind } from './listen-core.js';
 
 /** The sentence every result that describes audio ends with. */
 export const AUDIO_NOTE = 'These are measurements from a render: nothing was listened to.';
@@ -46,8 +47,9 @@ const output = (properties, required = []) => ({
   type: 'object',
   properties: {
     ...properties,
-    truncated: bool('Present and true when the result was too large to return whole: long lists are cut to their first items.'),
-    fullReport: str('For a tool that writes: the workspace-relative path of the JSON file holding the full result, when truncated.'),
+    truncated: bool('Present and true when the result was too large to return whole: long lists are cut to their first items, and when that is not enough only the required properties are kept.'),
+    omitted: { type: 'object', description: 'When truncated: for each list that was cut, by its JSON pointer, how many items were left out ("removed" for a property dropped whole).' },
+    fullReport: str('For a tool that writes: the workspace-relative path of the JSON file holding the full result, when truncated. The name depends on the call\'s arguments, so the same call rewrites the same file.'),
   },
   required,
 });
@@ -58,12 +60,16 @@ const CHANNELS = arr(int('A zero-based channel number.', { minimum: 0, maximum: 
 
 const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 // Every tool that writes can replace a file (a build output, or a song when asked to), so all of them are destructive.
+// They are idempotent: the same call writes the same files again, its full report (when too large) included.
 const WRITES = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 
 // ---- shared steps -----------------------------------------------------------------------------
 
 const rel = (ctx, abs) => path.relative(ctx.root, abs).split(path.sep).join('/');
-const run = (ctx, script, args) => runTool(script, args, { cwd: ctx.root, timeoutMs: ctx.timeoutMs, signal: ctx.signal, limits: ctx.limits });
+/** A child of this call, with what is left of the call's wall clock. */
+const run = (ctx, script, args) => runTool(script, args, { cwd: ctx.root, timeoutMs: ctx.clock.left(), limitMs: ctx.timeoutMs, signal: ctx.signal, limits: ctx.limits });
+/** A worker's own deadline: what is left of the call, less a margin to report in (at least 500 ms, so a call near its end is stopped by the clock). */
+const workerDeadline = (ctx) => Math.max(500, ctx.clock.left() - 2000);
 /** What a child printed, with absolute paths given back as workspace paths (`swap`: extra [from, to] pairs). */
 const printed = (ctx, r, swap = []) => {
   let text = `${r.stdout}${r.stderr}`.trim();
@@ -92,18 +98,48 @@ function refuseExisting(dest, overwrite, what) {
   if (!overwrite && fs.existsSync(dest.abs)) throw new ToolError(`not ${what}: ${dest.rel} exists; pass overwrite: true to replace it`);
 }
 
+/** A song destination that a generator (<name>.gen.js beside it) owns is never written: save_song and import_module alike. */
+function refuseGenerated(ctx, dest, what) {
+  const gen = dest.abs.replace(/\.json$/i, '.gen.js');
+  let generated = false;
+  try { fs.lstatSync(gen); generated = true; } catch { /* no generator */ }
+  if (generated) throw new ToolError(`not ${what}: ${rel(ctx, gen)} generates ${dest.rel}; edit the generator and run it, or write to another path`);
+}
+
 function clash(inputs, outputs) {
   const why = outputClash(inputs, outputs);
   if (why) throw new ToolError(why);
 }
 
-/** Bound the structured result and say so in the text when it was cut. */
-function finish(ctx, tool, text, structured) {
-  const b = boundResult(ctx.root, tool, structured, ctx.limits, { writeFile: !ctx.readOnly });
-  if (!b.cut) return { text, structured };
-  const why = b.file ? `the full result is in ${b.file}` : 'long lists were cut to their first items (this tool writes no files; narrow the request, or run the command-line tool for everything)';
-  return { text: `${text}\n\nThe result was too large to return whole: ${why}.`, structured: b.structured };
+/**
+ * Publish a call's outputs, in order: steps of { rel, from (a staged file) or data, exclusive, label }.
+ * The call's deadline is checked before each file. When it has passed, or a write fails, the files
+ * this call created and still owns are removed (rollback) and the call fails saying what is where:
+ * files another call replaced since are left in place, and files that were replaced (not created)
+ * by this call cannot be undone. Returns the files written.
+ */
+function publish(ctx, steps) {
+  const created = [], files = [];
+  for (const st of steps) {
+    try {
+      if (ctx.clock.expired()) throw new ToolError(ctx.clock.message);
+      files.push(writeOut(ctx.root, st.rel, st.data ?? null, { from: st.from ?? null, exclusive: Boolean(st.exclusive), label: st.label ?? 'output', created }));
+    } catch (e) {
+      const { removed, left } = rollback(created);
+      const replaced = files.map((f) => f.path).filter((p) => !created.some((c) => c.rel === p));
+      const said = [
+        removed.length ? `removed what this call had created (${removed.join(', ')})` : '',
+        left.length ? `left in place, since another call replaced them: ${left.join(', ')}` : '',
+        replaced.length ? `already replaced before it stopped: ${replaced.join(', ')}` : '',
+      ].filter(Boolean);
+      throw new ToolError(`${e.message}${/\.$/.test(e.message) ? '' : '.'} ${said.length ? `${said.join('; ')}.` : 'Nothing was written.'}`);
+    }
+  }
+  return files;
 }
+
+/** A tool's result. tools/mcp-core.js bounds every result by one rule (mcp-workspace.js boundResult). */
+const reply = (text, structured) => ({ text, structured });
 
 const withNote = (text, note) => `${text.trimEnd()}\n${note}`;
 
@@ -145,7 +181,7 @@ const validate_song = {
       }
     }
     const text = errors.length ? `${source}: ${errors.length} error(s)\n${errors.map((e) => `  ${e}`).join('\n')}` : `${source}: valid ${sid ? 'SID ' : ''}song`;
-    return finish(ctx, 'validate_song', text, { source, kind: sid ? 'sid' : 'it', valid: !errors.length, errors });
+    return reply(text, { source, kind: sid ? 'sid' : 'it', valid: !errors.length, errors });
   },
 };
 
@@ -153,8 +189,8 @@ const read_song = {
   name: 'read_song',
   title: 'Read a song',
   description: 'Return the JSON of a song file in the workspace, for an assistant that has no file tools of its own: use it before '
-    + 'revising a song, then write the revision with save_song. Songs larger than the inline limit are refused (read them with '
-    + 'your own file tools). Also says whether a generator (<name>.gen.js) is beside it: such a song is authored in its '
+    + 'revising a song, then write the revision with save_song. A song whose JSON is larger than the limit of one result (48 KiB) '
+    + 'is refused with its size: read it with your own file tools, or summarise it with lint_song, diff_songs or analyze_module. Also says whether a generator (<name>.gen.js) is beside it: such a song is authored in its '
     + 'generator, not in the JSON. Reads only.',
   inputSchema: input({ path: str(SONG_PATH) }, ['path']),
   outputSchema: output({ path: str('The song read.'), song: { type: 'object', description: 'The song JSON.' },
@@ -162,12 +198,18 @@ const read_song = {
   annotations: { title: 'Read a song', ...RO },
   async run(a, ctx) {
     const f = songOnly(ctx, a.path);
-    const song = inlineSong(f.song, ctx.limits);
+    const song = f.song;
+    if (song === null || typeof song !== 'object' || Array.isArray(song)) throw new ToolError(`${f.rel}: a song is a JSON object`);
     const gen = f.abs.replace(/\.json$/i, '.gen.js');
     const generator = fs.existsSync(gen) ? rel(ctx, gen) : null; // its existence only: nothing is read from it
-    const text = JSON.stringify(song, null, 1);
-    if (Buffer.byteLength(text) > ctx.limits.maxInlineResultBytes * 8) throw new ToolError(`${f.rel} is too large to return inline; read it with your own file tools`);
-    return { text: `${f.rel}${generator ? ` (generated by ${generator}: edit the generator, not this JSON)` : ''}:\n${text}`, structured: { path: f.rel, song, generator } };
+    const structured = { path: f.rel, song, generator };
+    // Returned whole or not at all: a cut song would read as a different song.
+    const bytes = Buffer.byteLength(JSON.stringify(structured));
+    if (bytes > ctx.limits.maxInlineResultBytes)
+      throw new ToolError(`${f.rel} is ${bytes} bytes as a result, over the ${ctx.limits.maxInlineResultBytes}-byte limit of one result, so it is not returned. `
+        + 'Read it with your own file tools, or summarise it with lint_song, diff_songs, or build_song then analyze_module.');
+    // The song itself is in the structured result and in the JSON text block after this one.
+    return { text: `${f.rel}${generator ? ` (generated by ${generator}: edit the generator, not this JSON)` : ''}: ${Buffer.byteLength(JSON.stringify(song))} bytes of song JSON, given whole as \`song\` in the JSON that follows.`, structured };
   },
 };
 
@@ -212,7 +254,7 @@ const lint_song = {
     for (const n of structured.limitations) lines.push(`  PARTIAL: ${n}`);
     if (!structured.errors.length) lines.push(`${s.rel}: ${structured.warnings.length} warning(s), ${structured.metrics.seconds}s source timeline${structured.limitations.length ? ' (partial simulation)' : ''}`);
     lines.push(LINT_NOTE);
-    return finish(ctx, 'lint_song', lines.join('\n'), structured);
+    return reply(lines.join('\n'), structured);
   },
 };
 
@@ -220,12 +262,13 @@ const save_song = {
   name: 'save_song',
   title: 'Save a song',
   description: 'Validate a song and write it as a JSON file in the workspace, for an assistant that has no file tools of its own. '
-    + 'The song must pass validate_song: an invalid song is refused and nothing is written. An existing file is never replaced '
+    + 'The song must pass validate_song: an invalid song is refused and nothing is written. The path ends in .json (not .cozy.json, '
+    + 'which is reserved for adaptive manifests). An existing file is never replaced '
     + 'unless `overwrite` is true, and a song that has a generator beside it (`<name>.gen.js`) is refused: such a song is '
     + 'authored in its generator, which regenerates the JSON. Use this to create a song before building it, or to store a '
     + 'revision. Returns the path written and its size.',
   inputSchema: input({
-    path: str('Where to write the song, relative to the workspace; must end in .json (for example songs/theme.json).'),
+    path: str('Where to write the song, relative to the workspace; must end in .json, not .cozy.json (for example songs/theme.json).'),
     song: { type: ['object', 'string'], description: 'The song, as a JSON object (or JSON text).' },
     overwrite: bool('Replace an existing file (default false).'),
   }, ['path', 'song']),
@@ -233,20 +276,17 @@ const save_song = {
     ['path', 'bytes', 'replaced', 'files']),
   annotations: { title: 'Save a song', ...WRITES },
   async run(a, ctx) {
-    requireExt(a.path, ['.json']);
+    requireSongPath(a.path);
     const song = inlineSong(a.song, ctx.limits);
     const out = resolvePath(ctx.root, a.path, { kind: 'output' });
     const errors = validateSong(song, { sid: song.sid !== undefined });
     if (errors.length) throw new ToolError(`not saved: the song is invalid (${errors.length} error(s))\n${errors.map((e) => `  ${e}`).join('\n')}`);
     const inputs = songSampleInputs(ctx.root, song);
     clash(inputs, [out.abs]);
-    const gen = out.abs.replace(/\.json$/i, '.gen.js');
-    let generated = false;
-    try { fs.lstatSync(gen); generated = true; } catch { /* no generator */ }
-    if (generated) throw new ToolError(`not saved: ${rel(ctx, gen)} generates ${out.rel}; edit the generator and run it, or save to another path`);
+    refuseGenerated(ctx, out, 'saved');
     refuseExisting(out, a.overwrite, 'saved');
     const exists = fs.existsSync(out.abs);
-    const file = writeOut(ctx.root, out.rel, JSON.stringify(song, null, 1), { exclusive: !a.overwrite, label: 'path' });
+    const [file] = publish(ctx, [{ rel: out.rel, data: JSON.stringify(song, null, 1), exclusive: !a.overwrite, label: 'path' }]);
     return { text: `${exists ? 'replaced' : 'wrote'} ${file.path} (${file.bytes} bytes)`, structured: { path: file.path, bytes: file.bytes, replaced: exists, files: [file] } };
   },
 };
@@ -259,7 +299,9 @@ const build_song = {
     + 'mod-check), `sid` (Commodore 64, for a song with a `sid` object) or `midi` (for a DAW). Use it after validate_song and '
     + 'lint_song, and before render_song or check_adaptive on a module. The default output is build/<name>.<ext> in the '
     + 'workspace; an existing build output there is replaced. Returns the files written and the converter\'s own report, which '
-    + 'lists everything the target could not carry and was dropped or approximated: read it.',
+    + 'lists everything the target could not carry and was dropped or approximated: read it. For mod, `check.passed` is false when '
+    + 'the module fails mod-check (the project\'s gate for MOD exports): the module is still written so it can be inspected, but '
+    + 'the call is reported as an error with the failures listed; fix the song (usually its samples) and build again.',
   inputSchema: input({
     path: str(SONG_PATH),
     format: { type: 'string', enum: Object.keys(FORMATS), description: 'Target: it (default), mod, sid or midi.' },
@@ -268,7 +310,11 @@ const build_song = {
   outputSchema: output({
     path: str('The song built.'), format: str('The target format.'), files: FILES,
     report: str('What the converter printed: sizes, and what was dropped or approximated.'),
-    check: str('For mod: what mod-check printed.'),
+    check: { type: 'object', description: 'For mod: the outcome of mod-check, the project\'s gate for MOD exports.', properties: {
+      passed: bool('True when the module passes mod-check. False: the module was written but fails the gate (the call is an error).'),
+      failures: arr(str('One failure.'), 'What failed, one line each; empty when passed.'),
+      report: str('What mod-check printed.'),
+    }, required: ['passed', 'failures', 'report'] },
   }, ['path', 'format', 'files', 'report']),
   annotations: { title: 'Build a song', ...WRITES },
   async run(a, ctx) {
@@ -295,13 +341,24 @@ const build_song = {
       if (format === 'mod') {
         ctx.progress('checking the MOD');
         const c = await run(ctx, 'mod-check.js', [tmp]);
-        structured.check = printed(ctx, c, swap);
+        // mod-check exits 0 when the module passes, 1 when it fails (each failure an indented line); anything else is a crash.
+        if (c.code !== 0 && c.code !== 1) throw new ToolError(`mod-check could not check the module (exit ${c.code}): ${printed(ctx, c, swap)}`);
+        const report = printed(ctx, c, swap);
+        structured.check = { passed: c.code === 0, failures: c.code === 0 ? [] : report.split('\n').filter((l) => /^\s+\S/.test(l)).map((l) => l.trim()), report };
       }
-      structured.files.push(writeOut(ctx.root, out.rel, null, { from: tmp }));
-      if (tmpManifest && fs.existsSync(tmpManifest)) structured.files.push(writeOut(ctx.root, manifest.rel, null, { from: tmpManifest, label: 'manifest' }));
-      let text = `${s.rel} → ${structured.files.map((f) => `${f.path} (${f.bytes} bytes)`).join(', ')}\n${structured.report}`;
-      if (structured.check !== undefined) text += `\nmod-check:\n${structured.check}`;
-      return finish(ctx, 'build_song', text, structured);
+      // Nothing is published after the call's deadline: the module and its manifest are checked one by one.
+      structured.files.push(...publish(ctx, [{ rel: out.rel, from: tmp },
+        ...(tmpManifest && fs.existsSync(tmpManifest) ? [{ rel: manifest.rel, from: tmpManifest, label: 'manifest' }] : [])]));
+      const wrote = structured.files.map((f) => `${f.path} (${f.bytes} bytes)`).join(', ');
+      if (structured.check?.passed === false) {
+        const text = `MOD CHECK FAILED: ${s.rel} → ${wrote} was written, but the module fails mod-check, the project's gate for MOD exports `
+          + `(${structured.check.failures.length} failure(s)); do not report it as built. Fix the song (usually the samples named below) and build again.\n`
+          + `mod-check:\n${structured.check.report}\nconverter:\n${structured.report}`;
+        return { ...reply(text, structured), isError: true };
+      }
+      let text = `${s.rel} → ${wrote}\n${structured.report}`;
+      if (structured.check) text += `\nmod-check: passed\n${structured.check.report}`;
+      return reply(text, structured);
     });
   },
 };
@@ -341,11 +398,11 @@ async function renderAndMeasure(a, ctx, { tool, wavRel = null }) {
     ctx.progress(`rendering ${inFile.rel}`);
     const tmp = wav && path.join(dir, 'render.wav');
     const job = { op: 'render', input: inFile.abs, label: inFile.rel, wav: tmp, rate: a.rate ?? 48000,
-      solo: a.solo ?? null, mute: a.mute ?? null, maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: Math.max(500, ctx.timeoutMs - 2000) };
+      solo: a.solo ?? null, mute: a.mute ?? null, maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: workerDeadline(ctx) };
     const r = await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]);
     const res = childJson('mcp-worker.js', r);
     if (res.error) throw new ToolError(res.error);
-    return { m: res, file: wav ? writeOut(ctx.root, wav.rel, null, { from: tmp }) : null };
+    return { m: res, file: wav ? publish(ctx, [{ rel: wav.rel, from: tmp }])[0] : null }; // not after the call's deadline
   });
   const structured = { path: inFile.rel, seconds: m.seconds, rate: m.rate, peak: m.peak, peakDbfs: m.peakDbfs, rms: m.rms, rmsDbfs: m.rmsDbfs,
     clippedSamples: m.clippedSamples, loudness: m.loudness, stoppedAtAudioLimit: m.truncated, timedOut: m.timedOut, renderedSeconds: m.seconds, listened: false };
@@ -365,7 +422,7 @@ async function renderAndMeasure(a, ctx, { tool, wavRel = null }) {
   if (m.timedOut) lines.push('WARNING: stopped at the wall-clock limit before the end');
   if (file) lines.push(`wrote ${file.path} (${file.bytes} bytes)`);
   lines.push(AUDIO_NOTE);
-  return finish(ctx, tool, lines.join('\n'), structured);
+  return reply(lines.join('\n'), structured);
 }
 
 const render_song = {
@@ -431,11 +488,11 @@ const analyze_module = {
       const analysis = childJson('analyze.js', r);
       const t = `${f.rel}: "${analysis.title ?? ''}", ${analysis.format}, ${analysis.duration} s, tempo ${analysis.tempo} speed ${analysis.speed}, `
         + `${analysis.channels} channels, ${analysis.patterns} patterns, order length ${analysis.orders}, ${analysis.samples} samples, ${analysis.instruments} instruments`;
-      return finish(ctx, 'analyze_module', withNote(t, STATIC_NOTE), { path: f.rel, analysis, note: STATIC_NOTE });
+      return reply(withNote(t, STATIC_NOTE), { path: f.rel, analysis, note: STATIC_NOTE });
     }
     const r = await run(ctx, 'analyze.js', [f.abs, `--pattern=${a.pattern}`]);
     if (r.code !== 0) throw new ToolError(`analyze failed: ${printed(ctx, r)}`);
-    return finish(ctx, 'analyze_module', withNote(`${f.rel} pattern ${a.pattern}:\n${r.stdout.trimEnd()}`, STATIC_NOTE), { path: f.rel, pattern: a.pattern, grid: r.stdout, note: STATIC_NOTE });
+    return reply(withNote(`${f.rel} pattern ${a.pattern}:\n${r.stdout.trimEnd()}`, STATIC_NOTE), { path: f.rel, pattern: a.pattern, grid: r.stdout, note: STATIC_NOTE });
   },
 };
 
@@ -448,8 +505,9 @@ const check_adaptive = {
     + 'reports waits (how long a change can take), level jumps and clicks at seams, silent layers and sections that never wrap. '
     + 'Give a song (.json, compiled in memory) or a module with its .cozy.json manifest beside it (or `manifest`). '
     + '`runtime: "godot"` adds what the frame-polled Godot runtime cannot schedule reliably, at `fps`. `max_wait` fails a '
-    + 'section whose longest order lasts longer (seconds). Returns the summary and the findings; the full result goes to a '
-    + 'file when large. Measurements from renders; nobody listens.',
+    + 'section whose longest order lasts longer (seconds). Returns the summary and the findings; when the result is too large, '
+    + 'its long lists are cut (this tool writes no files: run the adaptive-check command for everything). Measurements from '
+    + 'renders; nobody listens. Reads only.',
   inputSchema: input({
     path: str('Path of an adaptive song (.json) or a module (.it), relative to the workspace.'),
     manifest: str('Optional: the module\'s manifest, when it is not <module>.cozy.json beside it.'),
@@ -482,7 +540,7 @@ const check_adaptive = {
     }
     // The budget bounds all audio the check renders (section passes, transitions, the Godot profile).
     args.push('--json=-', `--max-total-seconds=${ctx.limits.maxRenderSeconds}`, `--max-seconds=${ctx.limits.maxRenderSeconds}`,
-      `--max-wall=${Math.max(1, Math.floor(ctx.timeoutMs / 1000) - 5)}`);
+      `--max-wall=${Math.max(1, Math.floor(ctx.clock.left() / 1000) - 5)}`);
     if (a.runtime) args.push(`--runtime=${a.runtime}`);
     if (a.fps !== undefined) args.push(`--fps=${a.fps}`);
     if (a.max_wait !== undefined) args.push(`--max-wait=${a.max_wait}`);
@@ -495,7 +553,7 @@ const check_adaptive = {
     const failed = (result.summary?.failed ?? 0) + (result.runtime?.summary?.failed ?? 0);
     const renderedSeconds = Math.round(((result.summary?.renderedSeconds ?? 0) + (result.runtime?.summary?.renderedSeconds ?? 0)) * 10) / 10;
     const structured = { path: source, summary: result.summary, passed: failed === 0, renderedSeconds, result, listened: false, note: AUDIO_NOTE };
-    return finish(ctx, 'check_adaptive', withNote(formatReport(result, { source }), AUDIO_NOTE), structured);
+    return reply(withNote(formatReport(result, { source }), AUDIO_NOTE), structured);
   },
 };
 
@@ -520,7 +578,7 @@ const diff_songs = {
     if (r.code === 2) throw new ToolError(`song-diff: ${printed(ctx, r)}`);
     const diff = childJson('song-diff.js', r);
     const { formatDiff } = await import('./song-diff-core.js');
-    return finish(ctx, 'diff_songs', `${o.rel} → ${n.rel}\n${formatDiff(diff)}`, { old: o.rel, new: n.rel, identical: Boolean(diff.identical), summary: diff.summary, diff });
+    return reply(`${o.rel} → ${n.rel}\n${formatDiff(diff)}`, { old: o.rel, new: n.rel, identical: Boolean(diff.identical), summary: diff.summary, diff });
   },
 };
 
@@ -557,10 +615,10 @@ const compare_loudness = {
     ctx.progress(`measuring ${cues.length} cue(s)`);
     // The worker renders the modules within one audio budget for the whole call.
     const job = { op: 'loudness', cues, target: a.target ?? null, tolerance: a.tolerance ?? 2, rate: 48000,
-      maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: Math.max(500, ctx.timeoutMs - 2000) };
+      maxSeconds: ctx.limits.maxRenderSeconds, deadlineMs: workerDeadline(ctx) };
     const out = childJson('mcp-worker.js', await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]));
     if (out.error) throw new ToolError(out.error);
-    return finish(ctx, 'compare_loudness', withNote(out.table, AUDIO_NOTE), { ...out.result, renderedSeconds: out.renderedSeconds, listened: false, note: AUDIO_NOTE });
+    return reply(withNote(out.table, AUDIO_NOTE), { ...out.result, renderedSeconds: out.renderedSeconds, listened: false, note: AUDIO_NOTE });
   },
 };
 
@@ -631,8 +689,9 @@ const SKIP_DIRS = new Set(['node_modules', 'build', 'vendor', '.git']); // as co
 const MAX_SONGS = 200;
 
 /**
- * The songs and modules under `rels` (default songs/, examples/ and demos/), found as cozy-listen
- * status finds them, each vetted with what it reads. Returns { files: real paths, refused }.
+ * The songs and modules under `rels` (default songs/, examples/ and demos/), found by cozy-listen
+ * status's own rule (songFileKind: a JSON file in a directory is a song only when it parses as one
+ * or does not parse at all), each vetted with what it reads. Returns { files: real paths, refused }.
  */
 function collectSongs(ctx, rels) {
   const files = [], refused = [], dirs = new Set();
@@ -646,9 +705,10 @@ function collectSongs(ctx, rels) {
       for (const name of fs.readdirSync(f.abs).sort()) if (!name.startsWith('.') && !SKIP_DIRS.has(name)) visit(path.posix.join(f.rel, name), false, label);
       return;
     }
-    const kind = /\.sid$/i.test(f.abs) ? 'sid' : kindOf(f.abs);
-    if (kind !== 'song' && kind !== 'module' && kind !== 'sid') { if (isNamed) throw new ToolError(`${label}: ${f.rel} is not a song or a module`); return; }
-    if (!isNamed && kind !== 'song' && fs.existsSync(f.abs.replace(/\.[^./\\]+$/, '.json'))) return; // a built module beside its song
+    // A file named outright is taken by its kind; one found in a directory by the command's own rule.
+    const kind = isNamed ? (/\.sid$/i.test(f.abs) ? 'sid' : kindOf(f.abs)) : songFileKind(f.abs);
+    if (isNamed && kind !== 'song' && kind !== 'module' && kind !== 'sid') throw new ToolError(`${label}: ${f.rel} is not a song or a module`);
+    if (!kind) return; // not a song (a manifest, other data), or a built module beside its song
     try {
       if (kind === 'song') {
         let song = null;
@@ -668,7 +728,7 @@ const listening_status = {
   title: 'Has a person listened?',
   description: 'Say whether a person has listened to each song\'s current build, from the project\'s listening ledger '
     + '(listening.jsonl in the workspace): heard (a person recorded "ok" for this exact build), stale (heard, but the song '
-    + 'changed since; with what changed), issue (a person heard this build and noted a problem), or unheard. Use it before you '
+    + 'changed since: when it was heard and at which build), issue (a person heard this build and noted a problem), or unheard. Use it before you '
     + 'report a song as finished, and say plainly whether anyone listened: lint, levels and checks do not establish musical '
     + 'quality. Give song or module paths, or directories; with none, songs/, examples/ and demos/ are searched. Only a person '
     + 'who listened records a verdict, with the cozy-listen command outside this server: this server cannot record one or '
@@ -685,23 +745,25 @@ const listening_status = {
   async run(a, ctx) {
     if ((a.paths ?? []).length > ctx.limits.maxPaths) throw new ToolError(`at most ${ctx.limits.maxPaths} paths in one call`);
     // The server finds the songs and vets each one, its samples or sidecar, and the ledger; the
-    // command gets only those files, by real path, so it opens nothing else in the workspace's name.
+    // command gets only those files, by real path, and --no-history: it runs no git and compiles no
+    // earlier version (whose samples nobody vetted), so it opens nothing else in the workspace's name.
     const { files, refused } = collectSongs(ctx, a.paths);
     let ledger = path.join(ctx.root, 'listening.jsonl');
     let exists = false;
     try { fs.lstatSync(ledger); exists = true; } catch { /* no ledger yet: nothing heard */ }
     if (exists) ledger = resolvePath(ctx.root, 'listening.jsonl', { kind: 'file', label: 'ledger' }).abs;
     const result = files.length
-      ? childJson('listen.js', await run(ctx, 'listen.js', ['status', `--ledger=${ledger}`, '--json', '--', ...files]))
+      ? childJson('listen.js', await run(ctx, 'listen.js', ['status', `--ledger=${ledger}`, '--json', '--no-history', '--', ...files]))
       : { ledger: 'listening.jsonl', songs: [], summary: { songs: 0, heard: 0, stale: 0, issue: 0, unheard: 0, unbuildable: 0 } };
     if (!result.songs) throw new ToolError(`listen status failed: ${JSON.stringify(result).slice(0, 2000)}`);
     if (refused.length) result.refused = refused;
-    const lines = result.songs.map((s) => `${s.state.padEnd(8)} ${s.song}${s.build ? `  build ${s.build.slice(0, 12)}` : ''}${s.error ? `: ${s.error}` : ''}`);
+    const lines = result.songs.map((s) => `${s.state.padEnd(8)} ${s.song}${s.build ? `  build ${s.build.slice(0, 12)}` : ''}${s.error ? `: ${s.error}` : ''}`
+      + `${s.state === 'stale' && s.earlier ? `: heard build ${s.earlier.build.slice(0, 12)} on ${String(s.earlier.at).slice(0, 10)}; changed since` : ''}`);
     const m = result.summary;
     lines.push(`summary: ${m.heard} heard, ${m.stale} heard an earlier build, ${m.issue} with an open issue, ${m.unheard} never heard (${m.songs} song(s))`);
     for (const r of refused) lines.push(`not checked: ${r}`);
     lines.push(LISTEN_NOTE);
-    return finish(ctx, 'listening_status', lines.join('\n'), { ...result, note: LISTEN_NOTE });
+    return reply(lines.join('\n'), { ...result, note: LISTEN_NOTE });
   },
 };
 
@@ -711,13 +773,15 @@ const import_module = {
   description: 'Convert an Impulse Tracker module (.it), for example one edited by hand in Schism Tracker or OpenMPT, into '
     + 'cozy-tracker song JSON written in the workspace, so it can be validated, diffed, revised and rebuilt. An adaptive '
     + 'manifest beside the module (<module>.cozy.json) is carried into the song\'s adaptive block. Sample data is written as '
-    + 'WAV files into `samples_dir` when given. Refuses to replace an existing song unless `overwrite` is true. Returns the '
-    + 'files written and the report of what did not carry over or was approximated: read it.',
+    + 'WAV files into `samples_dir` when given (numbered 01.wav, 02.wav, ...). Every destination is checked before anything is '
+    + 'written: an existing song or sample file is replaced only when `overwrite` is true, and otherwise the call is refused '
+    + 'naming the files; a song that has a generator beside it (<name>.gen.js) is never replaced. Returns the files written and '
+    + 'the report of what did not carry over or was approximated: read it.',
   inputSchema: input({
     path: str('Path of the .it module, relative to the workspace.'),
-    output: str('Where to write the song JSON, relative to the workspace (ends in .json).'),
+    output: str('Where to write the song JSON, relative to the workspace (ends in .json, not .cozy.json).'),
     samples_dir: str('Optional directory, relative to the workspace, for the samples as WAV files.'),
-    overwrite: bool('Replace an existing song file (default false).'),
+    overwrite: bool('Replace an existing song file and existing sample files (default false).'),
   }, ['path', 'output']),
   outputSchema: output({ path: str('The module read.'), output: str('The song written.'), files: FILES, report: str('What the converter printed, including what did not carry over.') },
     ['path', 'output', 'files', 'report']),
@@ -726,9 +790,10 @@ const import_module = {
     // The module and its sidecar manifest, both vetted by their real paths.
     const f = vetInput(ctx.root, a.path, { kinds: ['module'], sidecar: true });
     requireExt(f.abs, ['.it']);
-    requireExt(a.output ?? '', ['.json'], 'output');
+    requireSongPath(a.output ?? '', 'output');
     const out = resolvePath(ctx.root, a.output, { kind: 'output', label: 'output' });
     clash(f.inputs, [out.abs]);
+    refuseGenerated(ctx, out, 'imported');
     refuseExisting(out, a.overwrite, 'imported');
     const dir = a.samples_dir === undefined ? null : resolvePath(ctx.root, a.samples_dir, { kind: 'outdir', label: 'samples_dir' });
     const structured = await staged(async (stage) => {
@@ -736,15 +801,22 @@ const import_module = {
       const job = { op: 'import', input: f.abs, manifest: f.sidecar, samplesDir: dir?.rel ?? null, stage, output: out.rel };
       const res = childJson('mcp-worker.js', await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]));
       if (res.error) throw new ToolError(`it2json: ${res.error}`);
-      // Every destination is vetted before anything is written; the song first, created exclusively unless overwrite.
+      // Every destination, the song and each sample, is vetted and checked before anything is written.
       const wavs = res.wavs.map((w) => ({ ...w, dest: resolvePath(ctx.root, w.dest, { kind: 'output', label: 'samples_dir' }) }));
       clash(f.inputs, [out.abs, ...wavs.map((w) => w.dest.abs)]);
-      const files = [writeOut(ctx.root, out.rel, null, { from: res.song, exclusive: !a.overwrite })];
-      for (const w of wavs) files.push(writeOut(ctx.root, w.dest.rel, null, { from: w.staged, label: 'samples_dir' }));
+      if (!a.overwrite) {
+        const there = [out, ...wavs.map((w) => w.dest)].filter((d) => fs.existsSync(d.abs)).map((d) => d.rel);
+        if (there.length) throw new ToolError(`not imported: ${there.join(', ')} ${there.length === 1 ? 'exists' : 'exist'}; pass overwrite: true to replace ${there.length === 1 ? 'it' : 'them'}, or choose another output or samples_dir. Nothing was written.`);
+      }
+      // Without overwrite every file is created exclusively, so of two imports racing for the same files only one
+      // can create each. The deadline is checked before each file; a call that stops removes the files it
+      // created and still owns, and leaves any another call has replaced since.
+      const files = publish(ctx, [[res.song, out, 'output'], ...wavs.map((w) => [w.staged, w.dest, 'samples_dir'])]
+        .map(([from, dest, label]) => ({ rel: dest.rel, from, exclusive: !a.overwrite, label })));
       return { path: f.rel, output: out.rel, files, report: res.report };
     });
     const files = structured.files;
-    return finish(ctx, 'import_module', `${f.rel} → ${files.map((x) => x.path).join(', ')}\n${structured.report}`, structured);
+    return reply(`${f.rel} → ${files.map((x) => x.path).join(', ')}\n${structured.report}`, structured);
   },
 };
 

@@ -14,7 +14,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { LIMITS, PACKAGE_ROOT, ToolError, workspaceRoot } from './mcp-workspace.js';
+import { LIMITS, PACKAGE_ROOT, ToolError, workspaceRoot, callClock, boundResult } from './mcp-workspace.js';
 import { TOOLS, checkArgs } from './mcp-tools.js';
 import { RESOURCES, readResource, PROMPTS } from './mcp-resources.js';
 
@@ -57,10 +57,12 @@ class RpcError extends Error {
 /**
  * A session: the workspace, the limits, the legacy handshake state of this connection, the
  * requests in flight (for cancellation) and `notify(message)`, which the transport provides to
- * send a notification (progress) to the client.
+ * send a notification (progress) to the client. `now` is the clock calls are timed by, in
+ * milliseconds (performance.now; a test may give another).
  */
-export function createSession({ root = process.cwd(), limits = {}, notify = () => {}, log = () => {} } = {}) {
+export function createSession({ root = process.cwd(), limits = {}, notify = () => {}, log = () => {}, now = () => performance.now() } = {}) {
   return {
+    now,
     root: workspaceRoot(root),
     limits: { ...LIMITS, ...limits },
     notify,
@@ -227,9 +229,16 @@ async function callTool(params, session, signal, era) {
   session.calls++;
   const started = performance.now();
   try {
-    const timeoutMs = session.limits.callTimeoutMs;
-    const { text, structured } = await tool.run(args, { root: session.root, limits: session.limits, signal, timeoutMs, progress, era, readOnly: tool.annotations.readOnlyHint === true });
-    return { content: [{ type: 'text', text }, { type: 'text', text: JSON.stringify(structured) }], structuredContent: structured };
+    // One absolute deadline for the whole call, set when it is accepted: every child and step gets what is left of it.
+    const clock = callClock(session.limits.callTimeoutMs, session.now);
+    const readOnly = tool.annotations.readOnlyHint === true;
+    const out = await tool.run(args, { root: session.root, limits: session.limits, signal, timeoutMs: session.limits.callTimeoutMs, clock, progress, era, readOnly });
+    if (readOnly) clock.check(); // a tool that wrote nothing reports a late result as the timeout it is
+    // The one rule for every result's size (mcp-workspace.js boundResult), on the serialized result.
+    const b = boundResult({ root: session.root, tool: tool.name, args, structured: out.structured, text: out.text, schema: tool.outputSchema,
+      limits: session.limits, writeFile: !readOnly });
+    return { content: [{ type: 'text', text: b.text }, { type: 'text', text: JSON.stringify(b.structured) }], structuredContent: b.structured,
+      ...(out.isError ? { isError: true } : {}) };
   } catch (e) {
     if (e instanceof ToolError) return failure(`${tool.name}: ${e.message}`);
     session.log(`${tool.name} failed: ${e.stack ?? e}`);

@@ -34,7 +34,8 @@ export const LIMITS = Object.freeze({
   maxFileBytes: 32 * 1024 * 1024, // any file a tool reads (a song, a module, a WAV)
   callTimeoutMs: POLICY.maxRenderWallMs, // the wall clock of one tool call
   maxRenderSeconds: 600, // all audio one call renders (render_song, render_wav, check_adaptive, compare_loudness)
-  maxInlineResultBytes: 48 * 1024, // structured results above this are cut (and kept whole in a file by a writing tool)
+  maxInlineResultBytes: 48 * 1024, // a structured result, serialized: above this it is cut (and kept whole in a file by a writing tool)
+  maxTextBytes: 48 * 1024, // the readable text block of a result (the JSON text block is the structured result itself)
   maxChildOutputBytes: 32 * 1024 * 1024, // what a child process may print before it is stopped
   maxConcurrentCalls: 4, // tool calls running at once; more are refused, not queued
   maxPaths: 32, // paths in one call (compare_loudness, listening_status)
@@ -47,8 +48,16 @@ export const MODULE_EXTS = ['.it', '.mod', '.xm', '.s3m', '.mptm', '.669', '.mtm
 const toPosix = (p) => p.split(path.sep).join('/');
 const hasExt = (p, exts) => exts.some((e) => p.toLowerCase().endsWith(e));
 
+/** Whether a path names a song: `.json`, but not `.cozy.json`, which is reserved for adaptive manifests. */
+export const isSongPath = (p) => /\.json$/i.test(p) && !/\.cozy\.json$/i.test(p);
+
 /** What a file is, from its real path: 'song', 'module', 'wav' or null. */
-export const kindOf = (abs) => (/\.json$/i.test(abs) && !/\.cozy\.json$/i.test(abs) ? 'song' : hasExt(abs, MODULE_EXTS) ? 'module' : /\.wav$/i.test(abs) ? 'wav' : null);
+export const kindOf = (abs) => (isSongPath(abs) ? 'song' : hasExt(abs, MODULE_EXTS) ? 'module' : /\.wav$/i.test(abs) ? 'wav' : null);
+
+/** Refuse a path that is not a song's (the one rule reading, saving and importing share). */
+export function requireSongPath(p, label = 'path') {
+  if (!isSongPath(p)) throw new ToolError(`${label}: ${p} must end in .json${/\.cozy\.json$/i.test(p) ? ', and .cozy.json is reserved for adaptive manifests' : ''}`);
+}
 
 /** The workspace's real path. Throws when `dir` is not a directory. */
 export function workspaceRoot(dir) {
@@ -181,23 +190,56 @@ export function staging() {
  * Put `data` (a Buffer or string) or the staged file `from` at the workspace path `destRel`.
  * `exclusive`: the destination must not exist (an atomic exclusive create); otherwise a
  * temporary file beside it is renamed over it. Returns { path, bytes }.
+ *
+ * `created`, when given, collects every file this write brought into being (an exclusive create,
+ * or a rename onto a path where nothing was), with the identity (device and inode) of the handle
+ * it was written through, so rollback() can tell whether that file is still this call's.
  */
-export function writeOut(root, destRel, data, { exclusive = false, label = 'output', from = null } = {}) {
+export function writeOut(root, destRel, data, { exclusive = false, label = 'output', from = null, created = null } = {}) {
   const dest = resolvePath(root, destRel, { kind: 'output', label });
   fs.mkdirSync(path.dirname(dest.abs), { recursive: true });
   resolvePath(root, destRel, { kind: 'output', label }); // the directories just made are still no symlinks
-  const put = (target, flag) => (from ? fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL) : fs.writeFileSync(target, data, { flag }));
+  // Written through one handle, created with 'wx', whose fstat gives the file's identity.
+  const put = (target) => {
+    const fd = fs.openSync(target, 'wx');
+    try {
+      if (from) {
+        const src = fs.openSync(from, 'r'), buf = Buffer.alloc(1 << 20);
+        try { for (let n; (n = fs.readSync(src, buf, 0, buf.length, null)) > 0;) fs.writeSync(fd, buf, 0, n); } finally { fs.closeSync(src); }
+      } else fs.writeFileSync(fd, data);
+      const st = fs.fstatSync(fd);
+      return { dev: st.dev, ino: st.ino, size: st.size };
+    } finally { fs.closeSync(fd); }
+  };
+  let id, existed = false;
   try {
-    if (exclusive) put(dest.abs, 'wx');
+    if (exclusive) id = put(dest.abs);
     else {
+      try { fs.lstatSync(dest.abs); existed = true; } catch { /* a new file */ }
       const tmp = path.join(path.dirname(dest.abs), `.cozy-mcp-${crypto.randomBytes(6).toString('hex')}.tmp`);
-      try { put(tmp, 'wx'); fs.renameSync(tmp, dest.abs); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+      try { id = put(tmp); fs.renameSync(tmp, dest.abs); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
     }
   } catch (e) {
     if (e.code === 'EEXIST') throw new ToolError(`${label}: ${dest.rel} exists; pass overwrite: true to replace it`);
     throw e;
   }
-  return { path: dest.rel, bytes: fs.statSync(dest.abs).size };
+  if (created && !existed) created.push({ abs: dest.abs, rel: dest.rel, dev: id.dev, ino: id.ino });
+  return { path: dest.rel, bytes: id.size };
+}
+
+/**
+ * Undo the files a call created (writeOut's `created`): each is removed only while the file at
+ * its path is still the one this call wrote (same device and inode); one that another call has
+ * replaced since is left in place. Returns { removed, left } as workspace paths.
+ */
+export function rollback(created) {
+  const removed = [], left = [];
+  for (const c of [...created].reverse()) {
+    let st = null;
+    try { st = fs.lstatSync(c.abs); } catch { continue; } // already gone
+    if (st.dev === c.dev && st.ino === c.ino) { fs.rmSync(c.abs, { force: true }); removed.push(c.rel); } else left.push(c.rel);
+  }
+  return { removed: removed.reverse(), left: left.reverse() };
 }
 
 // ---- child processes ------------------------------------------------------------------------
@@ -206,13 +248,16 @@ export function writeOut(root, destRel, data, { exclusive = false, label = 'outp
  * Run a Node script of this package as a child process in the workspace, with a wall clock and
  * an abort signal. Every path in `args` must be absolute (vetted real paths, or staging paths),
  * and option values are joined to their flag (`--flag=value`) or are plain integers, so nothing a
- * caller names can be read as an option; anything else is refused here. Resolves { code, stdout, stderr }; rejects with ToolError when stopped.
+ * caller names can be read as an option; anything else is refused here. `timeoutMs` is what is
+ * left of the call's wall clock (`limitMs`, the call's whole limit, is what a timeout reports).
+ * Resolves { code, stdout, stderr }; rejects with ToolError when stopped.
  */
-export function runTool(script, args, { cwd, timeoutMs, signal, limits = LIMITS } = {}) {
+export function runTool(script, args, { cwd, timeoutMs, limitMs = timeoutMs, signal, limits = LIMITS } = {}) {
   const loose = args.find((a) => !(path.isAbsolute(a) || /^--([a-z][a-z-]*(=[\s\S]*)?)?$/.test(a) || /^\d+$/.test(a) || a.startsWith('{') || a === 'status'));
   if (loose !== undefined) throw new Error(`refusing to pass ${JSON.stringify(loose)} to ${script}: paths go to children absolute, options as --flag=value`);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new ToolError('cancelled')); return; }
+    if (!(timeoutMs > 0)) { reject(new ToolError(`${script}: ${timeoutMessage(limitMs)}`)); return; }
     const child = spawn(process.execPath, [path.join(TOOLS_DIR, script), ...args], {
       cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       env: { ...process.env, NODE_OPTIONS: '' },
@@ -227,7 +272,7 @@ export function runTool(script, args, { cwd, timeoutMs, signal, limits = LIMITS 
     };
     child.stdout.on('data', take(out));
     child.stderr.on('data', take(err));
-    const timer = setTimeout(() => stop(`stopped after the ${Math.round(timeoutMs / 100) / 10} s limit for one call`), timeoutMs);
+    const timer = setTimeout(() => stop(timeoutMessage(limitMs)), timeoutMs);
     const onAbort = () => stop('cancelled');
     signal?.addEventListener('abort', onAbort, { once: true });
     const finish = (fn) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); fn(); };
@@ -239,6 +284,26 @@ export function runTool(script, args, { cwd, timeoutMs, signal, limits = LIMITS 
   });
 }
 
+const timeoutMessage = (limitMs) => `stopped after the ${Math.round(limitMs / 100) / 10} s limit for one call`;
+
+/**
+ * The wall clock of one call: one absolute deadline set when the call is accepted. `left()` is
+ * the time that remains, for each child and step in turn; `check(what)` throws the timeout as a
+ * ToolError once it has passed (before any output is published).
+ */
+export function callClock(limitMs, now = () => performance.now()) {
+  const deadline = now() + limitMs;
+  return {
+    limitMs,
+    message: timeoutMessage(limitMs),
+    left: () => deadline - now(),
+    expired: () => deadline - now() <= 0,
+    check() {
+      if (deadline - now() <= 0) throw new ToolError(`${timeoutMessage(limitMs)}; nothing was written`);
+    },
+  };
+}
+
 /** Parse a child's JSON output, or throw a ToolError carrying what it printed. */
 export function childJson(script, r) {
   try { return JSON.parse(r.stdout); } catch {
@@ -247,32 +312,94 @@ export function childJson(script, r) {
 }
 
 /**
- * Keep a structured result under the inline limit. A copy whose long arrays are cut to their
- * first items is returned, with `truncated: true`. A tool that writes (`writeFile`) also writes
- * the whole result to build/mcp/<tool>-<stamp>.json under the workspace and names it in
- * `fullReport`; a read-only tool writes nothing and only cuts.
+ * The one rule every tool result follows (tools/mcp-core.js applies it to each result):
+ *
+ * - The structured result, serialized, is at most `limits.maxInlineResultBytes`. A larger one is
+ *   cut: its long lists are shortened to their first items (strings to 4,000 characters), with
+ *   `truncated: true` and `omitted` (for each list cut, by JSON pointer, how many items were left
+ *   out; "removed" for a property dropped). When that is not enough, only the properties the
+ *   tool's output schema requires are kept, emptied of lists, so a cut result still fits its
+ *   schema. A tool that writes (`writeFile`) also writes the whole result to
+ *   build/mcp/<tool>-<hash of the arguments>.json and names it in `fullReport`: the name depends
+ *   on the call only, so repeating the call rewrites the same file. A reading tool writes nothing.
+ * - The readable text is at most `limits.maxTextBytes`, cut at a line with a note of what was cut.
+ *   The JSON text block beside it is the structured result itself, so it is bounded by the first rule.
+ *
+ * Returns { structured, text, file, cut }.
  */
-export function boundResult(root, tool, structured, limits = LIMITS, { writeFile = false } = {}) {
-  const text = JSON.stringify(structured);
-  if (Buffer.byteLength(text) <= limits.maxInlineResultBytes) return { structured, file: null, cut: false };
-  let file = null;
-  if (writeFile) {
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
-    file = writeOut(root, `build/mcp/${tool}-${stamp}-${crypto.randomBytes(3).toString('hex')}.json`, JSON.stringify(structured, null, 1), { exclusive: true, label: 'report' }).path;
+export function boundResult({ root, tool, args = {}, structured, text, schema = null, limits = LIMITS, writeFile = false }) {
+  const size = (v) => Buffer.byteLength(JSON.stringify(v));
+  const limit = limits.maxInlineResultBytes;
+  let out = structured, file = null, cut = false;
+  if (size(structured) > limit) {
+    cut = true;
+    if (writeFile) {
+      const hash = crypto.createHash('sha256').update(`${tool}\0${canonicalJson(args)}`).digest('hex').slice(0, 16);
+      file = writeOut(root, `build/mcp/${tool}-${hash}.json`, JSON.stringify(structured, null, 1), { label: 'report' }).path;
+    }
+    const mark = (o, omitted) => Object.assign(o, { truncated: true }, file ? { fullReport: file } : {}, Object.keys(omitted).length ? { omitted } : {});
+    let small = null;
+    for (const keep of [50, 25, 12, 6, 3, 1, 0]) {
+      const omitted = {};
+      const o = mark(trimArrays(structured, keep, '', omitted), omitted);
+      if (size(o) <= limit) { small = o; break; }
+    }
+    for (const strLen of [1000, 120]) {
+      if (small) break;
+      const omitted = {};
+      const o = mark(requiredOnly(structured, schema, strLen, omitted), omitted);
+      if (size(o) <= limit || strLen === 120) small = o;
+    }
+    out = small;
   }
-  const mark = (o) => Object.assign(o, { truncated: true }, file ? { fullReport: file } : {});
-  let keep = 50, small;
-  do {
-    small = mark(trimArrays(structured, keep));
-    keep = Math.floor(keep / 2);
-  } while (Buffer.byteLength(JSON.stringify(small)) > limits.maxInlineResultBytes && keep >= 1);
-  if (Buffer.byteLength(JSON.stringify(small)) > limits.maxInlineResultBytes) small = mark({});
-  return { structured: small, file, cut: true };
+  let t = text;
+  const note = cut ? `\n\nThe result was too large to return whole: ${file ? `the full result is in ${file}` : 'long lists were cut to their first items (this tool writes no files; narrow the request, or run the command-line tool for everything)'}.` : '';
+  const room = limits.maxTextBytes - Buffer.byteLength(note);
+  if (Buffer.byteLength(t) > room) {
+    const total = Buffer.byteLength(t);
+    let head = Buffer.from(t).subarray(0, Math.max(0, room - 200)).toString('utf8').replace(/\uFFFD$/, '');
+    if (head.lastIndexOf('\n') > head.length / 2) head = head.slice(0, head.lastIndexOf('\n'));
+    t = `${head}\n… (this text was cut: ${total - Buffer.byteLength(head)} more bytes of ${total}; the structured result${cut ? ' says what was kept' : ' below is whole'})`;
+  }
+  return { structured: out, text: t + note, file, cut };
 }
 
-function trimArrays(v, n) {
-  if (Array.isArray(v)) return v.slice(0, n).map((x) => trimArrays(x, n));
+/** JSON with sorted keys: the same arguments give the same text. */
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}`;
+  return JSON.stringify(v);
+}
+
+const pointerOf = (at, k) => `${at}/${String(k).replace(/~/g, '~0').replace(/\//g, '~1')}`;
+
+function trimArrays(v, n, at, omitted) {
+  if (Array.isArray(v)) {
+    if (v.length > n) omitted[at || '/'] = v.length - n;
+    return v.slice(0, n).map((x, i) => trimArrays(x, n, pointerOf(at, i), omitted));
+  }
   if (typeof v === 'string' && v.length > 4000) return `${v.slice(0, 4000)}… (cut)`;
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trimArrays(x, n)]));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trimArrays(x, n, pointerOf(at, k), omitted)]));
   return v;
+}
+
+/** The last resort: the properties the schema requires, lists emptied, objects kept to their plain values. */
+function requiredOnly(v, schema, strLen, omitted) {
+  const required = new Set(schema?.required ?? []);
+  const cutStr = (x) => (typeof x === 'string' && x.length > strLen ? `${x.slice(0, strLen)}… (cut)` : x);
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    const at = pointerOf('', k);
+    if (!required.has(k)) { omitted[at] = 'removed'; continue; }
+    if (Array.isArray(x)) { out[k] = []; if (x.length) omitted[at] = x.length; }
+    else if (x && typeof x === 'object') {
+      out[k] = {};
+      for (const [kk, y] of Object.entries(x)) {
+        if (y === null || typeof y !== 'object') out[k][kk] = cutStr(y);
+        else omitted[pointerOf(at, kk)] = 'removed';
+      }
+      if (strLen < 1000 && Buffer.byteLength(JSON.stringify(out[k])) > 2 * strLen) { out[k] = {}; omitted[at] = 'removed'; }
+    } else out[k] = cutStr(x);
+  }
+  return out;
 }

@@ -9,14 +9,15 @@
 // carries nothing but protocol messages.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSubset, validate } from './json-schema-lite.js';
 import { createSession, handleMessage, handleText, MODERN_VERSION, LEGACY_VERSIONS } from '../tools/mcp-core.js';
-import { AUDIO_NOTE } from '../tools/mcp-tools.js';
+import { AUDIO_NOTE, TOOLS } from '../tools/mcp-tools.js';
+import { LIMITS } from '../tools/mcp-workspace.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const SERVER = path.join(ROOT, 'tools/mcp-server.js');
@@ -225,7 +226,9 @@ describe('the stdio server', { timeout: 60_000 }, () => {
     assert.deepEqual(ad.files.map((f) => f.path), ['build/adaptive.it', 'build/adaptive.cozy.json']);
     const mod = ok(await call('build_song', { path: 'songs/a.json', format: 'mod', output: 'build/mods/a.mod' }));
     assert.deepEqual(mod.files.map((f) => f.path), ['build/mods/a.mod']);
-    assert.ok(mod.check.length > 0, 'mod-check ran');
+    assert.equal(mod.check.passed, true, 'mod-check ran and passed');
+    assert.deepEqual(mod.check.failures, []);
+    assert.match(mod.check.report, /ok/);
     const midi = ok(await call('build_song', { path: 'songs/a.json', format: 'midi' }));
     assert.deepEqual(midi.files.map((f) => f.path), ['build/a.mid']);
     fs.copyFileSync(path.join(ROOT, 'tests/fixtures/sid_hedgerow_reel.json'), path.join(ws, 'songs/sid.json'));
@@ -656,4 +659,240 @@ describe('the core handler, without a process', () => {
     assert.equal(await pending, null);
     assert.equal(s.calls, 0);
   });
+});
+
+describe('the second review: every destination checked, one clock, one size rule, schemas kept', { timeout: 120_000 }, () => {
+  let w, out;
+  const callIn = async (name, args, limits = {}) => {
+    const sess = createSession({ root: w, limits: { maxRenderSeconds: 10, ...limits } });
+    const r = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { _meta: META, name, arguments: args } }, sess);
+    return r.result;
+  };
+  const okIn = async (...a) => ok(await callIn(...a));
+  before(async () => {
+    w = path.join(tmp, 'ws3');
+    out = path.join(tmp, 'outside3');
+    fs.mkdirSync(path.join(w, 'songs'), { recursive: true });
+    fs.mkdirSync(out);
+    fs.writeFileSync(path.join(w, 'songs/a.json'), JSON.stringify(SONG));
+    fs.writeFileSync(path.join(w, 'songs/adaptive.json'), JSON.stringify(ADAPTIVE));
+    fs.copyFileSync(path.join(ROOT, 'songs/lantern_walk.json'), path.join(w, 'songs/lantern.json'));
+    // A large adaptive song; its sample-library `file` samples (not in the repository) become synths.
+    const siege = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/siege_to_night.json'), 'utf8'));
+    siege.samples = siege.samples.map((x) => (x.file ? { name: x.name, synth: { wave: 'square' } } : x));
+    fs.writeFileSync(path.join(w, 'siege.json'), JSON.stringify(siege));
+    await okIn('build_song', { path: 'songs/a.json' });
+  });
+
+  test('import_module never replaces an existing sample file unasked, and a losing race writes nothing', async () => {
+    const first = await okIn('import_module', { path: 'build/a.it', output: 'first.json', samples_dir: 'samples' });
+    assert.ok(first.files.some((f) => f.path === 'samples/01.wav'));
+    fs.writeFileSync(path.join(w, 'samples/01.wav'), 'my edited take');
+    toolError(await callIn('import_module', { path: 'build/a.it', output: 'second.json', samples_dir: 'samples' }), /samples\/01\.wav.*exist.*overwrite/s);
+    assert.equal(fs.readFileSync(path.join(w, 'samples/01.wav'), 'utf8'), 'my edited take', 'the sample was kept');
+    assert.ok(!fs.existsSync(path.join(w, 'second.json')), 'nothing was written');
+    await okIn('import_module', { path: 'build/a.it', output: 'second.json', samples_dir: 'samples', overwrite: true });
+    assert.equal(fs.readFileSync(path.join(w, 'samples/01.wav')).subarray(0, 4).toString(), 'RIFF', 'replaced when asked');
+    // Two imports racing for the same new samples: one writes them, the other leaves nothing behind.
+    const rs = await Promise.all(['r1', 'r2'].map((n) => callIn('import_module', { path: 'build/a.it', output: `${n}.json`, samples_dir: 'race' })));
+    assert.equal(rs.filter((r) => !r.isError).length, 1);
+    const lost = rs.findIndex((r) => r.isError);
+    toolError(rs[lost], /exist/);
+    assert.ok(!fs.existsSync(path.join(w, `r${lost + 1}.json`)), 'the loser wrote no song');
+  });
+
+  test('a song path is one rule: .cozy.json is a manifest, never a song', async () => {
+    toolError(await callIn('save_song', { path: 'theme.cozy.json', song: SONG }), /reserved for adaptive manifests/);
+    toolError(await callIn('import_module', { path: 'build/a.it', output: 'theme.cozy.json' }), /reserved for adaptive manifests/);
+    assert.ok(!fs.existsSync(path.join(w, 'theme.cozy.json')));
+  });
+
+  test('import_module will not replace a song its generator owns, even with overwrite', async () => {
+    fs.writeFileSync(path.join(w, 'draft.json'), JSON.stringify(SONG2));
+    fs.writeFileSync(path.join(w, 'draft.gen.js'), '// a generator\n');
+    toolError(await callIn('import_module', { path: 'build/a.it', output: 'draft.json', overwrite: true }), /draft\.gen\.js generates draft\.json/);
+    toolError(await callIn('save_song', { path: 'draft.json', song: SONG, overwrite: true }), /draft\.gen\.js generates draft\.json/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w, 'draft.json'), 'utf8')), SONG2);
+  });
+
+  test('a MOD that fails mod-check is written but reported as a failed check', async () => {
+    const r = await callIn('build_song', { path: 'songs/lantern.json', format: 'mod' });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /^MOD CHECK FAILED/);
+    const sc = r.structuredContent;
+    assert.equal(sc.check.passed, false);
+    assert.ok(sc.check.failures.length > 0 && sc.check.failures.every((f) => /^sample \d+/.test(f)), JSON.stringify(sc.check));
+    assert.deepEqual(sc.files.map((f) => f.path), ['build/lantern.mod']);
+    assert.ok(fs.existsSync(path.join(w, 'build/lantern.mod')), 'the module is there to inspect');
+    const schema = TOOLS.find((t) => t.name === 'build_song').outputSchema;
+    assert.deepEqual(validate(schema, sc), []);
+  });
+
+  test('listening_status finds songs by the command\'s rule: data files are not songs, broken JSON is unbuildable', async () => {
+    fs.mkdirSync(path.join(w, 'album'));
+    fs.writeFileSync(path.join(w, 'album/song.json'), JSON.stringify(SONG));
+    fs.writeFileSync(path.join(w, 'album/credits.json'), JSON.stringify({ composer: 'someone' }));
+    fs.writeFileSync(path.join(w, 'album/broken.json'), '{');
+    const st = await okIn('listening_status', { paths: ['album'] });
+    assert.deepEqual(st.songs.map((x) => [x.song, x.state]), [['album/broken.json', 'unbuildable'], ['album/song.json', 'unheard']]);
+    const cli = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'tools/listen.js'), 'status', '--json', `--ledger=${path.join(w, 'listening.jsonl')}`, path.join(w, 'album')], { cwd: w, encoding: 'utf8' }));
+    assert.deepEqual(cli.songs.map((x) => x.song), st.songs.map((x) => x.song), 'the same songs as the command line');
+  });
+
+  test('listening_status reads no history: a stale song says when it was heard, and no earlier version is compiled', async () => {
+    const g = path.join(tmp, 'ws-git');
+    fs.mkdirSync(path.join(g, 'songs'), { recursive: true });
+    const git = (...a) => execFileSync('git', ['-C', g, '-c', 'user.name=test', '-c', 'user.email=test', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe', encoding: 'utf8' });
+    git('init', '-q');
+    // The version heard read a sample from outside the workspace; the current one does not.
+    const old = { ...structuredClone(SONG), samples: [...SAMPLES, { name: 'w', file: '../outside3/secret.wav' }] };
+    fs.writeFileSync(path.join(g, 'songs/s.json'), JSON.stringify(old));
+    git('add', '.');
+    git('commit', '-q', '-m', 'old');
+    const commit = git('rev-parse', '--short', 'HEAD').trim();
+    fs.writeFileSync(path.join(g, 'songs/s.json'), JSON.stringify(SONG2));
+    const heard = 'b'.repeat(64);
+    fs.writeFileSync(path.join(g, 'listening.jsonl'), `${JSON.stringify({ song: 'songs/s.json', build: heard, what: 'whole', verdict: 'ok', note: '', by: 'tester', at: '2026-01-02T03:04:05Z', commit })}\n`);
+    // The command line without the flag still compares with the commit (and so reads the old song's sample).
+    const cli = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'tools/listen.js'), 'status', '--json', '--ledger=listening.jsonl', 'songs/s.json'], { cwd: g, encoding: 'utf8' }));
+    assert.ok(cli.songs[0].earlier.since !== undefined || cli.songs[0].earlier.caveat !== undefined, 'the command line keeps its history comparison');
+    const sess = createSession({ root: g });
+    const r = (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { _meta: META, name: 'listening_status', arguments: {} } }, sess)).result;
+    const row = ok(r).songs[0];
+    assert.equal(row.state, 'stale');
+    assert.deepEqual(row.earlier, { build: heard, at: '2026-01-02T03:04:05Z', by: 'tester', commit });
+    assert.doesNotMatch(JSON.stringify(r), /outside3|secret/, 'nothing about the earlier version\'s files');
+    assert.match(r.content[0].text, /heard build bbbbbbbbbbbb on 2026-01-02/);
+  });
+
+  test('one deadline for the whole call: each child gets what is left, and nothing is published after it', async () => {
+    toolError(await callIn('build_song', { path: 'songs/a.json', format: 'mod', output: 'clock/at1.mod' }, { callTimeoutMs: 1 }), /0 s limit for one call/);
+    assert.ok(!fs.existsSync(path.join(w, 'clock/at1.mod')));
+    // A clock that moves 1 s each time it is read: the call is accepted at 0, the converter starts at 1 s and
+    // mod-check at 2 s (each well within its own share), and the result would be published at 3 s.
+    const at = (limitMs, output) => {
+      let t = 0;
+      const sess = createSession({ root: w, now: () => 1000 * t++, limits: { callTimeoutMs: limitMs } });
+      return handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { _meta: META, name: 'build_song', arguments: { path: 'songs/a.json', format: 'mod', output } } }, sess);
+    };
+    for (const [limitMs, why] of [[2500, 'past the deadline before publishing'], [1500, 'no time left for mod-check']]) {
+      const r = (await at(limitMs, `clock/${limitMs}.mod`)).result;
+      toolError(r, new RegExp(`${limitMs / 1000} s limit for one call`));
+      assert.ok(!fs.existsSync(path.join(w, `clock/${limitMs}.mod`)), `${why}: nothing was written`);
+    }
+    ok((await at(3500, 'clock/3500.mod')).result);
+    assert.ok(fs.existsSync(path.join(w, 'clock/3500.mod')), 'within the limit, the module is written');
+  });
+
+  /** A call whose clock runs `when` each time it is read (between the files it publishes, among others). */
+  const callWithClock = async (name, args, when) => {
+    const sess = createSession({ root: w, now: () => when() });
+    return (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { _meta: META, name, arguments: args } }, sess)).result;
+  };
+
+  test('a failed import removes only the files it created and still owns', async () => {
+    const song = path.join(w, 'own/song.json');
+    let swapped = false;
+    // Once this import has published its song, another call replaces that song and creates the first sample.
+    const r = await callWithClock('import_module', { path: 'build/a.it', output: 'own/song.json', samples_dir: 'own/wavs' }, () => {
+      if (!swapped && fs.existsSync(song)) {
+        swapped = true;
+        fs.writeFileSync(`${song}.other`, 'theirs');
+        fs.renameSync(`${song}.other`, song);
+        fs.mkdirSync(path.join(w, 'own/wavs'), { recursive: true });
+        fs.writeFileSync(path.join(w, 'own/wavs/01.wav'), 'theirs too');
+      }
+      return performance.now();
+    });
+    toolError(r, /own\/wavs\/01\.wav exists.*left in place, since another call replaced them: own\/song\.json/s);
+    assert.equal(fs.readFileSync(song, 'utf8'), 'theirs', 'the other call\'s song was not removed');
+    assert.equal(fs.readFileSync(path.join(w, 'own/wavs/01.wav'), 'utf8'), 'theirs too');
+    assert.deepEqual(fs.readdirSync(path.join(w, 'own/wavs')), ['01.wav'], 'no sample of this call is left');
+  });
+
+  test('the deadline is checked before each file published; a call that runs out removes what it created', async () => {
+    const late = (file) => () => performance.now() + (fs.existsSync(path.join(w, file)) ? 1e12 : 0);
+    const r = await callWithClock('import_module', { path: 'build/a.it', output: 'late/song.json', samples_dir: 'late/wavs' }, late('late/song.json'));
+    toolError(r, /limit for one call.*removed what this call had created \(late\/song\.json\)/s);
+    assert.ok(!fs.existsSync(path.join(w, 'late/song.json')) && !fs.existsSync(path.join(w, 'late/wavs/01.wav')));
+    // build_song: the module and its manifest, one at a time.
+    const b = await callWithClock('build_song', { path: 'songs/adaptive.json', output: 'late/ad.it' }, late('late/ad.it'));
+    toolError(b, /limit for one call.*removed what this call had created \(late\/ad\.it\)/s);
+    assert.ok(!fs.existsSync(path.join(w, 'late/ad.it')) && !fs.existsSync(path.join(w, 'late/ad.cozy.json')));
+    // render_wav: the clock is read when the call is accepted, for the worker's deadline, when the worker
+    // starts, and before the WAV is published; late at that last reading, the existing WAV stays as it was.
+    fs.writeFileSync(path.join(w, 'late/a.wav'), 'kept');
+    let reads = 0;
+    toolError(await callWithClock('render_wav', { path: 'songs/a.json', output: 'late/a.wav' }, () => performance.now() + (++reads >= 4 ? 1e12 : 0)),
+      /limit for one call.*Nothing was written/s);
+    assert.equal(fs.readFileSync(path.join(w, 'late/a.wav'), 'utf8'), 'kept');
+  });
+
+  test('a full report has a name the call decides: the same call rewrites the same file', async () => {
+    const reports = path.join(w, 'build/mcp');
+    fs.rmSync(reports, { recursive: true, force: true });
+    const a = await okIn('build_song', { path: 'songs/a.json', format: 'midi' }, { maxInlineResultBytes: 300 });
+    const b = await okIn('build_song', { path: 'songs/a.json', format: 'midi' }, { maxInlineResultBytes: 300 });
+    assert.equal(a.fullReport, b.fullReport);
+    assert.equal(fs.readdirSync(reports).length, 1);
+    const c = await okIn('build_song', { path: 'songs/a.json', format: 'midi', output: 'build/other.mid' }, { maxInlineResultBytes: 300 });
+    assert.notEqual(c.fullReport, a.fullReport, 'another call, another file');
+  });
+
+  test('read_song returns a song whole or refuses it with its size', async () => {
+    const r = await callIn('read_song', { path: 'siege.json' });
+    toolError(r, new RegExp(`over the ${LIMITS.maxInlineResultBytes}-byte limit of one result`));
+    assert.match(r.content[0].text, /\d+ bytes as a result/);
+    const a = await callIn('read_song', { path: 'songs/a.json' });
+    assert.deepEqual(a.structuredContent.song, SONG);
+    assert.deepEqual(JSON.parse(a.content[1].text).song, SONG, 'the song is in the JSON text too');
+  });
+
+  // Every tool, at the default limits and at reduced ones: the structured result fits the tool's
+  // output schema and the structured limit, the readable text fits the text limit, and the JSON
+  // text block is the structured result.
+  const everyTool = (tag) => [
+    ['validate_song', { path: 'siege.json' }],
+    ['read_song', { path: 'songs/a.json' }],
+    ['lint_song', { path: 'siege.json' }],
+    ['save_song', { path: `out-${tag}/s.json`, song: SONG }],
+    ['build_song', { path: 'siege.json', output: `out-${tag}/siege.it` }],
+    ['build_song', { path: 'songs/lantern.json', format: 'mod', output: `out-${tag}/l.mod` }],
+    ['render_song', { path: 'songs/a.json' }],
+    ['render_wav', { path: 'songs/a.json', output: `out-${tag}/a.wav` }],
+    ['analyze_module', { path: `out-${tag}/siege.it` }],
+    ['analyze_module', { path: `out-${tag}/siege.it`, pattern: 0 }],
+    ['check_adaptive', { path: 'siege.json', runtime: 'godot' }],
+    ['diff_songs', { old: 'songs/a.json', new: 'siege.json' }],
+    ['compare_loudness', { paths: ['build/a.it', `out-${tag}/a.wav`] }],
+    ['list_presets', {}],
+    ['describe_preset', { name: 'snare.tight' }],
+    ['listening_status', {}],
+    ['import_module', { path: `out-${tag}/siege.it`, output: `out-${tag}/imp.json`, samples_dir: `out-${tag}/wavs` }],
+  ];
+  for (const [tag, limits] of [['default', {}], ['small', { maxInlineResultBytes: 2000, maxTextBytes: 2000 }], ['tiny', { maxInlineResultBytes: 600, maxTextBytes: 600 }]]) {
+    test(`every tool's result fits its output schema and the limits (${tag})`, async () => {
+      const lim = { ...LIMITS, ...limits };
+      const calls = everyTool(tag);
+      assert.deepEqual([...new Set(calls.map((c) => c[0]))].sort(), [...TOOL_NAMES].sort(), 'every tool is called');
+      let cut = 0;
+      for (const [name, args] of calls) {
+        const r = await callIn(name, args, limits);
+        const what = `${name} ${JSON.stringify(args)} (${tag})`;
+        assert.ok(Buffer.byteLength(r.content[0].text) <= lim.maxTextBytes, `${what}: text of ${Buffer.byteLength(r.content[0].text)} bytes`);
+        if (r.structuredContent === undefined) {
+          assert.equal(r.isError, true, what);
+          assert.ok(name === 'read_song' && /limit of one result/.test(r.content[0].text), `${what}: ${r.content[0].text.slice(0, 300)}`);
+          continue;
+        }
+        const sc = r.structuredContent;
+        assert.ok(!r.isError || name === 'build_song', `${what}: ${r.content[0].text.slice(0, 300)}`);
+        assert.deepEqual(validate(TOOLS.find((t) => t.name === name).outputSchema, sc), [], what);
+        assert.ok(Buffer.byteLength(JSON.stringify(sc)) <= lim.maxInlineResultBytes, `${what}: ${Buffer.byteLength(JSON.stringify(sc))} bytes`);
+        assert.deepEqual(JSON.parse(r.content[1].text), sc, what);
+        if (sc.truncated) cut++;
+      }
+      if (tag !== 'default') assert.ok(cut >= 5, `${cut} results were cut at the ${tag} limits`);
+    });
+  }
 });

@@ -6,7 +6,7 @@
  *   node tools/listen.js review <song.json | module> [--against old.json | --since <rev>] [--out <dir>]
  *                               [--max-seconds 600] [--max-wall-seconds 120] [--no-level-match]
  *   node tools/listen.js record <verdicts.json> [--by <name>]
- *   node tools/listen.js status [paths...] [--require] [--json]
+ *   node tools/listen.js status [paths...] [--require] [--json] [--no-history]
  *
  * Every command takes --ledger <file> (default: listening.jsonl at the repository root); song
  * paths in the ledger are relative to the ledger's folder. Nothing here plays audio aloud, and
@@ -17,7 +17,7 @@ import path from 'path';
 import { ROOT } from './resolve-sample.js';
 import { isMain, parseCli, usageError, outputClash, songSampleFiles } from './cli.js';
 import { diffSongs } from './song-diff-core.js';
-import { buildOf, compileSong, isSong, whatError, parseLedger, ledgerLine, songStatus, sidecarOf, gitHead, gitUserName, gitShow, gitTop, gitReader, sha256, MODULE_EXT, LEDGER_KEYS } from './listen-core.js';
+import { buildOf, compileSong, isSong, songFileKind, whatError, parseLedger, ledgerLine, songStatus, sidecarOf, gitHead, gitUserName, gitShow, gitTop, gitReader, sha256, MODULE_EXT, LEDGER_KEYS } from './listen-core.js';
 import { renderReview, DEFAULTS } from './listen-review.js';
 import { encodeWav, RATE } from './listen-render.js';
 import { pageHtml } from './listen-page.js';
@@ -26,7 +26,7 @@ import { itToSong } from './it2json.js';
 const USAGE = {
   review: 'Usage: node tools/listen.js review <song.json | module> [--against <old.json> | --since <rev>] [--out <dir>] [--max-seconds 600] [--max-wall-seconds 120] [--no-level-match] [--ledger <file>]',
   record: 'Usage: node tools/listen.js record <verdicts.json> [--by <name>] [--ledger <file>]',
-  status: 'Usage: node tools/listen.js status [paths...] [--require] [--json] [--ledger <file>]',
+  status: 'Usage: node tools/listen.js status [paths...] [--require] [--json] [--no-history] [--ledger <file>]',
 };
 const ALL_USAGE = `Usage: node tools/listen.js <review | record | status> ...\n${Object.values(USAGE).join('\n')}`;
 const DEFAULT_LEDGER = path.join(ROOT, 'listening.jsonl');
@@ -264,18 +264,21 @@ export function findSongs(paths) {
       }
       return;
     }
-    if (/\.json$/i.test(p) && !/\.cozy\.json$/i.test(p)) {
-      // A JSON file that cannot be read or parsed may be a broken song: list it, and status says why it cannot be built.
-      if (named) { out.push(p); return; }
-      try { if (isSong(JSON.parse(fs.readFileSync(p, 'utf8')))) out.push(p); } catch { out.push(p); }
-    } else if (MODULE_EXT.test(p) && (named || !fs.existsSync(p.replace(/\.[^./\\]+$/, '.json')))) out.push(p);
+    // A JSON file that cannot be read or parsed may be a broken song: listed, and status says why it cannot be built.
+    if (songFileKind(p, named)) out.push(p);
   };
   for (const p of paths) walk(p, true);
   return out;
 }
 
+/**
+ * status. With --no-history, what it reports comes from the ledger and the current build alone:
+ * git is not run and no earlier version is compiled, so a stale song says when it was heard and at
+ * which build, without a summary of what changed since (the MCP server runs it so, having vetted
+ * every file the current build reads).
+ */
 function status(args) {
-  const { values: v, positionals } = parseCli(USAGE.status, { require: flag, json: flag, ledger: string }, args, 2);
+  const { values: v, positionals } = parseCli(USAGE.status, { require: flag, json: flag, 'no-history': flag, ledger: string }, args, 2);
   const ledger = v.ledger ?? DEFAULT_LEDGER, dir = path.dirname(path.resolve(ledger));
   const paths = positionals.length ? positionals : ['songs', 'examples', 'demos'].map((d) => path.join(dir, d)).filter((d) => fs.existsSync(d));
   for (const p of positionals) if (!fs.existsSync(p)) throw new Refusal(`${p}: no such file or folder`);
@@ -290,7 +293,7 @@ function status(args) {
     if (s.state === 'issue') row.issues = s.issues.map((e) => ({ what: e.what, note: e.note, by: e.by, at: e.at }));
     if (s.earlier && s.state !== 'heard') {
       row.earlier = { build: s.earlier.build, at: s.earlier.at, by: s.earlier.by, commit: s.earlier.commit };
-      if (b.song && s.earlier.commit) {
+      if (b.song && s.earlier.commit && !v['no-history']) {
         const text = gitShow(file, s.earlier.commit);
         try {
           if (text !== null) {
@@ -316,7 +319,7 @@ function status(args) {
       else if (r.state === 'heard') tail = `: whole ok by ${r.by} on ${day(r.at)}; heard: ${r.parts.join(', ')}`;
       else if (r.state === 'issue') tail = `: ${r.issues.length} open issue${r.issues.length === 1 ? '' : 's'} at this build: ${r.issues.map((i) => `${i.what}${i.note ? ` (${JSON.stringify(i.note)})` : ''}`).join('; ')}`;
       else if (r.state === 'stale') tail = `: heard build ${short(r.earlier.build)} on ${day(r.earlier.at)}${r.earlier.commit ? ` (commit ${r.earlier.commit})` : ''}` +
-        `${r.earlier.since ? `; since then: ${r.earlier.since}` : r.earlier.commit ? '' : '; no commit recorded, so no diff'}${r.earlier.caveat ? ` (${r.earlier.caveat})` : ''}`;
+        `${r.earlier.since ? `; since then: ${r.earlier.since}` : v['no-history'] ? '; history not read, so no diff' : r.earlier.commit ? '' : '; no commit recorded, so no diff'}${r.earlier.caveat ? ` (${r.earlier.caveat})` : ''}`;
       else if (r.parts.length) tail = `: never heard whole at this build; parts heard: ${r.parts.join(', ')}`;
       if (r.earlierIssues) tail += ` [${r.earlierIssues} issue${r.earlierIssues === 1 ? '' : 's'} noted at earlier builds]`;
       console.log(head + tail);
