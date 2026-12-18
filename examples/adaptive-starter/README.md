@@ -20,7 +20,7 @@ music.transitionTo('combat', { via: 'bridge' }); // which section plays next
 | `song.gen.js` | The cue's source: a generator script. The plan is the comment at the top. |
 | `song.json` | What the generator writes. Do not edit it by hand. |
 | `song.it`, `song.cozy.json` | The built module and its adaptive manifest, checked in so the page needs no build step. |
-| `starter.js` | The scene. At the top: `musicFor` (game state in, `{ intensity, section }` out), `mayRequest` (the rule against flapping) and `steer` (the runtime calls). Then the game, one run's state and `readout` (what the panel shows), then drawing and input. |
+| `starter.js` | The scene. At the top: `musicFor` (game state in, `{ intensity, section }` out), `mayRequest` (the rule against flapping), `calmFor` (a touch always brings combat) and `steer` (the runtime calls). Then the game, one run's state and `readout` (what the panel shows), then drawing and input. |
 | `index.html` | The page. It loads the runtime from `../../player/cozy-adaptive.js` and nothing from the network. |
 
 ## Run it
@@ -44,11 +44,13 @@ These are on the page too:
 2. Now and then one shape turns toward the lantern (◈). Step aside: it gives up after 12 seconds.
 3. A shape that touches the lantern starts combat, through a one-bar bridge. The lantern drives
    it off (◇) and it leaves the field.
-4. Combat ends once the driven-off shape has left the field and nothing has touched the lantern
-   for 4 more seconds. Then explore returns.
+4. A touch always brings combat, even when rule 5 makes it wait. Once combat plays, it ends 4
+   seconds after the latest of: combat starting, the last touch, the driven-off shape leaving the
+   field. Then explore returns.
 5. The music changes only at a bar line, every 2 seconds. Once a change is requested, no other is
    sent until it has arrived and the new section has played for 6 seconds: *Next* says what is
-   waiting.
+   waiting. A return to explore that falls due during the wait is sent when the wait ends, unless
+   the lantern is touched again.
 
 A visitor who does nothing hears explore for 20 seconds or more, the intensity rising and falling
 as shapes pass, then a combat of about 8 to 14 seconds, then explore again, and so on.
@@ -56,7 +58,9 @@ as shapes pass, then a combat of about 8 to 14 seconds, then explore again, and 
 in each section, the intensity's range and every runtime call. Rule 5 is `mayRequest`: a request
 for the section playing or pending is never sent, and a contrary request waits until the first
 has arrived and held. Without it, a shape grazing the lantern just as combat was ending would ask
-for explore and then combat again within a second, before explore could even start.
+for explore and then combat again within a second, before explore could even start. Rule 4 is
+`calmFor`: a touch is an event, not a state, so until combat has been heard after it there is no
+calm, and a combat request that rule 5 holds is never dropped because the shape left early.
 
 ## The cue
 
@@ -91,7 +95,7 @@ Every bar starts each channel with a note or a cut, so any bar line is a clean p
    Rebuild, then reload the page.
 3. **The game-to-music mapping.** In `starter.js`, `TUNING` and `musicFor`. `far` and `near` set
    the distances that map to intensity 0 and 1; `calmSeconds` is how long combat lasts after the
-   driven-off shape has gone; `holdSeconds` is the least time a section plays before another
+   latest of combat starting, the last touch and the driven-off shape leaving; `holdSeconds` is the least time a section plays before another
    change is requested. `musicFor` is a plain function, so you can change the rule (count the
    shapes in range instead of the nearest one, say) without touching the drawing. `SCENE` sets
    the game's own pace: how fast shapes move, when one turns toward the lantern. No rebuild:
@@ -135,7 +139,7 @@ music.set_intensity(intensity)
 music.transition_to("combat", "bridge")
 ```
 
-Port `musicFor` and `mayRequest` to GDScript as they are: they only read a distance, a count
+Port `musicFor`, `mayRequest` and `calmFor` to GDScript as they are: they only read a distance, a count
 and two timers. Feed `arrive` from the wrapper's `section_changed` signal.
 
 Nobody has listened to this cue yet. Lint, levels and renders check it; they do not judge it.

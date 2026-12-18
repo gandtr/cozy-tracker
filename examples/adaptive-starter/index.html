@@ -127,19 +127,21 @@
         <li>Now and then one shape turns toward the lantern (◈). Step aside: it gives up after 12 seconds.</li>
         <li>A shape that touches the lantern starts combat, through a one-bar bridge. The lantern
           drives it off (◇) and it leaves the field.</li>
-        <li>Combat ends once the driven-off shape has left the field and nothing has touched the
-          lantern for 4 more seconds. Then explore returns.</li>
+        <li>A touch always brings combat, even when rule 5 makes it wait. Once combat plays, it
+          ends 4 seconds after the latest of: combat starting, the last touch, the driven-off shape
+          leaving the field. Then explore returns.</li>
         <li>The music changes only at a bar line, every 2 seconds. Once a change is requested, no
           other is sent until it has arrived and the new section has played for 6 seconds:
-          <em>Next</em> says what is waiting.</li>
+          <em>Next</em> says what is waiting. A return to explore that falls due during the wait is
+          sent when the wait ends, unless the lantern is touched again.</li>
       </ol>
     </section>
     <section aria-labelledby="source-h">
       <h2 id="source-h">The source</h2>
       <ul>
         <li><a href="song.gen.js">song.gen.js</a>, the cue's generator. Its plan is the comment at the top.</li>
-        <li><a href="starter.js">starter.js</a>, this scene. <code>musicFor</code> and <code>mayRequest</code>
-          at the top are the game-to-music rules.</li>
+        <li><a href="starter.js">starter.js</a>, this scene. <code>musicFor</code>, <code>mayRequest</code>
+          and <code>calmFor</code> at the top are the game-to-music rules.</li>
         <li><a href="https://github.com/gandtr/cozy-tracker/blob/main/examples/adaptive-starter/README.md">The example's README</a>:
           run it locally, change the cue, rebuild it.</li>
         <li><a href="https://github.com/gandtr/cozy-tracker/blob/main/docs/adaptive-check.md">adaptive-check</a>:

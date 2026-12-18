@@ -23,8 +23,9 @@ export const TUNING = Object.freeze({
  *   nearest: distance from the lantern's edge to the nearest drifting shape's edge, in field
  *            heights (Infinity when none is on the field);
  *   fleeing: how many shapes that touched the lantern are still being driven off;
- *   calm:    seconds since the last touch or since the last driven-off shape left, whichever
- *            is later (Infinity if nothing has touched the lantern yet).
+ *   calm:    the calm that counts toward ending combat, from calmFor: 0 until combat has been
+ *            heard after the last touch, then seconds since the latest of combat starting, the
+ *            last touch and the driven-off shape leaving (Infinity if nothing has touched yet).
  * @returns {{ intensity: number, section: 'explore' | 'combat' }}
  */
 export function musicFor({ nearest, fleeing = 0, calm = Infinity }, tuning = TUNING) {
@@ -55,6 +56,21 @@ export function mayRequest(section, track, now, tuning = TUNING) {
 export function arrive(track, section, now) {
   if (section === track.playing) return track;
   return { playing: section, arrivedAt: now, pending: section === track.pending ? null : track.pending };
+}
+
+/**
+ * The calm that counts toward ending combat, the `calm` musicFor reads. A touch is an event,
+ * not a state: until combat has been heard after the last touch there is no calm at all, so the
+ * touch keeps asking for combat however long mayRequest holds it. Once combat plays, the 4 s
+ * countdown runs from the latest of: combat starting, the last touch, the driven-off shape
+ * leaving (`calm`, the game's own count from the last two).
+ * @param {{ now: number, calm: number, touchedAt: number, heardAt: number, playing: string, arrivedAt: number }} s
+ *   heardAt: the last time combat was the section playing (-Infinity if never).
+ */
+export function calmFor({ now, calm, touchedAt, heardAt, playing, arrivedAt }) {
+  if (touchedAt > heardAt) return 0;
+  if (playing === 'combat') return Math.min(calm, now - arrivedAt);
+  return calm;
 }
 
 /**
@@ -197,7 +213,6 @@ export function nearestGap(game) {
   return game.shapes.reduce((n, s) => (s.wait > 0 || s.kind === 'flee' ? n : Math.min(n, Math.max(0, gap(game.lantern, s)))), Infinity);
 }
 export const fleeingCount = (game) => game.shapes.filter((s) => s.kind === 'flee' && s.wait <= 0).length;
-export const gameState = (game) => ({ nearest: nearestGap(game), fleeing: fleeingCount(game), calm: game.calm });
 
 // ---------------------------------------------------------------------------------------------
 // One run: everything that belongs to one Start..Stop. A new run is a fresh object, so nothing
@@ -210,14 +225,18 @@ export function newRun(seed) {
     asked: { intensity: 0, section: 'explore' },  // what was last requested: create() starts explore at 0
     wanted: { intensity: 0, section: 'explore' }, // what musicFor asks for now
     track: { playing: 'explore', pending: null, arrivedAt: 0 },
+    heardAt: -Infinity,                           // the last time combat was playing
     lastLayers: null,                             // the layer names last announced
   };
 }
 
 /** One frame: move the game, ask musicFor, apply the anti-flap rule, make the calls. */
 export function advance(run, dt, move, music, log = () => {}) {
-  update(run.game, dt, move);
-  run.wanted = musicFor(gameState(run.game));
+  const { game, track } = run;
+  update(game, dt, move);
+  if (track.playing === 'combat') run.heardAt = game.time;
+  const calm = calmFor({ now: game.time, calm: game.calm, touchedAt: game.touchedAt, heardAt: run.heardAt, playing: track.playing, arrivedAt: track.arrivedAt });
+  run.wanted = musicFor({ nearest: nearestGap(game), fleeing: fleeingCount(game), calm });
   const section = mayRequest(run.wanted.section, run.track, run.game.time) ? run.wanted.section : run.asked.section;
   const before = run.asked;
   run.asked = steer(music, { intensity: run.wanted.intensity, section }, before, log);
@@ -229,6 +248,7 @@ export function advance(run, dt, move, music, log = () => {}) {
 /** The runtime started `section` (its onSection callback). */
 export function sectionStarted(run, section) {
   run.track = arrive(run.track, section, run.game.time);
+  if (section === 'combat') run.heardAt = run.game.time;
 }
 
 /** The field's text alternative. `game` is null while nothing is playing. */

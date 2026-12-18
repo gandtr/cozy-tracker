@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { validateSong } from '../tools/validate-song.js';
 import { renderRoute } from '../tools/hosted/route.js';
 import {
-  musicFor, mayRequest, arrive, steer, TUNING, SCENE, newRun, advance, sectionStarted, readout, describe,
+  musicFor, mayRequest, arrive, calmFor, steer, TUNING, SCENE, newRun, advance, sectionStarted, readout, describe,
 } from '../examples/adaptive-starter/starter.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -278,19 +278,179 @@ test('a visitor who keeps clear of the shapes stays in explore: the turned shape
   }
 });
 
-test('combat ends by the stated rule: the driven-off shape leaves, then 4 calm seconds', () => {
-  const run = newRun(3);
-  const music = simMusic(run);
-  let touched = null, left = null, wantedExplore = null;
-  for (let f = 0; f < 60 * 120 && wantedExplore === null; f++) {
-    advance(run, 1 / 60, { x: 0, y: 0 }, music);
-    const fleeing = run.game.shapes.some((s) => s.kind === 'flee');
-    if (touched === null && fleeing) touched = run.game.time;
-    if (touched !== null && left === null && !fleeing) left = run.game.time;
-    if (left !== null && run.wanted.section === 'explore') wantedExplore = run.game.time;
+// Frames at 60 a second with the 2-second bar clock of simMusic; `each(run, music)` runs before
+// each frame and may steer or inject; returns the frame's move.
+function drive(run, music, seconds, each = () => ({ x: 0, y: 0 })) {
+  const frames = Math.round(seconds * 60);
+  for (let f = 0; f < frames; f++) {
+    if (run.quiet) quiet(run);
+    advance(run, 1 / 60, each(run, music) ?? { x: 0, y: 0 }, music);
+    if (run.game.time >= run.nextBar - 1e-9) { run.nextBar += 2; music.bar(); }
   }
-  assert.ok(touched !== null && left !== null && wantedExplore !== null);
-  assert.ok(Math.abs(wantedExplore - left - TUNING.calmSeconds) < 0.05, `explore wanted ${(wantedExplore - left).toFixed(2)} s after the shape left`);
+}
+function startRun(seed) {
+  const run = newRun(seed);
+  run.nextBar = 2;
+  const music = simMusic(run);
+  const arrivals = [];
+  const bar = music.bar;
+  music.bar = () => { const before = run.track.playing; bar(); if (run.track.playing !== before) arrivals.push([run.track.playing, run.game.time]); };
+  return { run, music, arrivals };
+}
+const combatCalls = (music) => music.calls.filter((c) => c.call === 'transitionTo' && c.name === 'combat');
+
+test('calmFor: no calm until combat has been heard after the touch, then from the latest of arrival, touch and leaving', () => {
+  const base = { now: 20, calm: 10, touchedAt: 5, heardAt: -Infinity, playing: 'explore', arrivedAt: 0 };
+  assert.equal(calmFor(base), 0, 'touched, combat never heard: no calm, however long the shape has been gone');
+  assert.equal(calmFor({ ...base, playing: 'bridge', arrivedAt: 18 }), 0);
+  assert.equal(calmFor({ ...base, playing: 'combat', arrivedAt: 18, heardAt: 20 }), 2, 'counts from combat starting');
+  assert.equal(calmFor({ ...base, calm: 1, playing: 'combat', arrivedAt: 10, heardAt: 20 }), 1, 'or from the shape leaving, if later');
+  assert.equal(calmFor({ ...base, playing: 'explore', heardAt: 12 }), 10, 'combat was heard: the game calm');
+  assert.equal(calmFor({ ...base, touchedAt: 13, playing: 'explore', heardAt: 12 }), 0, 'a touch after combat ended owes combat again');
+  assert.equal(calmFor({ ...base, touchedAt: -Infinity, calm: Infinity }), Infinity, 'never touched');
+});
+
+// A review found a touch that never became combat: the shape left within the six-second hold,
+// the calm timer ran out before the hold did, and the held request was dropped.
+test('the reviewed sequence: seed 1598, Up for 1.15 s then Down; the touch at 1.05 s brings combat', () => {
+  const { run, music, arrivals } = startRun(1598);
+  let touched = null;
+  drive(run, music, 20, (r) => {
+    if (touched === null && r.game.touchedAt > -Infinity) touched = r.game.touchedAt;
+    return { x: 0, y: r.game.time < 1.15 ? -1 : 1 };
+  });
+  assert.ok(Math.abs(touched - 1.05) < 0.02, `touched at ${touched}`);
+  const calls = combatCalls(music);
+  assert.equal(calls.length, 1, `combat requests: ${JSON.stringify(calls)}`);
+  assert.ok(Math.abs(calls[0].t - HOLD) < 0.05, `sent when the hold ended, at ${calls[0].t.toFixed(2)} s`);
+  assert.deepEqual(arrivals.slice(0, 2).map((a) => a[0]), ['bridge', 'combat']);
+  const combatAt = arrivals[1][1], back = arrivals.find((a) => a[0] === 'explore');
+  assert.ok(back && back[1] - combatAt >= HOLD && back[1] - combatAt >= TUNING.calmSeconds, 'combat plays its minimum before explore returns');
+});
+
+// Put a shape on the lantern: the touch happens in the next frame. With `quick`, the touched
+// shape is then taken off the field at once, the case the review found (it left early).
+function touchNow(run, quick) {
+  const s = run.game.shapes.find((x) => x.kind === 'drift' && x.wait <= 0) ?? run.game.shapes[0];
+  Object.assign(s, { x: run.game.lantern.x, y: run.game.lantern.y, kind: 'drift', wait: 0, dir: { x: 1, y: 0 } });
+  run.injected = { shape: s, quick };
+}
+function afterTouch(run) {
+  const inj = run.injected;
+  if (inj?.quick && inj.shape.kind === 'flee') { Object.assign(inj.shape, { x: -1, y: -1 }); run.injected = null; }
+}
+// No shape turns toward the lantern, and one that has is taken off the field: only injected
+// touches. Drifting shapes pass the lantern at 0.15 or more while it stands still.
+function quiet(run) {
+  run.game.nextSeek = Infinity;
+  for (const s of run.game.shapes) if (s.kind === 'seek') Object.assign(s, { kind: 'drift', seeker: false, x: -1, y: -1 });
+}
+const calm = (run) => { run.quiet = true; quiet(run); };
+
+test('the same after a completed combat: a touch while explore is held still brings combat', () => {
+  const { run, music, arrivals } = startRun(1598);
+  drive(run, music, 20, (r) => ({ x: 0, y: r.game.time < 1.15 ? -1 : 1 }));
+  calm(run);
+  drive(run, music, 30, () => ({ x: 0, y: 0 }));
+  const back = arrivals.find((a) => a[0] === 'explore');
+  assert.ok(back, 'explore resumed');
+  // touch 1 s into explore's hold, with the shape gone at once
+  const first = arrivals.length;
+  drive(run, music, run.nextBar - run.game.time, () => ({ x: 0, y: 0 })); // to a bar line
+  const explored = run.track.arrivedAt;
+  assert.equal(run.track.playing, 'explore');
+  drive(run, music, 1, () => ({ x: 0, y: 0 }));
+  touchNow(run, true);
+  drive(run, music, 30, (r) => { afterTouch(r); });
+  assert.deepEqual(arrivals.slice(first).map((a) => a[0]), ['bridge', 'combat', 'explore']);
+  assert.ok(combatCalls(music).at(-1).t >= explored + HOLD - 1e-6);
+});
+
+test('a touch at any point of a hold always yields exactly one combat, and explore after it', () => {
+  for (const seed of [1, 2, 3, 4]) {
+    for (const quick of [true, false]) {
+      for (let at = 0; at <= 8; at += 0.25) {
+        const where = `seed ${seed}, touch ${at} s into explore${quick ? ', shape gone at once' : ''}`;
+        // from the start (explore since 0 s) ...
+        const { run, music, arrivals } = startRun(seed);
+        calm(run);
+        drive(run, music, at);
+        touchNow(run, quick);
+        drive(run, music, 40, (r) => { afterTouch(r); });
+        const combats = arrivals.filter((a) => a[0] === 'combat');
+        assert.equal(combats.length, 1, `${where}: ${JSON.stringify(arrivals)}`);
+        assert.equal(arrivals.at(-1)[0], 'explore', `${where}: explore returns`);
+        assert.equal(combatCalls(music).length, 1, where);
+      }
+    }
+  }
+  // ... and during the hold after a combat, and during a pending request or the bridge
+  for (const seed of [1, 2]) {
+    for (let at = 0; at <= 10; at += 0.5) {
+      const { run, music, arrivals } = startRun(seed);
+      calm(run);
+      touchNow(run, true);
+      drive(run, music, 1 / 60);
+      afterTouch(run);
+      drive(run, music, 30, (r) => { afterTouch(r); });
+      const back = arrivals.find((a) => a[0] === 'explore');
+      assert.ok(back, `seed ${seed}: first combat ends`);
+      const before = arrivals.length;
+      drive(run, music, at);
+      touchNow(run, true);
+      drive(run, music, 40, (r) => { afterTouch(r); });
+      const later = arrivals.slice(before).map((a) => a[0]);
+      assert.deepEqual(later, ['bridge', 'combat', 'explore'], `seed ${seed}, touch ${at} s after explore returned: ${later}`);
+    }
+    // a second touch while the first is pending or on the bridge: still one combat
+    for (let at = 0; at <= 10; at += 0.5) {
+      const { run, music, arrivals } = startRun(seed);
+      calm(run);
+      drive(run, music, 7);
+      touchNow(run, true);
+      drive(run, music, at, (r) => { afterTouch(r); });
+      if (!arrivals.some((a) => a[0] === 'combat')) touchNow(run, true); // combat still pending or on the bridge
+      drive(run, music, 40, (r) => { afterTouch(r); });
+      assert.equal(arrivals.filter((a) => a[0] === 'combat').length, 1, `seed ${seed}, second touch ${at} s later: ${JSON.stringify(arrivals)}`);
+    }
+  }
+});
+
+test('a return to explore that falls due during a hold is sent when the hold ends, unless the lantern was touched again', () => {
+  // explore since 0 s; touched at 7 s with the shape gone at once; combat arrives at 10 s
+  const setup = () => {
+    const ctx = startRun(5);
+    calm(ctx.run);
+    drive(ctx.run, ctx.music, 7);
+    touchNow(ctx.run, true);
+    for (let n = 0; n < 600 && ctx.run.track.playing !== 'combat'; n++) drive(ctx.run, ctx.music, 1 / 60, (r) => { afterTouch(r); });
+    assert.equal(ctx.run.track.playing, 'combat');
+    return ctx;
+  };
+  const exploreCalls = (music) => music.calls.filter((c) => c.call === 'transitionTo' && c.name === 'explore');
+  {
+    // calm reaches 4 s from combat's start at +4 s, two seconds before the hold ends at +6 s
+    const { run, music } = setup();
+    const combatAt = run.track.arrivedAt;
+    drive(run, music, 4.5);
+    assert.equal(run.wanted.section, 'explore', 'explore is due');
+    assert.equal(exploreCalls(music).length, 0, 'and held');
+    drive(run, music, 6);
+    assert.equal(exploreCalls(music).length, 1);
+    assert.ok(Math.abs(exploreCalls(music)[0].t - (combatAt + HOLD)) < 0.05, `explore sent at ${exploreCalls(music)[0].t.toFixed(2)}, combat began ${combatAt.toFixed(2)}`);
+  }
+  {
+    const { run, music } = setup();
+    drive(run, music, 4.5); // explore due, held
+    assert.equal(run.wanted.section, 'explore');
+    const second = run.game.time;
+    touchNow(run, true); // touched again before the hold ends
+    drive(run, music, 3, (r) => { afterTouch(r); });
+    assert.equal(exploreCalls(music).length, 0, 'not sent: touched again');
+    drive(run, music, 12, (r) => { afterTouch(r); });
+    assert.equal(exploreCalls(music).length, 1);
+    assert.ok(exploreCalls(music)[0].t >= second + TUNING.calmSeconds, `sent at ${exploreCalls(music)[0].t.toFixed(2)}, 4 calm seconds after the touch at ${second.toFixed(2)}`);
+  }
 });
 
 // ---------- the readout ----------
