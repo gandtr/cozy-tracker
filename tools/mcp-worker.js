@@ -17,12 +17,13 @@
  *     structure (no cells); the module is written to `stage`.
  *   { "op": "player-page", "input" (a module in staging), "label", "pattern", "from", "budget" }
  *     One page of one pattern's cells, from row `from`, up to `budget` characters of JSON.
- *   { "op": "player-pcm", "input" (a module in staging), "label", "stage", "rate", "maxSeconds", "deadlineMs" }
+ *   { "op": "player-pcm", "input" (a module in staging), "label", "stage", "rate", "maxSeconds", "deadlineMs", "mute"? }
  *     The player's fallback render: mono 16-bit little-endian PCM and a row timeline, written to `stage`.
+ *     `mute` lists zero-based channels rendered silent (the panel's mute and solo), as render does.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { renderModule, RenderError, loadLib } from './render-core.js';
+import { renderModule, RenderError, loadLib, interactive, SET_CHANNEL_MUTE } from './render-core.js';
 import { measureLoudness } from './loudness.js';
 import { encodeWav } from './listen-render.js';
 import { compileSong } from './listen-core.js';
@@ -159,6 +160,28 @@ async function openModule(bytes) {
   return { lib, mod, close: () => { if (mod) lib._openmpt_module_destroy(mod); } };
 }
 
+/**
+ * The same through libopenmpt's ext interface, with the channels in `mute` silenced by its
+ * interactive interface (as render-core.js and the player's worklet mute them). { lib, mod, close, error? }.
+ */
+async function openModuleMuted(bytes, mute) {
+  const lib = await loadLib();
+  const ptr = lib._malloc(bytes.length);
+  lib.HEAPU8.set(bytes, ptr);
+  const ext = lib._openmpt_module_ext_create_from_memory(ptr, bytes.length, 0, 0, 0, 0, 0, 0, 0);
+  lib._free(ptr);
+  const mod = ext ? lib._openmpt_module_ext_get_module(ext) : 0;
+  const close = () => { if (ext) lib._openmpt_module_ext_destroy(ext); };
+  if (!mod) return { lib, mod, close };
+  const channels = lib._openmpt_module_get_num_channels(mod);
+  const bad = mute.find((c) => !(Number.isInteger(c) && c >= 0 && c < channels));
+  if (bad !== undefined) return { lib, mod, close, error: `the module has ${channels} channels (0..${channels - 1}); cannot mute ${bad}` };
+  const setMute = interactive(lib, ext, SET_CHANNEL_MUTE);
+  if (!setMute) return { lib, mod, close, error: 'this libopenmpt build has no channel mute' };
+  for (const c of mute) setMute(ext, c, 1);
+  return { lib, mod, close };
+}
+
 const cstr = (lib, ptr) => { const s = lib.UTF8ToString(ptr); lib._openmpt_free_string(ptr); return s; };
 function metadata(lib, mod, key) {
   const k = lib._malloc(key.length + 1);
@@ -228,8 +251,10 @@ async function playerPage(job) {
 
 async function playerPcm(job) {
   const bytes = new Uint8Array(fs.readFileSync(job.input));
-  const { lib, mod, close } = await openModule(bytes);
-  if (!mod) return fail(`libopenmpt could not load ${job.label}`);
+  const mute = Array.isArray(job.mute) ? job.mute : [];
+  const { lib, mod, close, error } = mute.length ? await openModuleMuted(bytes, mute) : await openModule(bytes);
+  if (!mod) { close(); return fail(`libopenmpt could not load ${job.label}`); }
+  if (error) { close(); return fail(`${job.label}: ${error}`); }
   const STEP = 256; // frames per read: the timeline's resolution (about 12 ms at 22,050 Hz)
   const ptr = lib._malloc(4 * STEP);
   try {

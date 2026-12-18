@@ -237,7 +237,9 @@ test('every tool the skill names exists, and every tool is named in the skill or
   // Snake-case identifiers in backticks that look like tool names.
   const named = (text) => new Set([...text.matchAll(/`(?:mcp__plugin_cozy-tracker_cozy-tracker__)?([a-z]+(?:_[a-z]+)+)`/g)].map((m) => m[1]));
   const inSkill = named(SKILL);
-  const known = new Set(toolNames);
+  // A client that shows MCP App panels also gets open_player (tools/mcp-app.js); the panel's own tools are not the model's.
+  const { APP_TOOLS, appOnly } = await import('../tools/mcp-app.js');
+  const known = new Set([...toolNames, ...APP_TOOLS.filter((t) => !appOnly(t)).map((t) => t.name)]);
   const { PROMPTS } = await import('../tools/mcp-resources.js');
   // An argument of check_adaptive and the server's prompts, named as such.
   const ignore = new Set(['max_wait', ...PROMPTS.map((p) => p.name)]);

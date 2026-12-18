@@ -10,10 +10,18 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
-- A prototype player panel in the chat for clients that show MCP Apps, such as Claude Desktop with
+- A player and editor panel in the chat for clients that show MCP Apps, such as Claude Desktop with
   a local server. `open_player` shows a panel that plays a song or module (libopenmpt in the panel,
-  or a server render) and measures what the host's sandbox allows. A local test host comes with it:
-  `node tools/mcp-app-host.js`. See [docs/mcp-app.md](docs/mcp-app.md).
+  or a server render for a stricter sandbox), with mute and solo per channel, click-a-row and
+  keyboard navigation, previous and next order, a pattern loop, a follow toggle and a larger
+  display mode. A song JSON without a generator beside it can be edited there with the browser
+  tracker's own keys and rules (`player/cell-edit.js`, shared with the tracker, and its
+  `TrackerDoc`): cells, undo and redo, the order list and tempo. Edits compile and play without
+  being saved (`player_compile`); Save (`player_save`) validates the song as `save_song` does,
+  writes it only while the file is still the version the panel loaded, and then tells the model
+  through `ui/update-model-context` that the file changed. Diagnostics measure what the host
+  allows. A local test host comes with it: `node tools/mcp-app-host.js`. See
+  [docs/mcp-app.md](docs/mcp-app.md).
 - The plugin as a skills-only package for OpenAI's plugin directory: `node tools/pack-plugin.js
   openai [--out <file>] [--check]` writes a deterministic ZIP (one top-level folder; the Agent
   Plugins manifest made from `.codex-plugin/plugin.json`, the one source of the listing; the

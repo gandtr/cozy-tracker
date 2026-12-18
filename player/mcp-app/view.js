@@ -1,21 +1,31 @@
-import { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrder, createGate, waitForFrames, Cancelled, UI_PROTOCOL_VERSION } from './bridge.js';
+import { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrderRow, loopSpan, mutedChannels, createGate, waitForFrames, Cancelled, UI_PROTOCOL_VERSION } from './bridge.js';
+import { createEditor, saveAndTell } from './editor.js';
+import { cellString, EMPTY_CELL } from '../pattern-grid.js';
+import { volDecimal } from '../cell-edit.js';
 /**
- * The cozy-tracker player panel (an MCP App view): a prototype whose first job is to MEASURE what
- * the host's sandbox allows, and to play when it can. tools/mcp-app.js inlines this file, with
- * bridge.js, into the ui:// resource; it runs as one inline module script and fetches nothing.
+ * The cozy-tracker player panel (an MCP App view): plays a song or a module in the chat, and
+ * edits a song JSON. tools/mcp-app.js inlines this file, with bridge.js, editor.js and the
+ * tracker's own document, grid and cell files, into the ui:// resource; it runs as one inline
+ * module script and fetches nothing.
  *
  * Playback, in order of preference (the panel says which path is in use):
  *   a. "libopenmpt in this panel": the libopenmpt AudioWorklet (WebAssembly) bundled into the page,
  *      loaded from a blob: URL (a data: URL if blob: is refused), playing the compiled module.
- *   b. "server render": the server renders 22,050 Hz mono 16-bit PCM (player_chunk kind pcm),
- *      played as a Web Audio buffer, or through an <audio> element as a WAV when Web Audio fails.
+ *      Mute and solo go to the worklet, as in the browser tracker.
+ *   b. "server render": the server renders 22,050 Hz mono 16-bit PCM (player_chunk kind pcm) with
+ *      the muted channels silent, played as a Web Audio buffer, or through an <audio> element as
+ *      a WAV when Web Audio fails. A mute change asks for a new render.
  *   c. none: the panel says so and stays a viewer (order list and patterns).
+ * Editing (a song JSON with no generator beside it): editor.js, on the tracker's TrackerDoc and
+ * cell rules. Edits compile on the server (player_compile) and play here without being saved;
+ * Save writes the file (player_save), then tells the model through ui/update-model-context.
  * Nobody listens here: the diagnostics record that code ran (frames rendered, clocks advancing,
  * promises resolved), not that anyone heard a sound.
  */
 
 const $ = (id) => document.getElementById(id);
-const APP_INFO = { name: 'cozy-tracker-player', version: '0.1.0' };
+const APP_INFO = { name: 'cozy-tracker-player', version: '0.2.0' };
+const DISPLAY_MODES = ['inline', 'fullscreen'];
 
 // ---- diagnostics -------------------------------------------------------------------------------
 
@@ -43,8 +53,13 @@ const CHECKS = [
   ['libopenmpt.worklet', 'libopenmpt worklet ready (WebAssembly inside the AudioWorklet)'],
   ['module.fetch', 'compiled module fetched in chunks (player_chunk)'],
   ['pcm.fetch', 'server render fetched in chunks (player_chunk)'],
+  ['song.fetch', 'song text fetched for editing (player_chunk kind song)'],
+  ['edit.compile', 'an edit compiled by the server (player_compile)'],
+  ['edit.save', 'Save through the host (player_save)'],
+  ['host.modelContext', 'ui/update-model-context after a save'],
+  ['host.displayMode', 'ui/request-display-mode from the Larger button'],
   ['clipboard', 'copy the diagnostics to the clipboard'],
-  ['chat.message', 'ui/message: diagnostics sent to the chat'],
+  ['chat.message', 'ui/message: a message sent to the chat'],
 ];
 for (const [name] of CHECKS) diag.checks.set(name, { status: 'not run', detail: '' });
 
@@ -85,20 +100,23 @@ function diagText() {
   let storage = 'readable';
   try { void window.localStorage; } catch (e) { storage = errText(e); }
   const lines = [
-    'cozy-tracker player diagnostics (MCP App prototype). Nobody listened: these record that code ran, not that sound was heard.',
+    'cozy-tracker player diagnostics (MCP App). Nobody listened: these record that code ran, not that sound was heard.',
     `view ${APP_INFO.version}, UI protocol requested ${UI_PROTOCOL_VERSION}, started ${diag.started}`,
     `host: ${s.hostInfo ? `${s.hostInfo.name ?? '?'} ${s.hostInfo.version ?? ''}`.trim() : '(none yet)'}; protocol ${s.protocolVersion ?? '(none)'}${s.initError ? `; handshake failed: ${s.initError}` : ''}`,
     `hostCapabilities: ${JSON.stringify(s.hostCapabilities ?? null)}`,
-    `hostContext: theme ${ctx.theme ?? '-'}, displayMode ${ctx.displayMode ?? '-'}, platform ${ctx.platform ?? '-'}, locale ${ctx.locale ?? '-'}, containerDimensions ${JSON.stringify(ctx.containerDimensions ?? null)}, ${vars.length} style variables, fonts css ${ctx.styles?.css?.fonts ? 'given' : 'none'}`,
+    `hostContext: theme ${ctx.theme ?? '-'}, displayMode ${ctx.displayMode ?? '-'}, availableDisplayModes ${JSON.stringify(ctx.availableDisplayModes ?? null)}, platform ${ctx.platform ?? '-'}, locale ${ctx.locale ?? '-'}, containerDimensions ${JSON.stringify(ctx.containerDimensions ?? null)}, ${vars.length} style variables, fonts css ${ctx.styles?.css?.fonts ? 'given' : 'none'}`,
     `messages: ${s.received ?? 0} received, ${s.sent ?? 0} sent, ${s.ignored ?? 0} ignored; before the handshake: ${s.early?.length ? s.early.join(', ') : 'none'}`,
     `methods seen: ${Object.entries(s.seen ?? {}).map(([m, n]) => `${m} x${n}`).join(', ') || 'none'}`,
     `largest message received: ${s.largest?.bytes ?? 0} characters (${s.largest?.method ?? '-'})`,
+    `size reported: ${s.lastSize ? `${s.lastSize.width} x ${s.lastSize.height}` : 'none yet'}`,
     `origin ${location.origin}, secure context ${window.isSecureContext}, crossOriginIsolated ${window.crossOriginIsolated}, framed ${window.parent !== window}, localStorage ${storage}`,
     `permissions policy (allowed): ${permissions}`,
     `user activation: ${navigator.userActivation ? `hasBeenActive ${navigator.userActivation.hasBeenActive}` : 'not available'}`,
     `CSP in force: ${diag.policy ?? '(not revealed: no violation report yet; a blocked check below reports it)'}`,
     `CSP violations: ${diag.violations.length ? diag.violations.join(' | ') : 'none'}`,
     `playback: ${diag.playback}`,
+    `channels muted: ${player.model ? muted().join(', ') || 'none' : '-'}${player.levels ? `; worklet channel peaks over the last second: ${player.levels.peak.map((v) => v.toFixed(2)).join(' ')}` : ''}`,
+    `editing: ${player.editor ? `on (${player.editor.doc.dirty ? 'unsaved edits' : 'no unsaved edits'}, ${player.saves.length} save(s))` : player.model?.edit?.reason ? `read-only: ${player.model.edit.reason}` : 'off'}`,
     '',
     ...CHECKS.map(([name, label]) => { const c = diag.checks.get(name); return `[${c.status.toUpperCase()}] ${label}${c.detail ? `: ${c.detail}` : ''}`; }),
     '',
@@ -313,6 +331,17 @@ function onWorkletMessage(m) {
   if (d.cmd === 'pos') {
     player.pos = { order: d.order, pattern: d.pattern, row: d.row, seconds: d.pos };
     player.framesSeen++;
+    // The peak channel levels libopenmpt reported over the last second: a muted channel reads 0 (diagnostics).
+    if (Array.isArray(d.vu)) {
+      const now = performance.now();
+      if (!player.levels || now - player.levels.at > 1000) { player.levels = { at: now, peak: d.vu.map(() => 0) }; scheduleDiag(); }
+      d.vu.forEach((v, c) => { player.levels.peak[c] = Math.max(player.levels.peak[c] ?? 0, Math.max(v?.left ?? 0, v?.right ?? 0)); });
+    }
+    // Loop the pattern: the worklet has no loop of its own, so the panel sends it back to the
+    // start of the looped order as soon as a position report shows it left (within a few ms).
+    if (player.loop !== null && player.playing && player.mode === 'worklet' && d.order !== player.loop && player.everPlayed) {
+      player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: player.loop, r: 0 } });
+    }
     requestPaint();
   } else if (d.cmd === 'err') {
     note(`worklet error: ${d.val}`);
@@ -325,16 +354,23 @@ function onWorkletMessage(m) {
 // ---- the player --------------------------------------------------------------------------------
 
 const player = {
-  model: null, // open_player's structured result
+  model: null, // open_player's structured result (orders and rows updated by player_compile)
   path: null,
-  ctx: null, gain: null, node: null, audio: null, source: null,
+  etag: null, // the data the panel plays: the file's etag, or a draft's after an edit compiled
+  ctx: null, gain: null, node: null, audio: null, source: null, buffer: null,
   mode: null, // 'worklet' | 'pcm-webaudio' | 'pcm-audio' | 'none'
-  module: null, pcm: null, timeline: null,
-  playing: false, everPlayed: false, framesSeen: 0,
-  pos: null, startedAt: 0, startFrame: 0,
-  patterns: new Map(), // pattern -> rows of cells (or a Promise while loading)
+  module: null, moduleEtag: null, pcm: null, timeline: null, // pcm: { key, bytes }
+  playing: false, everPlayed: false, framesSeen: 0, run: 0,
+  pos: null, startedAt: 0, startFrame: 0, span: null,
+  patterns: new Map(), // pattern -> rows of cells from the server (or a Promise while loading), for a file the panel does not edit
   shownPattern: -1, shownRow: -1, shownOrder: -1,
   workletError: null, // an error the worklet reported before its first frames
+  mute: [], solo: null, // per channel, as the tracker keeps them; they survive Stop, Play and jumps
+  loop: null, // the order position looped, or null
+  follow: true,
+  view: 0, // the order position shown
+  cursor: { row: 0, ch: 0 },
+  editor: null, hash: null, saves: [], savedEditor: null, saving: false, conflict: false, compileGen: 0, compileTimer: null, told: null,
 };
 /** The play generation (bridge.js createGate): Play begins a run; Stop, teardown and another song cancel it. */
 const gate = createGate();
@@ -342,6 +378,19 @@ const gate = createGate();
 const volumeGain = () => { const v = Number($('volume')?.value ?? 70) / 100; return v * v; };
 const fmtTime = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '-:--');
 const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
+const isPcm = (m = player.mode) => m === 'pcm-webaudio' || m === 'pcm-audio';
+/** The order list and pattern rows the panel shows: the song being edited, else what the server reported. */
+const orders = () => player.editor ? player.editor.doc.json.order : player.model?.orders ?? [];
+const patternCount = () => player.editor ? player.editor.doc.json.patterns.length : player.model?.patterns ?? 0;
+const rowsOf = (p) => player.editor ? player.editor.doc.json.patterns[p]?.rows ?? 0 : player.model?.rows?.[p] ?? 0;
+// A song's channels come from the song (the tracker's count); the compiled module's only for a module.
+const channelCount = () => player.editor ? player.editor.channels() : player.model?.channels ?? 0;
+const channelName = (c) => player.editor ? player.editor.channelName(c, player.model.channelNames) : player.model.channelNames[c] ?? `Ch ${c + 1}`;
+const muted = () => mutedChannels(player.mute, player.solo, channelCount());
+/** What a render or the worklet is asked to mute: the muted channels the compiled module has. */
+const renderMuted = () => muted().filter((c) => c < (player.model?.channels ?? 0));
+/** The tag of the server render the panel needs now: the song version (etag) and the mute set. */
+const pcmKey = () => `${player.etag}|${renderMuted().join(',')}`;
 
 const PATHS = {
   worklet: 'libopenmpt in this panel (AudioWorklet + WebAssembly), the compiled module',
@@ -349,11 +398,25 @@ const PATHS = {
   'pcm-audio': 'server render (22,050 Hz mono 16-bit) through an <audio> element',
   none: 'no audio path works in this panel: viewer only',
 };
+const LOOP_NOTES = {
+  worklet: 'Loop pattern: the panel sends playback back to the start of the pattern as it leaves it (a few milliseconds of the next pattern can sound).',
+  'pcm-webaudio': 'Loop pattern: loops that pattern\'s stretch of the server render.',
+  'pcm-audio': 'Loop pattern is not available here: this panel plays the server render through an <audio> element, which cannot loop a stretch exactly.',
+};
 function setMode(mode, why = '') {
   player.mode = mode;
   diag.playback = `${PATHS[mode]}${why ? ` (${why})` : ''}`;
   $('path').textContent = `Playback: ${PATHS[mode]}`;
+  $('loop').disabled = mode === 'pcm-audio' || mode === 'none';
+  $('loop').title = mode === 'pcm-audio' ? LOOP_NOTES['pcm-audio'] : 'Loop the pattern at the current order';
+  if (mode === 'pcm-audio' && player.loop !== null) setLoop(null);
+  showLoopNote();
   scheduleDiag();
+}
+function showLoopNote() {
+  const text = player.loop !== null || player.mode === 'pcm-audio' ? LOOP_NOTES[player.mode] ?? '' : '';
+  $('loop-note').textContent = text;
+  $('loop-note').hidden = !text;
 }
 function setStatus(text) { $('status').textContent = text; }
 function setPlayState() {
@@ -362,48 +425,101 @@ function setPlayState() {
   $('stop').disabled = !player.playing;
 }
 
-async function openFromResult(result) {
+// ---- opening a file ----------------------------------------------------------------------------
+
+async function openFromResult(result, { force = false } = {}) {
   if (result?.isError) { setStatus(result.content?.[0]?.text ?? 'open_player failed'); return; }
   const s = structuredOf(result);
   if (!s || typeof s.etag !== 'string') { setStatus('The tool result has no player data.'); return; }
-  if (player.model?.etag === s.etag) return;
+  if (!force && player.model?.etag === s.etag && player.path === s.path) return;
+  const samePath = player.path === s.path;
   stopPlayback();
-  Object.assign(player, { model: s, path: s.path, module: null, pcm: null, timeline: null, pos: null, mode: player.mode === 'none' ? null : player.mode });
+  clearTimeout(player.compileTimer);
+  player.compileGen++;
+  Object.assign(player, { model: s, path: s.path, etag: s.etag, module: null, moduleEtag: null, pcm: null, timeline: null, buffer: null, pos: null,
+    mode: player.mode === 'none' ? null : player.mode, editor: null, hash: s.edit?.hash ?? null, conflict: false, view: 0, cursor: { row: 0, ch: 0 }, loop: null, follow: true });
+  if (player.audio) { player.audio.pause(); player.audio = null; }
+  if (!samePath) { player.mute = []; player.solo = null; } // a reload keeps mute and solo
   player.patterns.clear();
   player.shownPattern = player.shownRow = player.shownOrder = -1;
   $('title').textContent = s.title || '(untitled)';
   $('meta').textContent = `${s.path} · ${s.channels} channels · ${s.patterns} patterns · ${s.orders.length} orders · ${fmtTime(s.seconds)}`;
-  renderOrders();
+  $('conflict').hidden = true;
+  $('tell').hidden = true;
+  setLoop(null);
+  setFollow(true);
+  $('edit-bar').hidden = true;
+  $('readonly').hidden = !s.edit?.reason;
+  $('readonly').textContent = s.edit?.reason ? `Read-only: ${s.edit.reason}` : '';
   $('play').disabled = false;
   setStatus('Ready. Nothing plays until you press Play.');
-  const first = s.orders.find((p) => p < s.patterns) ?? 0;
-  showPattern(first, 0);
+  if (s.edit?.editable) await loadEditor(s);
+  renderOrders();
+  const first = orders().findIndex((p) => p < patternCount());
+  player.view = Math.max(0, first);
+  showView();
   // The tool-call probe: one pattern through the host.
   if (diag.checks.get('host.toolCall').status === 'not run') {
     await measure('host.toolCall', async () => {
       const t0 = performance.now();
-      const rows = await patternRows(first);
+      const rows = await patternRows(orders()[player.view] ?? 0);
       return `${rows.length} rows in ${Math.round(performance.now() - t0)} ms`;
     });
   }
 }
 
+/** Fetch the song text as the server read it (the bytes the content hash is of) and start the editor on it. */
+async function loadEditor(s) {
+  setStatus('Loading the song for editing…');
+  let text = null;
+  const ok = await measure('song.fetch', async () => {
+    const got = await fetchChunks(bridge.callTool, fromBase64, { path: s.path, etag: s.etag, kind: 'song', alive: () => player.model === s });
+    text = new TextDecoder().decode(got.bytes);
+    return `${got.bytes.length} bytes in ${got.chunks} chunk(s)`;
+  }).catch(() => false);
+  if (player.model !== s) return;
+  if (!ok) { $('readonly').hidden = false; $('readonly').textContent = 'Read-only: the song text could not be loaded for editing (see the diagnostics).'; setStatus('Ready. Nothing plays until you press Play.'); return; }
+  try {
+    const editor = createEditor(JSON.parse(text));
+    player.editor = editor;
+    editor.doc.onChange((change) => onDocChange(change));
+  } catch (e) { $('readonly').hidden = false; $('readonly').textContent = `Read-only: ${errText(e)}`; return; }
+  $('edit-bar').hidden = false;
+  $('grid').setAttribute('aria-readonly', 'false');
+  fillInstruments();
+  syncEditBar();
+  setStatus('Ready. Nothing plays until you press Play. Press Edit (or click a cell, then Edit) to change notes.');
+}
+
 function renderOrders() {
   const box = $('orders');
   box.textContent = '';
-  player.model.orders.forEach((p, i) => {
+  const n = patternCount();
+  orders().forEach((p, i) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'order';
     b.dataset.order = String(i);
-    const marker = p >= player.model.patterns;
+    const marker = p >= n;
     b.textContent = marker ? (p === 254 ? '+++' : '---') : hex2(p);
     b.title = marker ? `order ${i}: marker` : `order ${i}: pattern ${p}`;
     b.setAttribute('aria-label', b.title);
     b.disabled = marker;
-    b.addEventListener('click', () => jumpTo(i));
+    b.addEventListener('click', () => jumpTo(i, 0));
     box.append(b);
   });
+  player.shownOrder = -1;
+  markOrder();
+}
+
+function markOrder() {
+  const at = player.follow && player.playing && player.pos ? player.pos.order : player.view;
+  if (player.shownOrder === at) return;
+  for (const b of document.querySelectorAll('.order.now')) { b.classList.remove('now'); b.removeAttribute('aria-current'); }
+  const b = document.querySelector(`.order[data-order="${at}"]`);
+  b?.classList.add('now');
+  b?.setAttribute('aria-current', 'true');
+  player.shownOrder = at;
 }
 
 function patternRows(p) {
@@ -413,7 +529,7 @@ function patternRows(p) {
     const rows = [];
     let from = 0;
     for (let guard = 0; guard < 64 && from !== null; guard++) {
-      const r = await bridge.callTool('player_pattern', { path: player.path, pattern: p, from, etag: player.model.etag });
+      const r = await bridge.callTool('player_pattern', { path: player.path, pattern: p, from, etag: player.etag });
       if (r?.isError) throw new Error(r.content?.[0]?.text ?? 'player_pattern failed');
       const s = structuredOf(r);
       rows.push(...s.cells);
@@ -427,31 +543,119 @@ function patternRows(p) {
   return load;
 }
 
-async function showPattern(p, row) {
-  if (!player.model || !(p < player.model.patterns)) return;
-  if (player.shownPattern !== p) {
-    player.shownPattern = p;
-    player.shownRow = -1;
-    const grid = $('grid');
-    grid.setAttribute('aria-busy', 'true');
-    let rows;
+/** One cell of the song being edited, as the server formats a module's cells (note, instrument, volume in decimal, effect). */
+function jsonCell(ev) {
+  const c = cellString(ev) || EMPTY_CELL;
+  const vol = c.slice(6, 9).trim();
+  return [c.slice(0, 3), c.slice(4, 6), vol === '..' ? '...' : volDecimal(vol), c.slice(10, 13)].join(' ');
+}
+const isEmptyCell = (c) => /^\.{3}/.test(c) && !/[^.\s]/.test(c);
+
+// ---- the grid ----------------------------------------------------------------------------------
+
+/** Show the pattern at order position player.view (or the playing one when following). */
+function showView() {
+  const at = player.follow && player.playing && player.pos ? player.pos.order : player.view;
+  const p = orders()[at];
+  markOrder();
+  syncEditBar();
+  if (p === undefined || p >= patternCount()) return;
+  return showPattern(p);
+}
+
+async function showPattern(p) {
+  if (!player.model || !(p < patternCount())) return;
+  if (player.shownPattern === p) { placeCursor(); return; }
+  player.shownPattern = p;
+  player.shownRow = -1;
+  const grid = $('grid');
+  grid.setAttribute('aria-busy', 'true');
+  let rows;
+  if (player.editor) {
+    const pat = player.editor.doc.json.patterns[p];
+    rows = Array.from({ length: pat.rows }, (_, r) => Array.from({ length: channelCount() }, (_, c) => jsonCell(pat.channels?.[c]?.[String(r)])));
+  } else {
     try { rows = await patternRows(p); } catch (e) { grid.textContent = `Pattern ${p}: ${errText(e)}`; grid.removeAttribute('aria-busy'); return; }
     if (player.shownPattern !== p) return; // moved on while loading
-    const table = document.createElement('table');
-    const head = table.createTHead().insertRow();
-    const corner = document.createElement('th'); corner.textContent = `P${hex2(p)}`; head.append(corner);
-    for (const name of player.model.channelNames) { const th = document.createElement('th'); th.scope = 'col'; th.textContent = name; head.append(th); }
-    const body = table.createTBody();
-    rows.forEach((cells, r) => {
-      const tr = body.insertRow();
-      const th = document.createElement('th'); th.scope = 'row'; th.textContent = hex2(r); tr.append(th);
-      for (const c of cells) { const td = tr.insertCell(); td.textContent = c; if (/^\.{3}/.test(c) || !c.trim()) td.className = 'empty'; }
-    });
-    grid.textContent = '';
-    grid.append(table);
-    grid.removeAttribute('aria-busy');
   }
-  highlightRow(row);
+  // The ARIA grid pattern: the focusable #grid is the grid, its cells are named by aria-activedescendant.
+  const table = document.createElement('table');
+  table.setAttribute('role', 'presentation');
+  const thead = table.createTHead();
+  thead.setAttribute('role', 'presentation');
+  const head = thead.insertRow();
+  head.setAttribute('role', 'row');
+  const corner = document.createElement('th'); corner.textContent = `P${hex2(p)}`; corner.setAttribute('role', 'columnheader'); head.append(corner);
+  Array.from({ length: channelCount() }, (_, c) => channelName(c)).forEach((name, c) => {
+    const th = document.createElement('th');
+    th.setAttribute('role', 'columnheader');
+    th.dataset.ch = String(c);
+    const wrap = document.createElement('span'); wrap.className = 'ch';
+    const label = document.createElement('span'); label.className = 'name'; label.textContent = name;
+    const m = document.createElement('button'); m.type = 'button'; m.textContent = 'M'; m.dataset.mute = String(c);
+    const s = document.createElement('button'); s.type = 'button'; s.textContent = 'S'; s.dataset.solo = String(c);
+    wrap.append(label, m, s); th.append(wrap); head.append(th);
+  });
+  const body = table.createTBody();
+  body.setAttribute('role', 'presentation');
+  rows.forEach((cells, r) => {
+    const tr = body.insertRow();
+    tr.setAttribute('role', 'row');
+    const th = document.createElement('th'); th.setAttribute('role', 'rowheader'); th.textContent = hex2(r); th.dataset.row = String(r);
+    th.title = `Play from row ${r}`; tr.append(th);
+    cells.forEach((c, ch) => {
+      const td = tr.insertCell();
+      td.setAttribute('role', 'gridcell');
+      td.textContent = c;
+      td.id = `cell-${r}-${ch}`;
+      td.dataset.row = String(r); td.dataset.ch = String(ch);
+      if (isEmptyCell(c)) td.className = 'empty';
+    });
+  });
+  grid.textContent = '';
+  grid.append(table);
+  grid.removeAttribute('aria-busy');
+  syncChannelHeads();
+  placeCursor();
+  if (player.pos && player.playing) highlightRow(player.pos.pattern === p ? player.pos.row : -1);
+}
+
+/** Mute and solo shown in the grid's head (the buttons' state) and on the muted columns. */
+function syncChannelHeads() {
+  const off = new Set(muted());
+  for (const th of document.querySelectorAll('#grid thead th[data-ch]')) {
+    const c = Number(th.dataset.ch);
+    const name = channelName(c);
+    th.classList.toggle('muted', off.has(c));
+    const m = th.querySelector('[data-mute]'), s = th.querySelector('[data-solo]');
+    m.setAttribute('aria-pressed', String(!!player.mute[c])); m.setAttribute('aria-label', `Mute ${name}`); m.title = `Mute ${name}`;
+    s.setAttribute('aria-pressed', String(player.solo === c)); s.setAttribute('aria-label', `Solo ${name}`); s.title = `Solo ${name}`;
+  }
+}
+
+function placeCursor() {
+  const grid = $('grid');
+  const old = grid.querySelector('td.cursor');
+  old?.classList.remove('cursor');
+  old?.removeAttribute('aria-selected');
+  const rows = rowsOf(player.shownPattern);
+  if (!rows) return;
+  player.cursor.row = Math.max(0, Math.min(rows - 1, player.cursor.row));
+  player.cursor.ch = Math.max(0, Math.min(channelCount() - 1, player.cursor.ch));
+  const td = $(`cell-${player.cursor.row}-${player.cursor.ch}`);
+  if (!td) return;
+  td.classList.add('cursor');
+  td.setAttribute('aria-selected', 'true');
+  grid.setAttribute('aria-activedescendant', td.id);
+  syncCellInputs();
+}
+
+function scrollToRow(row) {
+  const tr = $('grid').querySelector('tbody')?.rows[row];
+  if (!tr) return;
+  const grid = $('grid');
+  const top = tr.offsetTop - grid.clientHeight / 2 + tr.offsetHeight / 2;
+  grid.scrollTop = Math.max(0, top);
 }
 
 function highlightRow(row) {
@@ -459,13 +663,27 @@ function highlightRow(row) {
   const body = $('grid').querySelector('tbody');
   if (!body) return;
   body.rows[player.shownRow]?.classList.remove('now');
-  const tr = body.rows[row];
   player.shownRow = row;
+  const tr = body.rows[row];
   if (!tr) return;
   tr.classList.add('now');
-  const grid = $('grid');
-  const top = tr.offsetTop - grid.clientHeight / 2 + tr.offsetHeight / 2;
-  grid.scrollTop = Math.max(0, top);
+  if (player.follow) scrollToRow(row);
+}
+
+/** Move the edit cursor: the grid stops following playback (the Follow button turns it back on). */
+function moveCursor(row, ch, { scroll = true } = {}) {
+  const from = { pattern: player.shownPattern, ...player.cursor };
+  player.cursor = { row, ch };
+  if (player.follow) { if (player.playing && player.pos) player.view = player.pos.order; setFollow(false); }
+  if (player.editor) { player.editor.cursorMoved(from, { pattern: player.shownPattern, row, ch }); $('inst').value = String(player.editor.state.instrument); }
+  placeCursor();
+  if (scroll) scrollToRow(player.cursor.row);
+}
+
+function setFollow(on) {
+  player.follow = on;
+  $('follow').setAttribute('aria-pressed', String(on));
+  if (on) { player.shownOrder = -1; requestPaint(); }
 }
 
 let painting = false;
@@ -476,34 +694,44 @@ function requestPaint() {
 }
 function paint() {
   let pos = player.pos;
-  if ((player.mode === 'pcm-webaudio' || player.mode === 'pcm-audio') && player.playing && player.timeline) {
-    const seconds = player.mode === 'pcm-webaudio' ? player.ctx.currentTime - player.startedAt + player.startFrame / player.timeline.rate : player.audio.currentTime;
-    pos = { ...positionAt(player.timeline.rows, Math.round(seconds * player.timeline.rate)), seconds };
+  if (isPcm() && player.playing && player.timeline) {
+    let frame;
+    if (player.mode === 'pcm-webaudio') {
+      frame = (player.ctx.currentTime - player.startedAt) * player.timeline.rate + player.startFrame;
+      const span = player.span;
+      if (span && frame >= span[1]) frame = span[0] + ((frame - span[0]) % (span[1] - span[0]));
+    } else frame = player.audio.currentTime * player.timeline.rate;
+    pos = { ...positionAt(player.timeline.rows, Math.round(frame)), seconds: frame / player.timeline.rate };
     player.pos = pos;
     requestPaint();
   }
   if (!pos) return;
   $('position').textContent = `order ${pos.order} · pattern ${pos.pattern} · row ${pos.row} · ${fmtTime(pos.seconds)}`;
-  if (player.shownOrder !== pos.order) {
-    document.querySelector('.order.now')?.classList.remove('now');
-    const b = document.querySelector(`.order[data-order="${pos.order}"]`);
-    b?.classList.add('now');
-    b?.setAttribute('aria-current', 'true');
-    player.shownOrder = pos.order;
+  if (player.follow && player.playing) {
+    player.view = pos.order;
+    markOrder();
+    if (player.shownPattern !== pos.pattern) { showPattern(pos.pattern); syncEditBar(); return; }
   }
-  showPattern(pos.pattern, pos.row);
+  if (player.playing) highlightRow(player.shownPattern === pos.pattern ? pos.row : -1);
 }
 
-/** Play: choose the path on first use (a, then b, then c), then start. */
-async function play() {
-  if (!player.model || player.playing) return;
+// ---- playback ----------------------------------------------------------------------------------
+
+/** Play from (order, row): choose the path on first use (a, then b, then c), then start. Playing already: jump there. */
+async function play(order = player.loop ?? 0, row = 0) {
+  if (!player.model) return;
+  if (player.playing) { jumpTo(order, row); return; }
   const run = gate.begin();
+  player.run = run;
   $('play').disabled = true;
   try {
     const ctx = await audioContext();
     gate.check(run);
     if (!player.mode || player.mode === 'none') await choosePath(ctx, run);
-    await start(0, run);
+    if (player.mode === 'worklet') await ensureModule(run);
+    else await ensurePcm(run);
+    gate.check(run);
+    await start(order, row, run);
   } catch (e) {
     if (!(e instanceof Cancelled)) setStatus(`Could not play: ${errText(e)}`);
   } finally { $('play').disabled = !player.model; setPlayState(); }
@@ -530,37 +758,67 @@ async function choosePath(ctx, run) {
   throw new Error(reasons.join('; '));
 }
 
-async function ensureModule(run) {
-  if (player.module) return player.module;
-  let got = null;
-  await measure('module.fetch', async () => {
+/** The compiled module of what the panel plays now (the file, or the newest compiled edit). */
+async function ensureModule(run, alive = () => gate.live(run)) {
+  // An edit that compiles while the module is fetched changes player.etag: fetch that one then.
+  for (let tries = 0; tries < 4 && !(player.module && player.moduleEtag === player.etag); tries++) {
+    const etag = player.etag;
+    let got = null;
     const t0 = performance.now();
-    got = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'module', alive: () => gate.live(run), onProgress: (d, t) => setStatus(`Fetching the module: ${d} of ${t} bytes`) });
-    return `${got.bytes.length} bytes in ${got.chunks} chunk(s), ${Math.round(performance.now() - t0)} ms`;
-  });
-  if (!got) throw new Error('the module could not be fetched');
-  player.module = got.bytes;
-  return got.bytes;
+    const get = () => fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag, kind: 'module', alive, onProgress: (d, t) => setStatus(`Fetching the module: ${d} of ${t} bytes`) });
+    if (diag.checks.get('module.fetch').status !== 'ok') {
+      await measure('module.fetch', async () => {
+        got = await get();
+        return `${got.bytes.length} bytes in ${got.chunks} chunk(s), ${Math.round(performance.now() - t0)} ms`;
+      });
+    } else got = await get();
+    if (!got) throw new Error('the module could not be fetched');
+    if (player.etag !== etag) continue;
+    player.module = got.bytes;
+    player.moduleEtag = etag;
+  }
+  if (!(player.module && player.moduleEtag === player.etag)) throw new Error('the song kept changing while its module was fetched');
+  return player.module;
 }
 
+/** The server render of what the panel plays now, with the muted channels silent (one per set of channels, as asked). */
 async function ensurePcm(run) {
-  if (player.pcm) return;
+  const mute = renderMuted();
+  const key = pcmKey();
+  if (player.pcm?.key === key) return;
   let pcm = null, tl = null;
-  await measure('pcm.fetch', async () => {
-    const t0 = performance.now();
-    setStatus('The server is rendering the song…');
-    const t = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'timeline', alive: () => gate.live(run) });
+  const alive = () => gate.live(run);
+  const t0 = performance.now();
+  const get = async () => {
+    setStatus(mute.length ? `The server is rendering the song with channel${mute.length > 1 ? 's' : ''} ${mute.map((c) => c + 1).join(', ')} muted…` : 'The server is rendering the song…');
+    const t = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.etag, kind: 'timeline', mute, alive });
     tl = JSON.parse(new TextDecoder().decode(t.bytes));
-    pcm = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'pcm', alive: () => gate.live(run), onProgress: (d, total) => setStatus(`Fetching the server render: ${Math.round((100 * d) / total)}%`) });
-    return `${pcm.bytes.length} bytes (${(tl.frames / tl.rate).toFixed(1)} s${tl.truncated ? ', cut at the server limit' : ''}) in ${pcm.chunks} chunk(s), ${Math.round(performance.now() - t0)} ms`;
-  });
+    pcm = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.etag, kind: 'pcm', mute, alive, onProgress: (d, total) => setStatus(`Fetching the server render: ${Math.round((100 * d) / total)}%`) });
+    return `${pcm.bytes.length} bytes (${(tl.frames / tl.rate).toFixed(1)} s${tl.truncated ? ', cut at the server limit' : ''}${mute.length ? `, channels ${mute.join(', ')} muted` : ''}) in ${pcm.chunks} chunk(s), ${Math.round(performance.now() - t0)} ms`;
+  };
+  if (diag.checks.get('pcm.fetch').status !== 'ok') await measure('pcm.fetch', get);
+  else await get();
   if (!pcm) throw new Error('the server render could not be fetched');
-  player.pcm = pcm.bytes;
+  gate.check(run);
+  note(`server render: ${(tl.frames / tl.rate).toFixed(1)} s, ${tl.mute?.length ? `channels ${tl.mute.join(', ')} silent (as the server reports)` : 'every channel'}`);
+  player.pcm = { key, bytes: pcm.bytes };
   player.timeline = tl;
+  player.buffer = null;
+  if (player.audio) { player.audio.pause(); player.audio = null; }
 }
 
-/** Start playing from order position `order`, as play run `run` (nothing starts once the run is stale). */
-async function start(order, run) {
+/** Mute and solo to the worklet (it resets them with every module it is given). */
+function applyWorkletMutes() {
+  if (player.mode !== 'worklet' || !player.node) return;
+  const off = new Set(renderMuted());
+  for (let c = 0; c < player.model.channels; c++) player.node.port.postMessage({ cmd: 'mute', val: { ch: c, mute: off.has(c) } });
+}
+
+/** The looped stretch of the server render for order `order`, or null. */
+const spanFor = (order) => (order === null || !player.timeline ? null : loopSpan(player.timeline.rows, order, player.timeline.frames));
+
+/** Start playing at (order, row), as play run `run` (nothing starts once the run is stale). */
+async function start(order, row, run) {
   gate.check(run);
   const m = player.mode;
   if (m === 'worklet') {
@@ -568,7 +826,8 @@ async function start(order, run) {
     player.workletError = null;
     const before = player.framesSeen;
     player.node.port.postMessage({ cmd: 'play', val: player.module.slice().buffer });
-    if (order) player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: order, r: 0 } });
+    applyWorkletMutes();
+    if (order || row) player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: order, r: row } });
     player.playing = true;
     setPlayState();
     // The first position messages prove the worklet renders frames. Only a timeout or a worklet
@@ -586,24 +845,36 @@ async function start(order, run) {
     player.node.port.postMessage({ cmd: 'stop' });
     player.playing = false;
     setPlayState();
+    setMode(player.ctx?.state === 'running' ? 'pcm-webaudio' : 'pcm-audio', why);
     await ensurePcm(run);
     gate.check(run);
-    setMode(player.ctx?.state === 'running' ? 'pcm-webaudio' : 'pcm-audio', why);
-    return start(order, run);
+    return start(order, row, run);
   }
-  if (m === 'pcm-webaudio' || m === 'pcm-audio') {
+  if (isPcm(m)) {
+    // Never a render made for another mute set or song version: one on its way when a jump (or a
+    // loop, or a new Play) cancelled it is asked for again, in silence, before anything starts.
+    if (player.pcm?.key !== pcmKey()) {
+      stopSource();
+      if (player.audio) player.audio.pause();
+      await ensurePcm(run);
+      gate.check(run);
+    }
     const tl = player.timeline;
-    const frame = order ? (frameOfOrder(tl.rows, order) ?? 0) : 0;
+    const frame = order || row ? (frameOfOrderRow(tl.rows, order, row) ?? 0) : 0;
     if (m === 'pcm-webaudio') {
       if (!player.buffer) {
-        const n = player.pcm.length >> 1;
+        const n = player.pcm.bytes.length >> 1;
         const buf = player.ctx.createBuffer(1, Math.max(1, n), tl.rate);
-        const ch = buf.getChannelData(0), v = new DataView(player.pcm.buffer, player.pcm.byteOffset, player.pcm.byteLength);
+        const ch = buf.getChannelData(0), v = new DataView(player.pcm.bytes.buffer, player.pcm.bytes.byteOffset, player.pcm.bytes.byteLength);
         for (let i = 0; i < n; i++) ch[i] = v.getInt16(i * 2, true) / 32768;
         player.buffer = buf;
       }
+      stopSource();
       const src = player.ctx.createBufferSource();
       src.buffer = player.buffer;
+      const span = spanFor(player.loop);
+      player.span = span;
+      if (span) { src.loop = true; src.loopStart = span[0] / tl.rate; src.loopEnd = span[1] / tl.rate; }
       src.connect(player.gain);
       src.onended = () => { if (player.source === src) { player.playing = false; player.source = null; setPlayState(); } };
       player.startedAt = player.ctx.currentTime;
@@ -612,7 +883,7 @@ async function start(order, run) {
       player.source = src;
     } else {
       if (!player.audio) {
-        const wav = wavOf(player.pcm, tl.rate);
+        const wav = wavOf(player.pcm.bytes, tl.rate);
         const a = new Audio();
         let url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
         a.src = url;
@@ -634,31 +905,316 @@ async function start(order, run) {
   throw new Error('no audio path');
 }
 
+function stopSource() {
+  if (player.source) { const s = player.source; player.source = null; try { s.stop(); } catch { /* not started */ } }
+}
+
 function stopPlayback() {
   gate.cancel(); // every start, timer and chunk fetch in progress is now stale
   if (player.mode === 'worklet' && player.node) player.node.port.postMessage({ cmd: 'stop' });
-  if (player.source) { try { player.source.stop(); } catch { /* not started */ } player.source = null; }
+  stopSource();
   if (player.audio) player.audio.pause();
   const was = player.playing;
   player.playing = false;
   if (document.getElementById('play')) { setPlayState(); if (was) setStatus('Stopped.'); }
 }
 
-async function jumpTo(order) {
-  if (!player.model) return;
-  const p = player.model.orders[order];
-  if (player.playing && player.mode === 'worklet') { player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: order, r: 0 } }); return; }
-  if (player.playing && (player.mode === 'pcm-webaudio' || player.mode === 'pcm-audio')) {
-    if (player.source) { const s = player.source; player.source = null; try { s.stop(); } catch { /* ignore */ } }
-    try { await start(order, gate.begin()); } catch (e) { if (!(e instanceof Cancelled)) setStatus(`Could not play: ${errText(e)}`); }
-    return;
+/**
+ * The server render changed under a playing panel (a mute, a solo, a compiled edit): fetch the
+ * new one and go on from where playback was, as a new run of the play gate, so a Stop, another
+ * change or another Play while the server renders cancels it and nothing stale starts.
+ */
+async function restartPcm(why) {
+  const at = player.pos ?? { order: 0, row: 0 };
+  const run = gate.begin();
+  player.run = run;
+  stopSource();
+  if (player.audio) player.audio.pause();
+  note(`server render again: ${why}`);
+  try {
+    await ensurePcm(run);
+    await start(at.order, at.row, run);
+  } catch (e) {
+    if (e instanceof Cancelled) return;
+    player.playing = false; setPlayState();
+    setStatus(`Could not play: ${errText(e)}`);
   }
-  // Stopped: show the pattern; Play starts from the top.
-  player.pos = { order, pattern: p, row: 0, seconds: NaN };
-  paint();
 }
 
-// ---- host context: theme, styles, size ---------------------------------------------------------
+/** Go to (order, row): playing, playback jumps there; stopped, the grid shows it with the cursor on that row. */
+function jumpTo(order, row = 0) {
+  if (!player.model || order < 0 || order >= orders().length) return;
+  if (player.loop !== null && player.loop !== order) setLoop(order); // the loop follows a jump
+  if (player.playing && player.mode === 'worklet') {
+    player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: order, r: row } });
+  } else if (player.playing && isPcm()) {
+    const run = gate.begin();
+    player.run = run;
+    start(order, row, run).catch((e) => { if (!(e instanceof Cancelled)) setStatus(`Could not play: ${errText(e)}`); });
+  }
+  player.view = order;
+  player.cursor.row = row;
+  if (!player.playing) { player.pos = { order, pattern: orders()[order], row, seconds: NaN }; $('position').textContent = `order ${order} · pattern ${orders()[order]} · row ${row} · -:--`; }
+  player.shownOrder = -1;
+  showView();
+  scrollToRow(row);
+}
+
+function stepOrder(delta) {
+  const n = orders().length;
+  if (!n) return;
+  const from = player.playing && player.follow && player.pos ? player.pos.order : player.view;
+  jumpTo((from + delta + n) % n, 0);
+}
+
+function setLoop(order) {
+  player.loop = order;
+  $('loop').setAttribute('aria-pressed', String(order !== null));
+  $('loop').textContent = order === null ? 'Loop pattern' : `Loop order ${order}`;
+  showLoopNote();
+  if (player.playing && player.mode === 'pcm-webaudio' && player.source) {
+    const span = spanFor(order);
+    player.span = span;
+    // A playing buffer source loops from its next pass through loopEnd: set it there, or restart in the span.
+    if (span) {
+      const at = player.pos ?? { order: 0, row: 0 };
+      if (at.order === order) { player.source.loopStart = span[0] / player.timeline.rate; player.source.loopEnd = span[1] / player.timeline.rate; player.source.loop = true; }
+      else { const run = gate.begin(); player.run = run; start(order, 0, run).catch(() => {}); }
+    } else player.source.loop = false;
+  }
+}
+
+function toggleLoop() {
+  if (player.loop !== null) { setLoop(null); return; }
+  setLoop(player.playing && player.follow && player.pos ? player.pos.order : player.view);
+}
+
+function toggleMute(c) { player.mute[c] = !player.mute[c]; mutesChanged(); }
+function toggleSolo(c) { player.solo = player.solo === c ? null : c; mutesChanged(); }
+function mutesChanged() {
+  syncChannelHeads();
+  scheduleDiag();
+  if (player.mode === 'worklet') applyWorkletMutes();
+  else if (isPcm() && player.playing) restartPcm(`channels muted: ${muted().join(', ') || 'none'}`);
+  const off = muted();
+  setStatus(off.length ? `Muted: ${off.map((c) => channelName(c)).join(', ')}.${isPcm() && !player.playing ? ' The next Play asks the server for a render without them.' : ''}` : 'No channel muted.');
+}
+
+// ---- editing -----------------------------------------------------------------------------------
+
+const cursorCell = () => ({ pattern: player.shownPattern, row: player.cursor.row, ch: player.cursor.ch });
+
+function fillInstruments() {
+  const sel = $('inst');
+  sel.textContent = '';
+  (player.editor.doc.json.samples ?? []).forEach((s, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = `${String(i + 1).padStart(2, '0')} ${s?.name ?? ''}`.trim();
+    sel.append(o);
+  });
+  sel.value = String(player.editor.state.instrument);
+}
+
+function syncCellInputs() {
+  if (!player.editor) return;
+  const ev = player.editor.event(cursorCell());
+  if (document.activeElement !== $('cell-vol')) $('cell-vol').value = ev?.vol ?? '';
+  if (document.activeElement !== $('cell-fx')) $('cell-fx').value = ev?.fx?.toUpperCase() ?? '';
+}
+
+function syncEditBar() {
+  const ed = player.editor;
+  if (!ed) return;
+  const doc = ed.doc;
+  $('edit').setAttribute('aria-pressed', String(ed.state.editMode));
+  $('octave').textContent = `octave ${ed.state.octave}`;
+  $('undo').disabled = !doc.canUndo;
+  $('redo').disabled = !doc.canRedo;
+  $('save').disabled = !doc.dirty || player.saving;
+  $('dirty').textContent = doc.dirty
+    ? 'Unsaved edits. They live only in this panel until you press Save: closing the panel or the conversation loses them (a panel cannot ask first).'
+    : player.savedEditor === ed ? `Saved to ${player.path}.` : '';
+  const ord = $('ord-pat');
+  const pats = doc.json.patterns;
+  if (ord.options.length !== pats.length) {
+    ord.textContent = '';
+    pats.forEach((p, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = p.name ? `${i} · ${p.name}` : String(i); ord.append(o); });
+  }
+  if (document.activeElement !== ord) ord.value = String(doc.json.order[player.view] ?? 0);
+  $('ord-del').disabled = doc.json.order.length <= 1;
+  const sid = ed.sid;
+  for (const id of ['bpm', 'ticks']) $(id).disabled = sid;
+  if (document.activeElement !== $('bpm')) $('bpm').value = sid ? '' : String(doc.json.bpm ?? 120);
+  if (document.activeElement !== $('ticks')) $('ticks').value = sid ? '' : String(doc.json.ticks ?? 6);
+}
+
+/** Every change to the document (an edit, an undo, a redo, a save): the grid, the bar, a compile. */
+function onDocChange(change) {
+  const ed = player.editor;
+  if (change.kind === 'cell') {
+    if (change.pattern === player.shownPattern) {
+      const td = $(`cell-${change.row}-${change.channel}`);
+      if (td) {
+        const text = jsonCell(ed.doc.json.patterns[change.pattern]?.channels?.[change.channel]?.[String(change.row)]);
+        td.textContent = text;
+        td.className = isEmptyCell(text) ? 'empty' : '';
+        if (change.row === player.cursor.row && change.channel === player.cursor.ch) td.classList.add('cursor');
+      }
+    }
+    syncCellInputs();
+  } else if (change.kind !== 'saved') {
+    player.shownPattern = -1;
+    renderOrders();
+    if (player.view >= orders().length) player.view = orders().length - 1;
+    showView();
+  }
+  syncEditBar();
+  if (change.kind !== 'saved') scheduleCompile();
+  scheduleDiag();
+}
+
+function scheduleCompile() {
+  clearTimeout(player.compileTimer);
+  player.compileTimer = setTimeout(() => { compileEdits().catch((e) => setStatus(`The edit could not be compiled: ${errText(e)}`)); }, 350);
+}
+
+/**
+ * Compile the song as edited (player_compile) and play it: the worklet gets the new module where
+ * it was; the server render is fetched again. Nothing is written. A newer edit supersedes this one.
+ */
+async function compileEdits() {
+  const ed = player.editor;
+  if (!ed) return;
+  const gen = ++player.compileGen;
+  const version = ed.doc.version;
+  setStatus('Compiling the edit…');
+  const t0 = performance.now();
+  let r;
+  try { r = await bridge.callTool('player_compile', { path: player.path, song: ed.doc.snapshot() }, { timeoutMs: 60000 }); } catch (e) {
+    if (gen === player.compileGen) { check('edit.compile', 'fail', errText(e)); setStatus(`The edit could not be compiled: ${errText(e)}`); }
+    return;
+  }
+  if (gen !== player.compileGen || player.editor !== ed) return;
+  const s = structuredOf(r);
+  if (r?.isError || !s?.etag) {
+    const text = r?.content?.[0]?.text ?? 'player_compile failed';
+    check('edit.compile', 'fail', text.split('\n')[0]);
+    setStatus(`The edit does not compile, so the panel still plays the last version that did: ${text}`);
+    return;
+  }
+  check('edit.compile', 'ok', `${s.etag} in ${Math.round(performance.now() - t0)} ms`);
+  player.etag = s.etag;
+  Object.assign(player.model, { seconds: s.seconds, channels: s.channels, channelNames: s.channelNames, patterns: s.patterns, rows: s.rows, orders: s.orders, moduleBytes: s.moduleBytes });
+  player.patterns.clear();
+  $('meta').textContent = `${player.path} (edited) · ${s.channels} channels · ${s.patterns} patterns · ${s.orders.length} orders · ${fmtTime(s.seconds)}`;
+  if (player.playing && player.mode === 'worklet') {
+    const run = player.run;
+    try { await ensureModule(run, () => gate.live(run) && gen === player.compileGen); } catch (e) { if (!(e instanceof Cancelled)) setStatus(`The edited module could not be fetched: ${errText(e)}`); return; }
+    if (!gate.live(run) || gen !== player.compileGen || !player.playing) return;
+    const at = player.pos ?? { order: 0, row: 0 };
+    player.node.port.postMessage({ cmd: 'play', val: player.module.slice().buffer });
+    applyWorkletMutes();
+    player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: Math.min(at.order, s.orders.length - 1), r: at.row } });
+    setStatus('Playing your edits (not saved yet).');
+  } else if (player.playing && isPcm()) {
+    await restartPcm('the song was edited');
+    if (player.playing) setStatus('Playing your edits from a new server render (not saved yet).');
+  } else setStatus('Edits compiled: Play plays them (not saved yet).');
+  if (ed.doc.version !== version) scheduleCompile(); // edited again meanwhile
+}
+
+function editKey(e) {
+  const ed = player.editor;
+  if (!ed) return false;
+  const res = ed.key(e.key, cursorCell());
+  if (!res) return false;
+  e.preventDefault();
+  if (res.error) setStatus(`Not entered: ${res.error}`);
+  if (res.focus) { const el = $(res.focus === 'vol' ? 'cell-vol' : 'cell-fx'); el.focus(); el.select(); }
+  if (res.advance) moveCursor(Math.min(rowsOf(player.shownPattern) - 1, player.cursor.row + 1), player.cursor.ch);
+  syncEditBar();
+  return true;
+}
+
+/** A value typed into the vol or fx box applies to the cell selected when typing began. */
+function typedField(id, field) {
+  const el = $(id);
+  let target = null;
+  el.addEventListener('focus', () => { target = cursorCell(); });
+  el.addEventListener('blur', () => { target = null; });
+  const apply = () => {
+    if (!player.editor) return;
+    const res = player.editor.setField(field, el.value, target ?? cursorCell());
+    if (res.error) setStatus(`Not entered: ${res.error}`);
+    const ev = player.editor.event(target ?? cursorCell());
+    el.value = field === 'fx' ? ev?.fx?.toUpperCase() ?? '' : ev?.[field] ?? ''; // as stored (v20 for 20), or as it was
+  };
+  el.addEventListener('change', apply);
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); apply(); $('grid').focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); el.value = player.editor?.event(target ?? cursorCell())?.[field] ?? ''; $('grid').focus(); }
+  });
+}
+
+function structureEdit(fn) {
+  if (!player.editor) return false;
+  const res = player.editor.structure(fn);
+  if (res.error) { setStatus(`Not changed: ${res.error}`); syncEditBar(); return false; }
+  return true;
+}
+
+async function save() {
+  const ed = player.editor;
+  if (!ed || player.saving || !ed.doc.dirty) return;
+  player.saving = true;
+  syncEditBar();
+  setStatus(`Saving ${player.path}…`);
+  try {
+    const { saved, told } = await saveAndTell({ call: bridge.callTool, request: bridge.request }, { path: player.path, editor: ed, hash: player.hash, saves: player.saves });
+    if (player.editor !== ed) return;
+    if (saved.ok) {
+      player.hash = saved.hash;
+      player.savedEditor = ed;
+      player.conflict = false;
+      $('conflict').hidden = true;
+      check('edit.save', 'ok', `${saved.bytes} bytes, new hash ${saved.hash.slice(0, 12)}`);
+      setStatus(`Saved ${player.path} (${saved.bytes} bytes).${told.ok ? ' The assistant was told the file changed.' : ''}`);
+      const advertised = `hostCapabilities.updateModelContext ${bridge.state.hostCapabilities?.updateModelContext ? 'advertised' : 'not advertised'}`;
+      if (told.ok) { check('host.modelContext', 'ok', `accepted (${told.text.length} characters; ${advertised})`); $('tell').hidden = true; } else {
+        check('host.modelContext', 'fail', `${told.error} (${advertised})`);
+        player.told = told.message;
+        $('tell').hidden = false;
+      }
+    } else if (saved.conflict) {
+      player.conflict = true;
+      check('edit.save', 'ok', `refused: the file ${saved.conflict === 'gone' ? 'is gone' : 'changed on disk'} (nothing written)`);
+      $('conflict-text').textContent = saved.conflict === 'gone'
+        ? `${player.path} is no longer on disk. Nothing was saved.`
+        : `${player.path} changed on disk since this panel loaded it (the assistant or another program wrote it). Nothing was saved.`;
+      $('reload').hidden = saved.conflict === 'gone';
+      $('conflict').hidden = false;
+      setStatus('Not saved: the file on disk is not the version you edited.');
+    } else {
+      check('edit.save', 'fail', saved.error.split('\n')[0]);
+      setStatus(`Not saved: ${saved.error}`);
+    }
+  } finally {
+    player.saving = false;
+    syncEditBar();
+  }
+}
+
+async function reloadFromDisk() {
+  setStatus(`Reloading ${player.path} from disk…`);
+  try {
+    const r = await bridge.callTool('open_player', { path: player.path }, { timeoutMs: 60000 });
+    await openFromResult(r, { force: true });
+    if (!r?.isError) setStatus(`Reloaded ${player.path} from disk; your edits were discarded.`);
+  } catch (e) { setStatus(`Could not reload: ${errText(e)}`); }
+}
+
+// ---- host context: theme, styles, size, display mode -------------------------------------------
 
 function applyContext() {
   const ctx = bridge.state.hostContext ?? {};
@@ -666,13 +1222,37 @@ function applyContext() {
   if (ctx.theme === 'light' || ctx.theme === 'dark') { root.dataset.theme = ctx.theme; root.style.colorScheme = ctx.theme; }
   const vars = ctx.styles?.variables;
   if (vars && typeof vars === 'object') for (const [k, v] of Object.entries(vars)) if (/^--[\w-]+$/.test(k) && typeof v === 'string') root.style.setProperty(k, v);
+  const full = ctx.displayMode === 'fullscreen';
+  document.body.classList.toggle('full', full);
+  const canFull = Array.isArray(ctx.availableDisplayModes) && ctx.availableDisplayModes.includes('fullscreen');
+  $('expand').hidden = !canFull;
+  $('expand').textContent = full ? 'Back to the chat' : 'Larger';
+  if (full) {
+    const grid = $('grid');
+    document.documentElement.style.setProperty('--chrome', `${Math.max(120, grid.getBoundingClientRect().top + 24)}px`);
+  }
   scheduleDiag();
+}
+
+/** Larger / Back: ui/request-display-mode, from the click itself (hosts refuse one without a recent click). */
+async function toggleDisplayMode() {
+  const ctx = bridge.state.hostContext ?? {};
+  const want = ctx.displayMode === 'fullscreen' ? 'inline' : 'fullscreen';
+  if (!(ctx.availableDisplayModes ?? []).includes(want)) return;
+  await measure('host.displayMode', async () => {
+    const r = await bridge.request('ui/request-display-mode', { mode: want }, { timeoutMs: 10000 });
+    const got = r?.mode;
+    if (got) bridge.state.hostContext.displayMode = got;
+    applyContext();
+    return `asked ${want}, got ${got ?? '(no mode in the answer)'}`;
+  }).catch(() => {});
 }
 
 function watchSize() {
   const send = () => {
     const el = document.documentElement;
     bridge.reportSize(el.scrollWidth, Math.max(el.scrollHeight, document.body.getBoundingClientRect().height));
+    scheduleDiag();
   };
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => send()).observe(document.body);
   send();
@@ -680,8 +1260,9 @@ function watchSize() {
 
 function teardown() {
   stopPlayback();
+  clearTimeout(player.compileTimer);
   try { player.ctx?.close(); } catch { /* ignore */ }
-  note('torn down by the host');
+  note(`torn down by the host${player.editor?.doc.dirty ? ' (unsaved edits were in this panel and are gone)' : ''}`);
 }
 
 // ---- copying and sending the readout -----------------------------------------------------------
@@ -700,12 +1281,60 @@ async function copyDiagnostics() {
   }
 }
 
-async function sendToChat() {
+/** A message into the chat as the person: only ever from a click on Send to chat or Tell the assistant. */
+async function sendToChat(text) {
   await measure('chat.message', async () => {
-    const r = await bridge.request('ui/message', { role: 'user', content: [{ type: 'text', text: `cozy-tracker player diagnostics:\n\n${diagText()}` }] }, { timeoutMs: 15000 });
+    const r = await bridge.request('ui/message', { role: 'user', content: [{ type: 'text', text }] }, { timeoutMs: 15000 });
     if (r?.isError) throw new Error('the host answered isError');
     return 'the host accepted it';
-  });
+  }).catch(() => {});
+}
+
+// ---- keys and clicks ---------------------------------------------------------------------------
+
+function onKeyDown(e) {
+  const t = e.target;
+  const tag = (t?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+  if (e.altKey) return;
+  const ed = player.editor;
+  if (e.metaKey || e.ctrlKey) {
+    const k = (e.key || '').toLowerCase();
+    if (k === 'z' && ed) { e.preventDefault(); if (e.shiftKey) ed.doc.redo(); else ed.doc.undo(); }
+    else if (k === 's' && ed) { e.preventDefault(); save(); }
+    return;
+  }
+  // Buttons, links and the diagnostics keep their own Space and Enter.
+  if ((e.key === ' ' || e.key === 'Enter') && (tag === 'button' || tag === 'summary' || tag === 'a')) return;
+  if (e.key === ' ') { e.preventDefault(); if (player.playing) stopPlayback(); else play(); return; }
+  if (t !== $('grid') && t !== document.body && t !== document.documentElement) return;
+  if (!player.model) return;
+  const rows = rowsOf(player.shownPattern), n = channelCount();
+  const { row, ch } = player.cursor;
+  switch (e.key) {
+    case 'ArrowUp': e.preventDefault(); if (rows) moveCursor((row - 1 + rows) % rows, ch); return;
+    case 'ArrowDown': e.preventDefault(); if (rows) moveCursor((row + 1) % rows, ch); return;
+    case 'ArrowLeft': e.preventDefault(); if (n) moveCursor(row, (ch - 1 + n) % n); return;
+    case 'ArrowRight': e.preventDefault(); if (n) moveCursor(row, (ch + 1) % n); return;
+    case 'PageUp': e.preventDefault(); moveCursor(Math.max(0, row - 16), ch); return;
+    case 'PageDown': e.preventDefault(); moveCursor(Math.min(rows - 1, row + 16), ch); return;
+    case 'Home': e.preventDefault(); moveCursor(0, ch); return;
+    case 'End': e.preventDefault(); moveCursor(rows - 1, ch); return;
+    case 'Enter': e.preventDefault(); play(player.view, row); return;
+    case '-': e.preventDefault(); stepOrder(-1); return;
+    case '=': e.preventDefault(); stepOrder(1); return;
+  }
+  if (editKey(e)) return;
+}
+
+function onGridClick(e) {
+  const el = e.target;
+  if (el.dataset?.mute !== undefined) { toggleMute(Number(el.dataset.mute)); return; }
+  if (el.dataset?.solo !== undefined) { toggleSolo(Number(el.dataset.solo)); return; }
+  const th = el.closest?.('tbody th[data-row]');
+  if (th) { const row = Number(th.dataset.row); player.cursor.row = row; placeCursor(); play(player.view, row); return; }
+  const td = el.closest?.('td[data-row]');
+  if (td) { moveCursor(Number(td.dataset.row), Number(td.dataset.ch), { scroll: false }); $('grid').focus(); }
 }
 
 // ---- start ---------------------------------------------------------------------------------------
@@ -715,7 +1344,7 @@ async function main() {
     source: window.parent,
     post: (m) => window.parent.postMessage(m, '*'),
     appInfo: APP_INFO,
-    appCapabilities: { availableDisplayModes: ['inline'] },
+    appCapabilities: { availableDisplayModes: DISPLAY_MODES },
     log: (t) => note(t),
   });
   window.addEventListener('message', (e) => bridge.handle(e));
@@ -728,14 +1357,40 @@ async function main() {
 
   $('play').addEventListener('click', () => play());
   $('stop').addEventListener('click', () => stopPlayback());
+  $('prev').addEventListener('click', () => stepOrder(-1));
+  $('next').addEventListener('click', () => stepOrder(1));
+  $('loop').addEventListener('click', () => toggleLoop());
+  $('follow').addEventListener('click', () => setFollow(!player.follow));
+  $('expand').addEventListener('click', () => toggleDisplayMode());
   $('volume').addEventListener('input', () => {
     if (player.gain) player.gain.gain.value = volumeGain();
     if (player.audio) player.audio.volume = volumeGain();
     $('volume-out').textContent = `${$('volume').value}%`;
   });
+  $('grid').addEventListener('click', onGridClick);
+  document.addEventListener('keydown', onKeyDown);
+  $('edit').addEventListener('click', () => { if (!player.editor) return; player.editor.state.editMode = !player.editor.state.editMode; syncEditBar(); $('grid').focus(); });
+  $('inst').addEventListener('change', () => { if (player.editor) player.editor.state.instrument = Number($('inst').value); });
+  $('undo').addEventListener('click', () => player.editor?.doc.undo());
+  $('redo').addEventListener('click', () => player.editor?.doc.redo());
+  $('save').addEventListener('click', () => save());
+  $('ord-pat').addEventListener('change', () => structureEdit((doc) => doc.setOrderPattern(player.view, Number($('ord-pat').value))));
+  $('ord-add').addEventListener('click', () => {
+    const at = player.view + 1;
+    if (structureEdit((doc) => doc.insertOrder(at, doc.json.order[player.view] ?? 0))) { player.view = at; player.shownPattern = -1; showView(); }
+  });
+  $('ord-del').addEventListener('click', () => structureEdit((doc) => doc.removeOrder(player.view)));
+  for (const [id, key] of [['bpm', 'bpm'], ['ticks', 'ticks']]) {
+    $(id).addEventListener('change', () => structureEdit((doc) => doc.setTempo({ [key]: Number($(id).value) })));
+  }
+  typedField('cell-vol', 'vol');
+  typedField('cell-fx', 'fx');
+  $('reload').addEventListener('click', () => reloadFromDisk());
+  $('keep').addEventListener('click', () => { $('conflict').hidden = true; setStatus('Kept your edits in this panel. Save is refused until the file on disk is the version you loaded: reload it (your edits are then discarded), or copy what you need first.'); });
+  $('tell-btn').addEventListener('click', () => { if (player.told) sendToChat(player.told); });
   $('run-checks').addEventListener('click', () => audioProbes());
   $('copy').addEventListener('click', () => copyDiagnostics());
-  $('send').addEventListener('click', () => sendToChat());
+  $('send').addEventListener('click', () => sendToChat(`cozy-tracker player diagnostics:\n\n${diagText()}`));
   setPlayState();
   $('play').disabled = true;
   scheduleDiag();

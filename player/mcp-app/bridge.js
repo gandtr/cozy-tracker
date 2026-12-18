@@ -262,17 +262,18 @@ export function waitForFrames(frames, target, { timeoutMs = 3000, alive = () => 
 
 /**
  * Fetch every chunk of `kind` through player_chunk and reassemble the bytes. `call(name, args)`
- * is the bridge's callTool; `decode(base64)` gives a Uint8Array. Resolves to { bytes, chunks,
+ * is the bridge's callTool; `decode(base64)` gives a Uint8Array; `mute`: the channels a server
+ * render leaves silent (kinds pcm and timeline). Resolves to { bytes, chunks,
  * largestChunk, format }; `onProgress(done, total)` after each chunk. `alive()` is checked before
  * each request and after each answer: once false, the fetch throws Cancelled and asks for nothing more.
  */
-export async function fetchChunks(call, decode, { path, etag, kind, onProgress = () => {}, maxChunks = 2000, alive = () => true }) {
+export async function fetchChunks(call, decode, { path, etag, kind, mute, onProgress = () => {}, maxChunks = 2000, alive = () => true }) {
   const parts = [];
   let offset = 0, total = null, chunks = 0, largest = 0, format = null;
   for (;;) {
     if (chunks >= maxChunks) throw new Error(`${kind}: more than ${maxChunks} chunks`);
     if (!alive()) throw new Cancelled();
-    const r = await call('player_chunk', { path, kind, offset, ...(etag ? { etag } : {}) });
+    const r = await call('player_chunk', { path, kind, offset, ...(etag ? { etag } : {}), ...(Array.isArray(mute) && mute.length ? { mute } : {}) });
     if (!alive()) throw new Cancelled();
     if (r?.isError) throw new Error(r.content?.[0]?.text ?? `${kind}: the chunk call failed`);
     const s = structuredOf(r);
@@ -312,4 +313,35 @@ export function positionAt(rows, frame) {
 export function frameOfOrder(rows, order) {
   const hit = Array.isArray(rows) ? rows.find((r) => r[1] === order) : null;
   return hit ? hit[0] : null;
+}
+
+/** The first frame of (order, row) in a timeline, else of the order, else null. */
+export function frameOfOrderRow(rows, order, row = 0) {
+  if (!Array.isArray(rows)) return null;
+  const hit = rows.find((r) => r[1] === order && r[3] === row);
+  return hit ? hit[0] : frameOfOrder(rows, order);
+}
+
+/**
+ * The frames [start, end) the first pass through order position `order` takes in a timeline (the
+ * span a server render loops for "loop this pattern"), or null. `total`: the render's frames.
+ */
+export function loopSpan(rows, order, total) {
+  if (!Array.isArray(rows)) return null;
+  const i = rows.findIndex((r) => r[1] === order);
+  if (i < 0) return null;
+  let j = i + 1;
+  while (j < rows.length && rows[j][1] === order) j++;
+  const end = j < rows.length ? rows[j][0] : total;
+  return end > rows[i][0] ? [rows[i][0], end] : null;
+}
+
+/**
+ * The channels to silence for per-channel `mute` flags and a `solo` channel (or null), as the
+ * tracker decides it: a solo silences every other channel; otherwise the muted ones. Ascending.
+ */
+export function mutedChannels(mute, solo, channels) {
+  const out = [];
+  for (let c = 0; c < channels; c++) if (solo !== null && solo !== undefined ? c !== solo : !!mute[c]) out.push(c);
+  return out;
 }

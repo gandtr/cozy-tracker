@@ -99,14 +99,14 @@ function refuseExisting(dest, overwrite, what) {
 }
 
 /** A song destination that a generator (<name>.gen.js beside it) owns is never written: save_song and import_module alike. */
-function refuseGenerated(ctx, dest, what) {
+export function refuseGenerated(ctx, dest, what) {
   const gen = dest.abs.replace(/\.json$/i, '.gen.js');
   let generated = false;
   try { fs.lstatSync(gen); generated = true; } catch { /* no generator */ }
   if (generated) throw new ToolError(`not ${what}: ${rel(ctx, gen)} generates ${dest.rel}; edit the generator and run it, or write to another path`);
 }
 
-function clash(inputs, outputs) {
+export function clash(inputs, outputs) {
   const why = outputClash(inputs, outputs);
   if (why) throw new ToolError(why);
 }

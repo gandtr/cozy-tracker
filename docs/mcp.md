@@ -102,9 +102,10 @@ the module written, and the result still carries `files` and `check`. An unknown
 a name or with non-object arguments is a protocol error (-32602), as the specification asks.
 
 A client that negotiates the MCP Apps extension (`io.modelcontextprotocol/ui`) also gets a
-player panel in the chat: the `open_player` tool, two tools only the panel calls, and the
-resource `ui://cozy-tracker/player`. Other clients see none of it. The panel is a prototype:
-[mcp-app.md](mcp-app.md).
+player and editor panel in the chat: the `open_player` tool (in the table below), four tools only
+the panel calls (`player_chunk`, `player_pattern`, `player_compile`, which read, and
+`player_save`, which writes the song the panel opened), and the resource
+`ui://cozy-tracker/player`. Other clients see none of it. See [mcp-app.md](mcp-app.md).
 
 ## Tools
 
@@ -125,6 +126,7 @@ resource `ui://cozy-tracker/player`. Other clients see none of it. The panel is 
 | `describe_preset` | One preset: range, articulation, parameters, a sample definition. | no |
 | `listening_status` | Whether a person has heard each song's current build; for one heard at an earlier build, when and which build (no diff: the server reads no history). Recording a verdict or preparing a review is not offered. | no |
 | `import_module` | An `.it` module back to song JSON (and WAV samples), with what did not carry over. Every destination is checked first: an existing song or sample file is replaced only with `overwrite: true`, and a song with a generator beside it never. | yes |
+| `open_player` | Only for a client that shows MCP App panels: a player and editor for a song or module in the chat, and a short summary for the model (whether the panel can edit the file, and that nobody has heard it). | no (the panel's Save writes, through `player_save`) |
 
 Every tool has a title, a JSON Schema (draft 2020-12, the default dialect) for its arguments and
 for its structured result, and explicit annotations. A tool either only reads or always writes:

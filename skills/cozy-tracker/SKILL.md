@@ -20,7 +20,8 @@ Decide once, at the start, and tell the user which mode you are working in.
 **Mode A: tools connected.** The cozy-tracker MCP tools are available: `validate_song`,
 `read_song`, `lint_song`, `save_song`, `build_song`, `render_song`, `render_wav`,
 `analyze_module`, `check_adaptive`, `diff_songs`, `compare_loudness`, `list_presets`,
-`describe_preset`, `listening_status` and `import_module`. Some clients add a prefix, such as
+`describe_preset`, `listening_status` and `import_module`, and in a client that shows app panels
+also `open_player`. Some clients add a prefix, such as
 `mcp__plugin_cozy-tracker_cozy-tracker__validate_song`: match a tool by the part after the last
 `__`. Every path a tool takes is relative to the project directory; absolute paths and paths that
 lead out of it are refused.
@@ -197,9 +198,17 @@ prepares short excerpts for them; the MCP server does not offer it.
 
 ## Let the user hear it
 
-In modes A and B, after a song builds, offer the preview: a local page with the browser tracker
-where the user can play the song, step through its patterns and orders, mute tracks, edit cells
-and save the song back to its file. Start it only when the user wants it, and only with a shell:
+In mode A, where the client shows panels in the conversation (the `open_player` tool is there),
+the player panel is the first choice: call `open_player` on the song when the user wants to hear,
+see or edit it, and after a build when they asked to listen. The panel plays the song for the
+user, with mute and solo, the order list and the patterns; for a song JSON without a generator
+beside it, the user can edit cells and save the song back to its file. A song saved from the panel
+changed on disk: read it again before you revise it.
+
+Otherwise, in modes A and B, after a song builds, offer the preview: a local page with the browser
+tracker where the user can play the song, step through its patterns and orders, mute tracks, edit
+cells and save the song back to its file. Start it only when the user wants it, and only with a
+shell:
 
 - From the project directory, in the background: `node <plugin folder>/tools/preview.js
   <song.json or module>`, or `cozy-preview <song>` with the package installed.
@@ -208,9 +217,9 @@ and save the song back to its file. Start it only when the user wants it, and on
 - A song saved from the page changed on disk: read it again before you revise it. A song with a
   generator is not saved over; the page says to edit the generator.
 
-Without a shell, and in mode C, the page at https://tracker.coze.org/player/ plays a song file the
-user opens there. Either way, say plainly that you still have not heard anything: the page lets
-the user listen, not you.
+Without a panel or a shell, and in mode C, the page at https://tracker.coze.org/player/ plays a
+song file the user opens there. Either way, say plainly that you still have not heard anything:
+the panel and the page let the user listen, not you.
 
 ## What to report
 

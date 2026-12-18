@@ -1,14 +1,17 @@
-// MCP Apps (tools/mcp-app.js, player/mcp-app/, tools/mcp-app-host.js): the player panel prototype.
+// MCP Apps (tools/mcp-app.js, player/mcp-app/, tools/mcp-app-host.js): the player and editor panel.
 //
 // Covers the negotiation in both protocol eras and the unchanged server without it; the ui://
 // resource (listed, readable, self-contained, its worklet bundle evaluated headlessly and playing
 // frames); open_player on a song and a module, its refusals and its size bound; the chunks and
 // their reassembly; the pattern parts; the view's protocol code (bridge.js) driven with fake
-// postMessage traffic; and the local test host's endpoints. No browser: nobody listens here.
+// postMessage traffic; the editor (editor.js on the tracker's own files) and Save with its
+// model-context update; player_compile and player_save; the fallback render with channels muted;
+// and the local test host's endpoints. No browser: nobody listens here.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -17,7 +20,9 @@ import { fileURLToPath } from 'node:url';
 import { validate } from './json-schema-lite.js';
 import { createSession, handleMessage, MODERN_VERSION } from '../tools/mcp-core.js';
 import { TOOLS } from '../tools/mcp-tools.js';
-import { APP_TOOLS, UI_EXTENSION, UI_MIME, PLAYER_URI, CHUNK_BYTES, PCM_FORMAT, playerHtml, workletBundle, uiSupported } from '../tools/mcp-app.js';
+import { APP_TOOLS, UI_EXTENSION, UI_MIME, PLAYER_URI, CHUNK_BYTES, PCM_FORMAT, playerHtml, workletBundle, uiSupported, viewLibrary, SHARED_VIEW_FILES, contentHash, MODULE_READ_ONLY } from '../tools/mcp-app.js';
+import { createEditor, saveAndTell, savedContext } from '../player/mcp-app/editor.js';
+import { TrackerDoc } from '../player/tracker-doc.js';
 import { LIMITS } from '../tools/mcp-workspace.js';
 import * as bridgeModule from '../player/mcp-app/bridge.js';
 const { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrder, UI_PROTOCOL_VERSION } = bridgeModule;
@@ -27,7 +32,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const UI_CAPS = { extensions: { [UI_EXTENSION]: { mimeTypes: [UI_MIME] } } };
 const LEGACY_INIT = (capabilities) => ({ protocolVersion: '2025-11-25', capabilities, clientInfo: { name: 'test', version: '0' } });
 const modernMeta = (caps) => ({ 'io.modelcontextprotocol/protocolVersion': MODERN_VERSION, 'io.modelcontextprotocol/clientCapabilities': caps });
-const APP_NAMES = ['open_player', 'player_chunk', 'player_pattern'];
+const APP_NAMES = ['open_player', 'player_chunk', 'player_pattern', 'player_compile', 'player_save'];
 
 let tmp, ws, nextId = 1;
 
@@ -104,11 +109,11 @@ describe('negotiation', () => {
     for (const name of APP_NAMES) {
       assert.equal(byName[name]._meta.ui.resourceUri, PLAYER_URI, name);
       assert.equal(byName[name]._meta['ui/resourceUri'], PLAYER_URI, `${name}: the deprecated key too`);
-      assert.equal(byName[name].annotations.readOnlyHint, true);
+      assert.equal(byName[name].annotations.readOnlyHint, name !== 'player_save', name);
     }
     assert.deepEqual(byName.open_player._meta.ui.visibility, ['model', 'app']);
-    assert.deepEqual(byName.player_chunk._meta.ui.visibility, ['app']);
-    assert.deepEqual(byName.player_pattern._meta.ui.visibility, ['app']);
+    for (const name of APP_NAMES.slice(1)) assert.deepEqual(byName[name]._meta.ui.visibility, ['app'], `${name} is for the panel only`);
+    assert.equal(byName.player_save.annotations.destructiveHint, true);
     assert.ok(TOOLS.every((t) => byName[t.name]._meta === undefined), 'the ordinary tools are unchanged');
     const res = (await c.rq('resources/list')).result.resources.find((r) => r.uri === PLAYER_URI);
     assert.equal(res.mimeType, UI_MIME);
@@ -136,7 +141,7 @@ describe('negotiation', () => {
     assert.equal(d1.cacheScope, 'private');
     const l1 = (await ui.rq('tools/list')).result;
     assert.equal(l1.cacheScope, 'private');
-    assert.deepEqual(l1.tools.slice(-3).map((t) => t.name), APP_NAMES);
+    assert.deepEqual(l1.tools.slice(-APP_NAMES.length).map((t) => t.name), APP_NAMES);
     const r1 = (await ui.rq('resources/read', { uri: PLAYER_URI })).result;
     assert.equal(r1.resultType, 'complete');
     assert.equal(r1.cacheScope, 'private');
@@ -528,7 +533,7 @@ describe('the view protocol (bridge.js), with fake postMessage traffic', () => {
     assert.match(body('stopPlayback'), /gate\.cancel\(\)/);
     const fetches = src.match(/fetchChunks\([^;]*;/g) ?? [];
     assert.ok(fetches.length >= 3);
-    for (const f of fetches) assert.match(f, /alive:/, f.slice(0, 120));
+    for (const f of fetches) assert.match(f, /\balive\b/, f.slice(0, 120));
     assert.match(body('start'), /waitForFrames\(/);
     assert.match(body('start'), /=== 'timeout'/, 'only a timeout falls back');
     assert.doesNotMatch(src, /setTimeout\(\(\) => \{ clearInterval/, 'the old ungated timer is gone');
@@ -542,12 +547,45 @@ describe('the view protocol (bridge.js), with fake postMessage traffic', () => {
     assert.equal(Buffer.from(got.bytes).toString(), 'abcdXf');
     await assert.rejects(fetchChunks(async () => ({ structuredContent: { ...chunks[0], length: 4 } }), decode, { path: 'p', kind: 'module' }), /has 3 bytes, not 4/);
     await assert.rejects(fetchChunks(async () => ({ isError: true, content: [{ type: 'text', text: 'nope' }] }), decode, { path: 'p', kind: 'module' }), /nope/);
+    const asked = [];
+    await fetchChunks(async (_, a) => { asked.push(a); return { structuredContent: chunks[a.offset] }; }, decode, { path: 'p', kind: 'pcm', mute: [2, 0] });
+    assert.deepEqual(asked.map((a) => a.mute), [[2, 0], [2, 0]], 'the muted channels go with every chunk request');
+    asked.length = 0;
+    await fetchChunks(async (_, a) => { asked.push(a); return { structuredContent: chunks[a.offset] }; }, decode, { path: 'p', kind: 'pcm', mute: [] });
+    assert.ok(asked.every((a) => !('mute' in a)), 'none muted: no mute argument');
   });
 });
 
 // ---- the local test host ------------------------------------------------------------------------
 
 describe('the test host (tools/mcp-app-host.js)', { timeout: 60_000 }, () => {
+  // Review finding: the proxy decoded each chunk of a request body on its own, so a UTF-8 character
+  // split across two chunks became replacement characters and was saved that way.
+  test('a body whose UTF-8 characters are split across chunks reaches the server intact', async () => {
+    const { startHost } = await import('../tools/mcp-app-host.js');
+    fs.copyFileSync(path.join(ROOT, 'songs/demo.json'), path.join(ws, 'songs/utf8.json'));
+    const h = await startHost({ file: 'songs/utf8.json', root: ws });
+    try {
+      const song = JSON.parse(fs.readFileSync(path.join(ws, 'songs/utf8.json'), 'utf8'));
+      song.title = '夜の街 '.repeat(20);
+      const body = Buffer.from(JSON.stringify({ method: 'tools/call', params: { name: 'player_save',
+        arguments: { path: 'songs/utf8.json', song, hash: contentHash(fs.readFileSync(path.join(ws, 'songs/utf8.json'))) } } }));
+      const cut = body.indexOf(Buffer.from('夜')) + 1; // inside the first 夜's three bytes
+      const answer = await new Promise((resolve, reject) => {
+        const req = http.request(new URL('/rpc', h.url), { method: 'POST', headers: { 'x-cozy-token': h.token, 'content-type': 'application/json' } }, (res) => {
+          const parts = []; res.on('data', (d) => parts.push(d)); res.on('end', () => resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))));
+        });
+        req.on('error', reject);
+        req.write(body.subarray(0, cut));
+        setTimeout(() => req.end(body.subarray(cut)), 100);
+      });
+      assert.equal(answer.result.structuredContent.saved, true, JSON.stringify(answer).slice(0, 300));
+      const saved = JSON.parse(fs.readFileSync(path.join(ws, 'songs/utf8.json'), 'utf8'));
+      assert.equal(saved.title, song.title);
+      assert.ok(!saved.title.includes('\uFFFD'));
+    } finally { await h.close(); }
+  });
+
   for (const strict of [false, true]) {
     test(`serves the page and the view with the ${strict ? 'strict' : 'normal'} CSP, and guards its proxy`, async () => {
       const { startHost, CSP } = await import('../tools/mcp-app-host.js');
@@ -569,9 +607,336 @@ describe('the test host (tools/mcp-app-host.js)', { timeout: 60_000 }, () => {
         const chunk = await (await rpc({ method: 'tools/call', params: { name: 'player_chunk', arguments: { path: 'songs/lantern.json', kind: 'module', offset: 0 } } })).json();
         assert.equal(chunk.result.structuredContent.kind, 'module');
         const write = await (await rpc({ method: 'tools/call', params: { name: 'save_song', arguments: { path: 'songs/x.json', song: {} } } })).json();
-        assert.match(write.error.message, /read-only tools only/);
+        assert.match(write.error.message, /read-only tools and the panel's app-only tools only/);
+        // The panel's own Save (app-only) is forwarded: a wrong hash is a conflict, and nothing is written.
+        const before = fs.readFileSync(path.join(ws, 'songs/lantern.json'));
+        const save = await (await rpc({ method: 'tools/call', params: { name: 'player_save', arguments: { path: 'songs/lantern.json', song: JSON.parse(before), hash: '0'.repeat(64) } } })).json();
+        assert.equal(save.result.structuredContent.conflict, 'changed');
+        assert.deepEqual(fs.readFileSync(path.join(ws, 'songs/lantern.json')), before);
+        assert.ok(pageText.includes('ui/update-model-context') && pageText.includes("'fullscreen'"), 'the host takes model context and offers fullscreen');
         assert.equal((await (await rpc({ method: 'prompts/list' })).json()).error.code, -32601);
       } finally { await h.close(); }
     });
   }
+});
+
+// ---- editing: the tools ---------------------------------------------------------------------------
+
+describe('editing: open_player, player_compile, player_save', () => {
+  let c, schemas;
+  const file = (rel) => path.join(ws, rel);
+  before(async () => {
+    fs.copyFileSync(path.join(ROOT, 'songs/demo.json'), file('songs/edit.json'));
+    fs.copyFileSync(path.join(ROOT, 'songs/demo.json'), file('songs/gen.json'));
+    fs.writeFileSync(file('songs/gen.gen.js'), '// a generator\n');
+    c = await client(UI_CAPS);
+    schemas = Object.fromEntries((await c.rq('tools/list')).result.tools.map((t) => [t.name, t.outputSchema]));
+  });
+  const fits = (name, r) => {
+    assert.deepEqual(validate(schemas[name], r.structuredContent), [], `${name} fits its outputSchema`);
+    assert.ok(Buffer.byteLength(JSON.stringify(r.structuredContent)) <= LIMITS.maxInlineResultBytes);
+    return r;
+  };
+  const decode = (b) => new Uint8Array(Buffer.from(b, 'base64'));
+  const via = async (name, args) => fits(name, await call(c, name, args));
+
+  test('open_player says whether the panel edits the file, and the content hash of the bytes it read', async () => {
+    const plain = ok(fits('open_player', await call(c, 'open_player', { path: 'songs/edit.json' })));
+    assert.deepEqual(plain.edit, { editable: true, reason: null, hash: contentHash(fs.readFileSync(file('songs/edit.json'))), bytes: fs.statSync(file('songs/edit.json')).size });
+    const gen = ok(await call(c, 'open_player', { path: 'songs/gen.json' }));
+    assert.equal(gen.edit.editable, false);
+    assert.equal(gen.edit.reason, "songs/gen.gen.js generates songs/gen.json. The generator is the song's source: edit the generator and run it.");
+    const mod = ok(await call(c, 'open_player', { path: 'build/lantern.it' }));
+    assert.deepEqual(mod.edit, { editable: false, reason: MODULE_READ_ONLY, hash: null, bytes: null });
+    const text = (await call(c, 'open_player', { path: 'songs/edit.json' })).content[0].text;
+    assert.match(text, /edit its cells and save/);
+    assert.match(text, /read the song again before revising it/);
+    // The song's own bytes, in chunks: what the hash is of.
+    const got = await fetchChunks(via, decode, { path: 'songs/edit.json', etag: plain.etag, kind: 'song' });
+    assert.deepEqual(Buffer.from(got.bytes), fs.readFileSync(file('songs/edit.json')));
+    const none = await call(c, 'player_chunk', { path: 'build/lantern.it', kind: 'song', offset: 0 });
+    assert.match(none.content[0].text, /a module has no song text/);
+  });
+
+  test('player_compile: an edited song compiles in memory to a draft the chunks and patterns serve; nothing is written', async () => {
+    const before = fs.readFileSync(file('songs/edit.json'));
+    const song = JSON.parse(before);
+    song.patterns[0].channels[0]['1'] = { note: 'D-5', instrument: 0, vol: 'v40' };
+    const s = ok(fits('player_compile', await call(c, 'player_compile', { path: 'songs/edit.json', song })));
+    assert.match(s.etag, /^draft-[0-9a-f]{16}$/);
+    assert.equal(s.kind, 'song');
+    const again = ok(await call(c, 'player_compile', { path: 'songs/edit.json', song }));
+    assert.equal(again.etag, s.etag, 'the same song is the same draft');
+    const mod = await fetchChunks(via, decode, { path: 'songs/edit.json', etag: s.etag, kind: 'module' });
+    assert.deepEqual(Buffer.from(mod.bytes), Buffer.from(compileSong(song).bytes));
+    const page = ok(await via('player_pattern', { path: 'songs/edit.json', pattern: 0, etag: s.etag }));
+    assert.equal(page.cells[1][0], 'D-5 01 v40 ...');
+    assert.deepEqual(fs.readFileSync(file('songs/edit.json')), before, 'nothing written');
+    const bad = await call(c, 'player_compile', { path: 'songs/edit.json', song: { ...song, patterns: 'no' } });
+    assert.equal(bad.isError, true);
+    assert.match(bad.content[0].text, /not compiled: the song is invalid/);
+    assert.equal((await call(c, 'player_compile', { path: 'build/lantern.it', song })).isError, true, 'only for a song file');
+    const gone = await call(c, 'player_chunk', { path: 'songs/edit.json', kind: 'module', offset: 0, etag: 'draft-0000000000000000' });
+    assert.match(gone.content[0].text, /no longer kept/);
+  });
+
+  test('player_save: validated, written whole through a temporary file, the new hash returned', async () => {
+    const opened = ok(await call(c, 'open_player', { path: 'songs/edit.json' }));
+    const song = JSON.parse(fs.readFileSync(file('songs/edit.json'), 'utf8'));
+    song.patterns[0].channels[1]['3'] = { note: 'E-5', instrument: 1, vol: 'v30' };
+    const r = fits('player_save', await call(c, 'player_save', { path: 'songs/edit.json', song, hash: opened.edit.hash }));
+    const s = ok(r);
+    const text = fs.readFileSync(file('songs/edit.json'), 'utf8');
+    assert.equal(text, JSON.stringify(song, null, 1), 'written as save_song writes');
+    assert.deepEqual(s, { path: 'songs/edit.json', saved: true, bytes: Buffer.byteLength(text), hash: contentHash(Buffer.from(text)) });
+    assert.deepEqual(fs.readdirSync(file('songs')).filter((f) => f.endsWith('.tmp')), [], 'no temporary file left');
+    // The next save goes on from the returned hash; the old one is now a conflict.
+    song.title = 'second save';
+    assert.equal(ok(await call(c, 'player_save', { path: 'songs/edit.json', song, hash: s.hash })).saved, true);
+    const stale = await call(c, 'player_save', { path: 'songs/edit.json', song, hash: s.hash });
+    assert.equal(stale.isError, true);
+    assert.equal(stale.structuredContent.conflict, 'changed');
+    // Invalid: refused before anything is checked or written.
+    const before = fs.readFileSync(file('songs/edit.json'));
+    const invalid = await call(c, 'player_save', { path: 'songs/edit.json', song: { ...song, order: 'x' }, hash: contentHash(before) });
+    assert.match(invalid.content[0].text, /not saved: the song is invalid/);
+    assert.deepEqual(fs.readFileSync(file('songs/edit.json')), before);
+  });
+
+  test('player_save refuses a file changed on disk since it was loaded, and never overwrites it', async () => {
+    const opened = ok(await call(c, 'open_player', { path: 'songs/edit.json' }));
+    const song = JSON.parse(fs.readFileSync(file('songs/edit.json'), 'utf8'));
+    const theirs = { ...song, title: 'written by someone else' };
+    fs.writeFileSync(file('songs/edit.json'), JSON.stringify(theirs));
+    const r = fits('player_save', await call(c, 'player_save', { path: 'songs/edit.json', song: { ...song, title: 'mine' }, hash: opened.edit.hash }));
+    assert.equal(r.isError, true);
+    assert.deepEqual(r.structuredContent, { path: 'songs/edit.json', saved: false, hash: contentHash(Buffer.from(JSON.stringify(theirs))), conflict: 'changed' });
+    assert.match(r.content[0].text, /changed on disk since the panel loaded it/);
+    assert.equal(JSON.parse(fs.readFileSync(file('songs/edit.json'), 'utf8')).title, 'written by someone else');
+    // Gone.
+    fs.copyFileSync(file('songs/edit.json'), file('songs/edit2.json'));
+    const h = contentHash(fs.readFileSync(file('songs/edit2.json')));
+    fs.rmSync(file('songs/edit2.json'));
+    const gone = await call(c, 'player_save', { path: 'songs/edit2.json', song, hash: h });
+    assert.deepEqual(gone.structuredContent, { path: 'songs/edit2.json', saved: false, hash: null, conflict: 'gone' });
+    assert.ok(!fs.existsSync(file('songs/edit2.json')), 'never created');
+  });
+
+  test('player_save refuses a generated song, and anything outside the workspace or not a song', async () => {
+    const song = JSON.parse(fs.readFileSync(file('songs/gen.json'), 'utf8'));
+    const hash = contentHash(fs.readFileSync(file('songs/gen.json')));
+    const refused = async (args, pattern) => {
+      const r = await call(c, 'player_save', { song, hash, ...args });
+      assert.equal(r.isError, true, JSON.stringify(args));
+      assert.match(r.content[0].text, pattern);
+    };
+    await refused({ path: 'songs/gen.json' }, /songs\/gen\.gen\.js generates songs\/gen\.json/);
+    await refused({ path: '../outside/secret.json' }, /leaves the workspace/);
+    await refused({ path: 'link/secret.json' }, /symlink/);
+    await refused({ path: '/tmp/x.json' }, /absolute/);
+    await refused({ path: 'notes.txt' }, /must end in \.json/);
+    await refused({ path: 'songs/a.cozy.json' }, /reserved for adaptive manifests/);
+    assert.equal(fs.readFileSync(path.join(tmp, 'outside/secret.json'), 'utf8'), fs.readFileSync(path.join(ROOT, 'songs/lantern_walk.json'), 'utf8'));
+  });
+
+  test('the server render with channels muted: what is muted is silent, the rest is not', async () => {
+    const opened = ok(await call(c, 'open_player', { path: 'songs/edit.json' }));
+    const peak = async (mute) => {
+      const tl = JSON.parse(Buffer.from((await fetchChunks(via, decode, { path: 'songs/edit.json', etag: opened.etag, kind: 'timeline', mute })).bytes).toString('utf8'));
+      assert.deepEqual(tl.mute, [...new Set(mute)].sort((a, b) => a - b));
+      const pcm = await fetchChunks(via, decode, { path: 'songs/edit.json', etag: opened.etag, kind: 'pcm', mute });
+      const v = new DataView(pcm.bytes.buffer);
+      let p = 0;
+      for (let i = 0; i < pcm.bytes.length; i += 2) p = Math.max(p, Math.abs(v.getInt16(i, true)));
+      return p;
+    };
+    const all = Array.from({ length: opened.channels }, (_, ch) => ch);
+    assert.equal(await peak(all), 0, 'every channel muted: silence');
+    assert.ok(await peak([]) > 1000);
+    assert.ok(await peak([4, 0, 0]) > 1000, 'some muted: not silence; nobody listened');
+    const bad = await call(c, 'player_chunk', { path: 'songs/edit.json', etag: opened.etag, kind: 'pcm', offset: 0, mute: [opened.channels] });
+    assert.match(bad.content[0].text, /no channel 5/);
+  });
+});
+
+// ---- editing: the view's editor, headless ---------------------------------------------------------
+
+describe('the view\'s editor (editor.js on the tracker\'s files), headless', () => {
+  const song = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'songs/demo.json'), 'utf8'));
+  // The editor as the ui:// resource carries it: its inline script's library part, evaluated in a VM.
+  const inline = () => {
+    const ctx = vm.createContext({ structuredClone, console, setTimeout, clearTimeout, Date, TextEncoder });
+    return vm.runInContext(`${viewLibrary()}\n;({ createEditor, saveAndTell, savedContext, TrackerDoc, mutedChannels, frameOfOrderRow, loopSpan })`, ctx);
+  };
+
+  test('the resource inlines the tracker\'s own files whole, and the view keeps no copy of their rules', () => {
+    const html = playerHtml();
+    assert.ok(html.includes(viewLibrary()));
+    for (const rel of SHARED_VIEW_FILES) {
+      const body = fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/^export /gm, '');
+      assert.ok(html.includes(body), `${rel} is in the page as it is`);
+    }
+    for (const rel of ['player/mcp-app/view.js', 'player/mcp-app/editor.js']) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.doesNotMatch(src, /const (PIANO|VOL_RE|FX_RE|NOTE_NAMES)\b|class TrackerDoc/, `${rel} defines none of the shared rules`);
+    }
+    assert.ok(Buffer.byteLength(html) < 1024 * 1024, `the resource is ${Buffer.byteLength(html)} bytes`);
+  });
+
+  for (const [label, lib] of [['as a module', () => ({ createEditor, saveAndTell, savedContext })], ['as the resource inlines it', inline]]) {
+    test(`keys edit cells with the tracker's rules, undo and redo (${label})`, () => {
+      const { createEditor: make } = lib();
+      const ed = make(song());
+      const at = { pattern: 0, row: 1, ch: 0 };
+      assert.equal(ed.key('z', at), null, 'edit mode off: keys do not edit');
+      ed.state.editMode = true;
+      ed.state.instrument = 2;
+      assert.deepEqual({ ...ed.key('z', at) }, { advance: true, note: 'C-5' });
+      assert.deepEqual({ ...ed.event(at) }, { note: 'C-5', instrument: 2, vol: 'v48' });
+      assert.deepEqual({ ...ed.key(']', at) }, { octave: 6 });
+      ed.key('x', at);
+      assert.equal(ed.event(at).note, 'D-6');
+      assert.deepEqual({ ...ed.key(';', at) }, { focus: 'vol' });
+      assert.deepEqual({ ...ed.setField('vol', '20', at) }, {});
+      assert.equal(ed.event(at).vol, 'v20');
+      assert.match(ed.setField('fx', 'H4', at).error, /effect must be a letter and two hex digits/);
+      ed.setField('fx', 'h44', at);
+      assert.equal(ed.event(at).fx, 'H44');
+      ed.key('a', at);
+      assert.deepEqual({ ...ed.event(at) }, { note: '==' });
+      ed.key('Delete', at);
+      assert.equal(ed.event(at), undefined);
+      assert.equal(ed.doc.dirty, true);
+      while (ed.doc.canUndo) ed.doc.undo();
+      assert.equal(ed.doc.dirty, false);
+      assert.deepEqual(JSON.parse(JSON.stringify(ed.doc.json)), JSON.parse(JSON.stringify(new TrackerDoc(song()).json)));
+      ed.doc.redo();
+      assert.equal(ed.event(at).note, 'C-5');
+      assert.match(ed.key('z', { pattern: 0, row: 999, ch: 0 }).error, /no cell/);
+      assert.equal(ed.cursorMoved({ pattern: 0, row: 0, ch: 0 }, { pattern: 0, row: 0, ch: 2 }), 2, 'the instrument follows the channel (bass is instrument 3, index 2)');
+      assert.deepEqual({ ...ed.structure((doc) => doc.setTempo({ bpm: 300 })) }.error && 'refused', 'refused');
+    });
+
+    test(`Save, then the model-context update; never before a save, never after a refused one (${label})`, async () => {
+      const { createEditor: make, saveAndTell: saveTell } = lib();
+      const ed = make(song());
+      ed.state.editMode = true;
+      ed.key('z', { pattern: 0, row: 1, ch: 0 });
+      const log = [];
+      let answer = { structuredContent: { path: 'songs/x.json', saved: true, bytes: 10, hash: 'b'.repeat(64) } };
+      const call = async (name, args) => { log.push(['call', name, args.hash, args.song.patterns[0].channels[0]['1'].note]); return answer; };
+      const request = async (method, params) => { log.push(['request', method, params.content[0].text, params.structuredContent.files.length]); return {}; };
+      const saves = [];
+      const first = await saveTell({ call, request }, { path: 'songs/x.json', editor: ed, hash: 'a'.repeat(64), saves, now: () => 'T1' });
+      assert.equal(first.saved.ok, true);
+      assert.equal(first.told.ok, true);
+      assert.equal(ed.doc.dirty, false, 'marked saved at the version sent');
+      assert.deepEqual(log.map((l) => l.slice(0, 2)), [['call', 'player_save'], ['request', 'ui/update-model-context']], 'the save first, then the context');
+      assert.equal(log[0][2], 'a'.repeat(64));
+      assert.match(log[1][2], /songs\/x\.json/);
+      assert.match(log[1][2], /read the song again/);
+      // A conflict: no context update.
+      ed.key('x', { pattern: 0, row: 1, ch: 0 });
+      answer = { isError: true, content: [{ type: 'text', text: 'not saved' }], structuredContent: { path: 'songs/x.json', saved: false, hash: 'c'.repeat(64), conflict: 'changed' } };
+      log.length = 0;
+      const second = await saveTell({ call, request }, { path: 'songs/x.json', editor: ed, hash: 'b'.repeat(64), saves });
+      assert.deepEqual({ ...second.saved }, { ok: false, conflict: 'changed', current: 'c'.repeat(64) });
+      assert.equal(second.told, null);
+      assert.deepEqual(log.map((l) => l[0]), ['call'], 'no update-model-context after a refused save');
+      assert.equal(ed.doc.dirty, true, 'still unsaved');
+      // A host without the method: the save stands, the panel offers the button.
+      answer = { structuredContent: { path: 'songs/x.json', saved: true, bytes: 10, hash: 'd'.repeat(64) } };
+      const third = await saveTell({ call, request: async () => { throw Object.assign(new Error('Method not found'), { code: -32601 }); } }, { path: 'songs/x.json', editor: ed, hash: 'c'.repeat(64), saves });
+      assert.equal(third.saved.ok, true);
+      assert.equal(third.told.ok, false);
+      assert.match(third.told.error, /-32601/);
+      assert.match(third.told.message, /^I edited songs\/x\.json/);
+      assert.equal(saves.length, 2, 'every save is in the context (each update replaces the last)');
+    });
+  }
+
+  // Review finding: the panel adopted the instrument of every row the cursor reached, the
+  // automatic advance after a note included, so a second note could take another instrument. The
+  // browser tracker adopts a track's instrument only when the cursor moves to another track
+  // (tests/tracker-keyboard.test.js); the panel now does the same.
+  test('consecutive notes keep the chosen instrument; a move to another channel adopts its instrument', () => {
+    const { createEditor: make } = inline();
+    const s = song();
+    s.patterns[0].channels[0] = { 2: { note: 'C-5', instrument: 0 } };
+    s.patterns[0].channels[1] = { 0: { note: 'C-5', instrument: 0 } };
+    const ed = make(s);
+    ed.state.editMode = true;
+    ed.state.instrument = 1;
+    assert.equal(ed.key('z', { pattern: 0, row: 1, ch: 0 }).advance, true);
+    ed.cursorMoved({ pattern: 0, row: 1, ch: 0 }, { pattern: 0, row: 2, ch: 0 }); // the advance, as the view reports it
+    assert.equal(ed.state.instrument, 1);
+    ed.key('x', { pattern: 0, row: 2, ch: 0 });
+    assert.equal(ed.event({ pattern: 0, row: 2, ch: 0 }).instrument, 1, 'the second note keeps the chosen instrument');
+    ed.cursorMoved({ pattern: 0, row: 3, ch: 0 }, { pattern: 0, row: 3, ch: 1 });
+    assert.equal(ed.state.instrument, 0, 'another channel: its instrument');
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    const move = src.slice(src.indexOf('function moveCursor('), src.indexOf('\n}\n', src.indexOf('function moveCursor(')));
+    assert.match(move, /cursorMoved\(/);
+    assert.doesNotMatch(src, /followChannel/, 'the view adopts an instrument only through cursorMoved');
+  });
+
+  // Review finding: the grid took its channels from the compiled module, and libopenmpt leaves out
+  // an empty, unnamed last channel, so deleting its only note hid it. A song's channels come from
+  // the song, as in the browser tracker; the compiled count is only for a module.
+  test('a song\'s channels come from the song, not the compiled module, which drops an empty unnamed last one', async () => {
+    const { createEditor: make } = inline();
+    const s = song();
+    delete s.channelnames;
+    const ed = make(s);
+    for (const [r, ev] of Object.entries(ed.doc.json.patterns[0].channels[4])) if (ev) ed.doc.setCell(0, Number(r), 4, null);
+    for (const [r, ev] of Object.entries(ed.doc.json.patterns[1].channels[4])) if (ev) ed.doc.setCell(1, Number(r), 4, null);
+    assert.equal(ed.channels(), 5, 'the song still has five channels');
+    assert.equal(ed.channelName(4, ['a', 'b', 'c', 'd']), 'Ch 5');
+    const c = await client(UI_CAPS);
+    fs.writeFileSync(path.join(ws, 'songs/unnamed.json'), JSON.stringify(s));
+    const compiled = ok(await call(c, 'player_compile', { path: 'songs/unnamed.json', song: ed.doc.snapshot() }));
+    assert.equal(compiled.channels, 4, 'what libopenmpt reports for the compiled song');
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    assert.match(src, /const channelCount = \(\) => player\.editor \? player\.editor\.channels\(\)/);
+    assert.match(src, /renderMuted\(\)/, 'a render asks to mute only channels the compiled module has');
+  });
+
+  // Review finding: a jump while a muted render was on its way cancelled it and started the old
+  // render, so a muted channel was heard with its mute on. Every start from the server render
+  // first makes sure the render is the one for the current song version and mute set.
+  test('a start never plays a server render made for another mute set or another version of the song', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    const body = (name) => src.slice(src.indexOf(`function ${name}(`), src.indexOf('\n}\n', src.indexOf(`function ${name}(`)));
+    const start = body('start');
+    const pcm = start.slice(start.indexOf('if (isPcm(m))'));
+    const guard = pcm.search(/if \(player\.pcm\?\.key !== pcmKey\(\)\) \{[^}]*stopSource\(\);[^}]*await ensurePcm\(run\);\s*gate\.check\(run\);/);
+    assert.ok(guard >= 0, 'the server-render branch checks the render\'s tag first');
+    assert.ok(guard < pcm.indexOf('createBuffer') && guard < pcm.indexOf('new Audio'), 'before any sound starts');
+    assert.match(body('ensurePcm'), /const key = pcmKey\(\);/, 'renders are tagged with the same key');
+    assert.match(src, /const pcmKey = \(\) => `\$\{player\.etag\}\|\$\{renderMuted\(\)\.join\(','\)\}`;/, 'the tag: the song version (etag) and the mute set');
+  });
+
+  test('the mute, row and loop helpers', () => {
+    const { mutedChannels, frameOfOrderRow, loopSpan } = inline();
+    assert.deepEqual([...mutedChannels([true, false, true], null, 3)], [0, 2]);
+    assert.deepEqual([...mutedChannels([true, false, false], 1, 3)], [0, 2], 'a solo silences every other channel');
+    const rows = [[0, 0, 0, 0], [100, 0, 0, 1], [200, 1, 1, 0], [300, 1, 1, 1], [400, 0, 0, 0]];
+    assert.equal(frameOfOrderRow(rows, 1, 1), 300);
+    assert.equal(frameOfOrderRow(rows, 1, 9), 200, 'a row it never reached: the order');
+    assert.deepEqual([...loopSpan(rows, 0, 500)], [0, 200], 'the first pass');
+    assert.deepEqual([...loopSpan(rows, 1, 500)], [200, 400]);
+    assert.equal(loopSpan(rows, 7, 500), null);
+  });
+
+  test('the view gates every server render it asks for again (a mute, an edit) and changes nothing before a save', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    const body = (name) => src.slice(src.indexOf(`function ${name}(`), src.indexOf('\n}\n', src.indexOf(`function ${name}(`)));
+    assert.match(body('restartPcm'), /gate\.begin\(\)/);
+    assert.match(body('restartPcm'), /ensurePcm\(run\)/);
+    assert.match(body('mutesChanged'), /restartPcm\(/);
+    assert.match(body('mutesChanged'), /applyWorkletMutes\(\)/);
+    assert.match(body('ensurePcm'), /mute, alive/);
+    assert.doesNotMatch(src, /request\('ui\/update-model-context'/, 'only editor.js sends it, after a save');
+    assert.equal(src.match(/'ui\/message'/g)?.length, 1, 'one place sends a chat message: sendToChat, from a click');
+  });
 });

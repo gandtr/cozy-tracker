@@ -19,6 +19,7 @@ import { POLICY } from '../tools/hosted/policy.js';
 import { renderRoute, renderLoop } from '../tools/hosted/route.js';
 import { readBounded, readSongJson, tooLarge, MAX_SONG_JSON_BYTES, MAX_MODULE_BYTES } from '../player/read-bounded.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
+import * as cellEdit from '../player/cell-edit.js';
 
 // ---------- CozyAdaptive (main thread): plans out, section reports in ----------
 
@@ -1613,7 +1614,7 @@ function trackerPage({ confirmAnswer = true, search = '', routes: initialRoutes 
       play(module) { this.loads.push(module); super.play(module); }
     },
     readWav, sidReport, prgFromPsid, TrackerDoc, gridFromSong, updateGridCell, createPreviewCompiler,
-    gainFromPos, posFromGain, VOLUME_DEFAULT_POS,
+    gainFromPos, posFromGain, VOLUME_DEFAULT_POS, ...cellEdit,
     readBounded, readSongJson: (r) => readSongJson(r, jsonLimit), tooLarge, MAX_SONG_JSON_BYTES: jsonLimit, MAX_MODULE_BYTES: moduleLimit,
     window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } } },
     document: { getElementById: pageEl, createElement: (tag) => { const n = new Node(tag); if (tag === 'canvas') canvases.push(n); return n; }, body, documentElement: new Node('html') },

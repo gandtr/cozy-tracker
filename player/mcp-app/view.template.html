@@ -13,18 +13,56 @@
 <header>
   <h1 id="title">cozy-tracker player</h1>
   <span id="meta">waiting for the host…</span>
+  <button type="button" id="expand" hidden>Larger</button>
 </header>
 <div class="controls" role="group" aria-label="Transport">
   <button type="button" id="play" aria-pressed="false">Play</button>
   <button type="button" id="stop" disabled>Stop</button>
+  <button type="button" id="prev" aria-label="Previous order" title="Previous order (-)">◀ order</button>
+  <button type="button" id="next" aria-label="Next order" title="Next order (=)">order ▶</button>
+  <button type="button" id="loop" aria-pressed="false" title="Loop the pattern at the current order">Loop pattern</button>
+  <button type="button" id="follow" aria-pressed="true" title="The grid follows playback; moving the cursor turns this off">Follow</button>
   <label for="volume">Volume <input type="range" id="volume" min="0" max="100" value="70"> <output id="volume-out" for="volume">70%</output></label>
   <span id="position" aria-live="off">order - · pattern - · row - · -:--</span>
 </div>
 <div id="path">Playback: not started (it is chosen when you press Play)</div>
+<div id="loop-note" class="note" hidden></div>
 <div id="status" role="status" aria-live="polite">Starting…</div>
+<div id="edit-bar" class="edit" role="group" aria-label="Editing" hidden>
+  <div class="row">
+    <button type="button" id="edit" aria-pressed="false" title="Edit mode: piano keys enter notes">Edit</button>
+    <span id="octave" class="dim">octave 5</span>
+    <label for="inst">Instrument <select id="inst"></select></label>
+    <label for="cell-vol">Vol <input id="cell-vol" size="4" autocomplete="off" spellcheck="false" placeholder="v48"></label>
+    <label for="cell-fx">Fx <input id="cell-fx" size="4" autocomplete="off" spellcheck="false" placeholder="H44"></label>
+    <button type="button" id="undo" disabled title="Undo (Ctrl/Cmd+Z)">Undo</button>
+    <button type="button" id="redo" disabled title="Redo (Shift+Ctrl/Cmd+Z)">Redo</button>
+    <button type="button" id="save" disabled title="Save the song to its file (Ctrl/Cmd+S)">Save</button>
+  </div>
+  <div class="row">
+    <label for="ord-pat">Pattern at this order <select id="ord-pat"></select></label>
+    <button type="button" id="ord-add" title="Insert an order after this one, playing the same pattern">+ order</button>
+    <button type="button" id="ord-del" title="Remove this order">− order</button>
+    <label for="bpm">BPM <input id="bpm" type="number" min="32" max="255" step="1"></label>
+    <label for="ticks">Speed <input id="ticks" type="number" min="1" max="255" step="1"></label>
+  </div>
+  <p id="dirty" class="note" role="status" aria-live="polite"></p>
+  <p class="note keys">Keys in the grid: arrows move · Space play/stop · Enter play from the cursor row · - and = previous/next order · in Edit: z s x d c v g b h n j m and q 2 w 3 e … notes · a note off · 1 note cut · Delete clear · [ ] octave · ; vol · ' fx · Ctrl/Cmd+Z undo · Ctrl/Cmd+S save.</p>
+</div>
+<div id="conflict" class="notice" role="alert" hidden>
+  <span id="conflict-text"></span>
+  <button type="button" id="reload">Reload from disk</button>
+  <button type="button" id="keep">Keep editing</button>
+</div>
+<div id="tell" class="notice" hidden>
+  <span>The chat client did not take the panel's note that the file changed.</span>
+  <button type="button" id="tell-btn">Tell the assistant</button>
+  <span class="note">(sends a message into the chat as you)</span>
+</div>
+<p id="readonly" class="note" hidden></p>
 <nav id="orders" aria-label="Order list"></nav>
-<div id="grid" tabindex="0" role="region" aria-label="Current pattern">No pattern yet.</div>
-<p class="note">A prototype: nobody listened to this song before you. The diagnostics say what this panel can do here.</p>
+<div id="grid" tabindex="0" role="grid" aria-label="Current pattern" aria-readonly="true">No pattern yet.</div>
+<p class="note">Nobody listened to this song before you: the assistant cannot hear it. The diagnostics say what this panel can do here.</p>
 <details id="diag">
   <summary id="diag-summary">Diagnostics</summary>
   <div class="row">

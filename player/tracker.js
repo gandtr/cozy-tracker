@@ -47,16 +47,11 @@ import { readWav, readWavHeader } from '../tools/wav.js';
 import { MAX_SONG_JSON_BYTES } from './read-bounded.js';
 import { report as sidReport } from '../tools/sid-compile.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from './volume-taper.js';
+import { NOTE_NAMES, NOTE_STOPS, OCTAVES, volDecimal, editKeyAction, stepOctave, noteEvent, parseCellField, cellWithField, instForChannel } from './cell-edit.js';
 
 const MIDDLE_C = 261.6256;
-const NOTE_NAMES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
-const NOTE_STOPS = ['==', '^^']; // note off (loops keep sounding), note cut (silence)
-// keyboard piano: two and a half octaves, FT2/IT layout
-const PIANO = {
-  z: 0, s: 1, x: 2, d: 3, c: 4, v: 5, g: 6, b: 7, h: 8, n: 9, j: 10, m: 11, ',': 12,
-  q: 12, 2: 13, w: 14, 3: 15, e: 16, r: 17, 5: 18, t: 19, 6: 20, y: 21, 7: 22, u: 23,
-  i: 24, 9: 25, o: 26, 0: 27, p: 28,
-};
+// The note names, the keyboard piano, the volume and effect rules: player/cell-edit.js (shared with
+// the in-chat player panel, player/mcp-app/view.js).
 const SEG = [[0, 3], [4, 6], [6, 9], [10, 13]];
 const LAYOUT = { rowH: 17, headH: 34, rowNumW: 34 };
 const GRID_MIN_ROWS = 16; // the pattern view's least height, in rows (CSS: patwrap)
@@ -65,13 +60,6 @@ const VU_HOLD_MS = 250; // levels older than this are not live (the worklet repo
 // The controls that add a sample instrument: not hosted (no file or raw samples), not for a SID song.
 const SAMPLE_CONTROLS = ['instPath', 'instLoopLabel', 'instAdd', 'instFile'];
 const HOSTED_LIMITS = { maxPatterns: 128, maxChannels: 32, maxRows: 256 };
-const VOL_RE = /^(?:[vp](?:[0-5]?[0-9]|6[0-4])|[a-h]0?[0-9])$/;
-const FX_RE = /^[A-Z][0-9A-Fa-f]{2}$/;
-
-// The volume column as the grid draws it: volume and pan in decimal (v00–v64, p00–p64), as the
-// song format writes them, the vol box shows them and Impulse Tracker displays them; libopenmpt's
-// cell text (and pattern-grid.js, which matches it) has them in hex. Other columns are as given.
-const volDecimal = (part) => /^[vp][0-9A-F]{2}$/.test(part) ? part[0] + String(parseInt(part.slice(1), 16)).padStart(2, '0') : part;
 const hue = (i) => (i * 47 + 190) % 360;
 const chColor = (i, l = 65, a = 1) => `hsla(${hue(i)}, 75%, ${l}%, ${a})`;
 const SEGCOLOR = (i, chIdx) => [chColor(chIdx), '#8b93a7', '#7ec699', '#e0a458'][i];
@@ -540,7 +528,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   let editMode = false;
   let cursor = { row: 0, ch: 0 };
   let selOrder = 0;         // selected order slot (which pattern we edit/play)
-  let octave = 5;
+  let octave = OCTAVES.start;
   let curInst = 0;
   let destroyed = false;
   let admission = null;     // hosted: { ok, errors }, the newest result shown; public: null
@@ -1194,9 +1182,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   function setNote(noteName) {
     if (!clampCursor()) return;
     const p = viewPattern(), { row, ch } = cursor;
-    const old = doc.json.patterns[p].channels?.[ch]?.[row] || {};
-    const ev = NOTE_STOPS.includes(noteName) ? { note: noteName }
-      : { ...old, note: noteName, instrument: curInst, ...(isSidSong(doc.json) ? {} : { vol: old.vol || 'v48' }) };
+    const ev = noteEvent(doc.json.patterns[p].channels?.[ch]?.[row], noteName, curInst, { sid: isSidSong(doc.json) });
     doc.setCell(p, row, ch, ev);
     if (!NOTE_STOPS.includes(noteName)) auditionNote(noteName, curInst, ev.vol);
     cursor.row = Math.min(doc.json.patterns[p].rows - 1, row + 1);
@@ -1221,37 +1207,14 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       syncCellInputs();
       return;
     }
-    const v = raw.trim();
-    const curEv = doc.json.patterns[p].channels?.[ch]?.[row];
-    let normalized = '';
-    if (v) {
-      if (field === 'vol') {
-        const candidate = /^(?:[0-5]?[0-9]|6[0-4])$/.test(v) ? 'v' + v.padStart(2, '0') : v[0].toLowerCase() + v.slice(1);
-        if (!VOL_RE.test(candidate)) {
-          $('meta').textContent = `cell error: volume must be v00–v64, p00–p64, or a0–h9 (got "${v}")`;
-          syncCellInputs();
-          return;
-        }
-        normalized = candidate;
-      } else {
-        const upper = v.toUpperCase();
-        if (!FX_RE.test(upper)) {
-          $('meta').textContent = `cell error: effect must be a letter and two hex digits, e.g. H44 (got "${v}")`;
-          syncCellInputs();
-          return;
-        }
-        normalized = upper;
-      }
+    const parsed = parseCellField(field, raw);
+    if (parsed.error) {
+      $('meta').textContent = `cell error: ${parsed.error}`;
+      syncCellInputs();
+      return;
     }
-    if (!normalized) {
-      if (!curEv || curEv[field] === undefined) { syncCellInputs(); return; }
-      const next = { ...curEv };
-      delete next[field];
-      doc.setCell(p, row, ch, Object.keys(next).length ? next : null);
-    } else {
-      const next = { ...(curEv || {}), [field]: normalized };
-      doc.setCell(p, row, ch, next);
-    }
+    const next = cellWithField(doc.json.patterns[p].channels?.[ch]?.[row], field, parsed.value);
+    if (next !== undefined) doc.setCell(p, row, ch, next);
     syncCellInputs();
   }
 
@@ -1530,25 +1493,9 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
 
   // entering a channel selects the instrument that channel plays
   // (nearest event with an instrument in the current pattern, else any pattern)
-  function instForChannel(ch) {
-    const scan = (pat) => {
-      const chn = pat.channels?.[ch];
-      if (!chn) return undefined;
-      let best, bestDist = Infinity;
-      for (const [r, ev] of Object.entries(chn)) {
-        if (ev.instrument === undefined) continue;
-        const d = Math.abs(+r - cursor.row);
-        if (d < bestDist) { bestDist = d; best = ev.instrument; }
-      }
-      return best;
-    };
-    let inst = scan(jsonPattern());
-    if (inst === undefined) for (const p of doc.json.patterns) { inst = scan(p); if (inst !== undefined) break; }
-    return inst;
-  }
   function syncInstToChannel() {
     if (!doc) return;
-    const inst = instForChannel(cursor.ch);
+    const inst = instForChannel(jsonPattern(), doc.json.patterns, cursor.ch, cursor.row);
     if (inst !== undefined && inst < doc.json.samples.length) {
       curInst = inst;
       $('instSel').value = curInst;
@@ -2235,21 +2182,18 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       case 'PageDown': e.preventDefault(); cursor.row = Math.min(pat.rows.length - 1, cursor.row + 16); syncCellInputs(); return;
       case 'Home': e.preventDefault(); cursor.row = 0; syncCellInputs(); return;
       case 'End': e.preventDefault(); cursor.row = pat.rows.length - 1; syncCellInputs(); return;
-      case 'Delete': case 'Backspace': e.preventDefault(); delNote(); return;
-      case '[': octave = Math.max(1, octave - 1); updateEditState(); return;
-      case ']': octave = Math.min(8, octave + 1); updateEditState(); return;
       case '-': if (orders.length > 1) { e.preventDefault(); selOrder = (selOrder - 1 + orders.length) % orders.length; cursor.row = 0; markOrder(cur.order); syncStructureControls(); syncCellInputs(); } return;
       case '=': if (orders.length > 1) { e.preventDefault(); selOrder = (selOrder + 1) % orders.length; cursor.row = 0; markOrder(cur.order); syncStructureControls(); syncCellInputs(); } return;
-      case ';': e.preventDefault(); $('cellVol').focus?.(); $('cellVol').select?.(); return;
-      case "'": e.preventDefault(); $('cellFx').focus?.(); $('cellFx').select?.(); return;
-      case 'a': setNote('=='); return; // note off: an ordinary sample loop keeps sounding
-      case '1': setNote('^^'); return; // note cut: silence
     }
-    const k = e.key.toLowerCase();
-    if (k in PIANO) {
-      e.preventDefault();
-      const semi = octave * 12 + PIANO[k];
-      if (semi < 120) setNote(NOTE_NAMES[semi % 12] + Math.floor(semi / 12));
+    // The cell keys (player/cell-edit.js): notes, note off and cut, clear, octave, the vol and fx boxes.
+    const act = editKeyAction(e.key, octave);
+    if (!act) return;
+    switch (act.type) {
+      case 'clear': e.preventDefault(); delNote(); return;
+      case 'octave': octave = stepOctave(octave, act.delta); updateEditState(); return;
+      case 'field': { e.preventDefault(); const el = $(act.field === 'vol' ? 'cellVol' : 'cellFx'); el.focus?.(); el.select?.(); return; }
+      case 'note': if (!NOTE_STOPS.includes(act.note)) e.preventDefault(); setNote(act.note); return;
+      default: e.preventDefault(); // a piano key above B-9: nothing to enter
     }
   }
   addEventListener('keydown', onKeyDown);
