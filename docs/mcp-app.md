@@ -237,10 +237,11 @@ server whole, in one call (at most 2,000,000 bytes of JSON).
 **The resource.** One HTML document of about 1.0 MB, built by the server from
 `player/mcp-app/`. It fetches nothing. The libopenmpt AudioWorklet (`player/vendor/chiptune3/`
 and `player/adaptive-sections.js`, unedited) is bundled into one module and embedded as gzip and
-base64; the page carries both licence texts. The two fonts (`player/mcp-app/fonts/`, copies of the site's
-`assets/fonts/` files, as `data:` URLs, with their licence texts) and the Cozy Tracker mark (`player/mcp-app/mark-64.png`, a `data:` image,
-which the specification's default CSP allows) are inline too. The theme logic is
-`player/mcp-app/theme.js` and the site link `player/mcp-app/site.js`, both tested headlessly.
+base64; the page carries both licence texts. Also inline, as `data:` URLs: the two fonts
+(`player/mcp-app/fonts/`, copies of the site's `assets/fonts/` files, with their licence texts)
+and the Cozy Tracker mark (`player/mcp-app/mark-64.png`; the specification's default CSP allows
+`data:` images). The theme logic is `player/mcp-app/theme.js` and the site link
+`player/mcp-app/site.js`, both tested headlessly.
 
 The editor is `player/mcp-app/editor.js` over the browser tracker's own files:
 `player/tracker-doc.js` (the document, undo and redo), `player/pattern-grid.js` (the cell text)
