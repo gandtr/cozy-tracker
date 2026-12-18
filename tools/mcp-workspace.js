@@ -190,23 +190,56 @@ export function staging() {
  * Put `data` (a Buffer or string) or the staged file `from` at the workspace path `destRel`.
  * `exclusive`: the destination must not exist (an atomic exclusive create); otherwise a
  * temporary file beside it is renamed over it. Returns { path, bytes }.
+ *
+ * `created`, when given, collects every file this write brought into being (an exclusive create,
+ * or a rename onto a path where nothing was), with the identity (device and inode) of the handle
+ * it was written through, so rollback() can tell whether that file is still this call's.
  */
-export function writeOut(root, destRel, data, { exclusive = false, label = 'output', from = null } = {}) {
+export function writeOut(root, destRel, data, { exclusive = false, label = 'output', from = null, created = null } = {}) {
   const dest = resolvePath(root, destRel, { kind: 'output', label });
   fs.mkdirSync(path.dirname(dest.abs), { recursive: true });
   resolvePath(root, destRel, { kind: 'output', label }); // the directories just made are still no symlinks
-  const put = (target, flag) => (from ? fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL) : fs.writeFileSync(target, data, { flag }));
+  // Written through one handle, created with 'wx', whose fstat gives the file's identity.
+  const put = (target) => {
+    const fd = fs.openSync(target, 'wx');
+    try {
+      if (from) {
+        const src = fs.openSync(from, 'r'), buf = Buffer.alloc(1 << 20);
+        try { for (let n; (n = fs.readSync(src, buf, 0, buf.length, null)) > 0;) fs.writeSync(fd, buf, 0, n); } finally { fs.closeSync(src); }
+      } else fs.writeFileSync(fd, data);
+      const st = fs.fstatSync(fd);
+      return { dev: st.dev, ino: st.ino, size: st.size };
+    } finally { fs.closeSync(fd); }
+  };
+  let id, existed = false;
   try {
-    if (exclusive) put(dest.abs, 'wx');
+    if (exclusive) id = put(dest.abs);
     else {
+      try { fs.lstatSync(dest.abs); existed = true; } catch { /* a new file */ }
       const tmp = path.join(path.dirname(dest.abs), `.cozy-mcp-${crypto.randomBytes(6).toString('hex')}.tmp`);
-      try { put(tmp, 'wx'); fs.renameSync(tmp, dest.abs); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+      try { id = put(tmp); fs.renameSync(tmp, dest.abs); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
     }
   } catch (e) {
     if (e.code === 'EEXIST') throw new ToolError(`${label}: ${dest.rel} exists; pass overwrite: true to replace it`);
     throw e;
   }
-  return { path: dest.rel, bytes: fs.statSync(dest.abs).size };
+  if (created && !existed) created.push({ abs: dest.abs, rel: dest.rel, dev: id.dev, ino: id.ino });
+  return { path: dest.rel, bytes: id.size };
+}
+
+/**
+ * Undo the files a call created (writeOut's `created`): each is removed only while the file at
+ * its path is still the one this call wrote (same device and inode); one that another call has
+ * replaced since is left in place. Returns { removed, left } as workspace paths.
+ */
+export function rollback(created) {
+  const removed = [], left = [];
+  for (const c of [...created].reverse()) {
+    let st = null;
+    try { st = fs.lstatSync(c.abs); } catch { continue; } // already gone
+    if (st.dev === c.dev && st.ino === c.ino) { fs.rmSync(c.abs, { force: true }); removed.push(c.rel); } else left.push(c.rel);
+  }
+  return { removed: removed.reverse(), left: left.reverse() };
 }
 
 // ---- child processes ------------------------------------------------------------------------
@@ -262,7 +295,9 @@ export function callClock(limitMs, now = () => performance.now()) {
   const deadline = now() + limitMs;
   return {
     limitMs,
+    message: timeoutMessage(limitMs),
     left: () => deadline - now(),
+    expired: () => deadline - now() <= 0,
     check() {
       if (deadline - now() <= 0) throw new ToolError(`${timeoutMessage(limitMs)}; nothing was written`);
     },

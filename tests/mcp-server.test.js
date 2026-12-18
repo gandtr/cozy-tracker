@@ -784,6 +784,50 @@ describe('the second review: every destination checked, one clock, one size rule
     assert.ok(fs.existsSync(path.join(w, 'clock/3500.mod')), 'within the limit, the module is written');
   });
 
+  /** A call whose clock runs `when` each time it is read (between the files it publishes, among others). */
+  const callWithClock = async (name, args, when) => {
+    const sess = createSession({ root: w, now: () => when() });
+    return (await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { _meta: META, name, arguments: args } }, sess)).result;
+  };
+
+  test('a failed import removes only the files it created and still owns', async () => {
+    const song = path.join(w, 'own/song.json');
+    let swapped = false;
+    // Once this import has published its song, another call replaces that song and creates the first sample.
+    const r = await callWithClock('import_module', { path: 'build/a.it', output: 'own/song.json', samples_dir: 'own/wavs' }, () => {
+      if (!swapped && fs.existsSync(song)) {
+        swapped = true;
+        fs.writeFileSync(`${song}.other`, 'theirs');
+        fs.renameSync(`${song}.other`, song);
+        fs.mkdirSync(path.join(w, 'own/wavs'), { recursive: true });
+        fs.writeFileSync(path.join(w, 'own/wavs/01.wav'), 'theirs too');
+      }
+      return performance.now();
+    });
+    toolError(r, /own\/wavs\/01\.wav exists.*left in place, since another call replaced them: own\/song\.json/s);
+    assert.equal(fs.readFileSync(song, 'utf8'), 'theirs', 'the other call\'s song was not removed');
+    assert.equal(fs.readFileSync(path.join(w, 'own/wavs/01.wav'), 'utf8'), 'theirs too');
+    assert.deepEqual(fs.readdirSync(path.join(w, 'own/wavs')), ['01.wav'], 'no sample of this call is left');
+  });
+
+  test('the deadline is checked before each file published; a call that runs out removes what it created', async () => {
+    const late = (file) => () => performance.now() + (fs.existsSync(path.join(w, file)) ? 1e12 : 0);
+    const r = await callWithClock('import_module', { path: 'build/a.it', output: 'late/song.json', samples_dir: 'late/wavs' }, late('late/song.json'));
+    toolError(r, /limit for one call.*removed what this call had created \(late\/song\.json\)/s);
+    assert.ok(!fs.existsSync(path.join(w, 'late/song.json')) && !fs.existsSync(path.join(w, 'late/wavs/01.wav')));
+    // build_song: the module and its manifest, one at a time.
+    const b = await callWithClock('build_song', { path: 'songs/adaptive.json', output: 'late/ad.it' }, late('late/ad.it'));
+    toolError(b, /limit for one call.*removed what this call had created \(late\/ad\.it\)/s);
+    assert.ok(!fs.existsSync(path.join(w, 'late/ad.it')) && !fs.existsSync(path.join(w, 'late/ad.cozy.json')));
+    // render_wav: the clock is read when the call is accepted, for the worker's deadline, when the worker
+    // starts, and before the WAV is published; late at that last reading, the existing WAV stays as it was.
+    fs.writeFileSync(path.join(w, 'late/a.wav'), 'kept');
+    let reads = 0;
+    toolError(await callWithClock('render_wav', { path: 'songs/a.json', output: 'late/a.wav' }, () => performance.now() + (++reads >= 4 ? 1e12 : 0)),
+      /limit for one call.*Nothing was written/s);
+    assert.equal(fs.readFileSync(path.join(w, 'late/a.wav'), 'utf8'), 'kept');
+  });
+
   test('a full report has a name the call decides: the same call rewrites the same file', async () => {
     const reports = path.join(w, 'build/mcp');
     fs.rmSync(reports, { recursive: true, force: true });

@@ -21,7 +21,7 @@ import { PRESETS } from './synth-presets.js';
 import { GROUPS, modeOf, presetSample } from './sound-library.js';
 import {
   ToolError, kindOf, resolvePath, vetInput, sidecarOf, inlineSong, songSampleInputs, requireExt, requireSongPath, runTool, childJson,
-  staging, writeOut,
+  staging, writeOut, rollback,
 } from './mcp-workspace.js';
 import { songFileKind } from './listen-core.js';
 
@@ -109,6 +109,33 @@ function refuseGenerated(ctx, dest, what) {
 function clash(inputs, outputs) {
   const why = outputClash(inputs, outputs);
   if (why) throw new ToolError(why);
+}
+
+/**
+ * Publish a call's outputs, in order: steps of { rel, from (a staged file) or data, exclusive, label }.
+ * The call's deadline is checked before each file. When it has passed, or a write fails, the files
+ * this call created and still owns are removed (rollback) and the call fails saying what is where:
+ * files another call replaced since are left in place, and files that were replaced (not created)
+ * by this call cannot be undone. Returns the files written.
+ */
+function publish(ctx, steps) {
+  const created = [], files = [];
+  for (const st of steps) {
+    try {
+      if (ctx.clock.expired()) throw new ToolError(ctx.clock.message);
+      files.push(writeOut(ctx.root, st.rel, st.data ?? null, { from: st.from ?? null, exclusive: Boolean(st.exclusive), label: st.label ?? 'output', created }));
+    } catch (e) {
+      const { removed, left } = rollback(created);
+      const replaced = files.map((f) => f.path).filter((p) => !created.some((c) => c.rel === p));
+      const said = [
+        removed.length ? `removed what this call had created (${removed.join(', ')})` : '',
+        left.length ? `left in place, since another call replaced them: ${left.join(', ')}` : '',
+        replaced.length ? `already replaced before it stopped: ${replaced.join(', ')}` : '',
+      ].filter(Boolean);
+      throw new ToolError(`${e.message}${/\.$/.test(e.message) ? '' : '.'} ${said.length ? `${said.join('; ')}.` : 'Nothing was written.'}`);
+    }
+  }
+  return files;
 }
 
 /** A tool's result. tools/mcp-core.js bounds every result by one rule (mcp-workspace.js boundResult). */
@@ -259,8 +286,7 @@ const save_song = {
     refuseGenerated(ctx, out, 'saved');
     refuseExisting(out, a.overwrite, 'saved');
     const exists = fs.existsSync(out.abs);
-    ctx.clock.check();
-    const file = writeOut(ctx.root, out.rel, JSON.stringify(song, null, 1), { exclusive: !a.overwrite, label: 'path' });
+    const [file] = publish(ctx, [{ rel: out.rel, data: JSON.stringify(song, null, 1), exclusive: !a.overwrite, label: 'path' }]);
     return { text: `${exists ? 'replaced' : 'wrote'} ${file.path} (${file.bytes} bytes)`, structured: { path: file.path, bytes: file.bytes, replaced: exists, files: [file] } };
   },
 };
@@ -320,9 +346,9 @@ const build_song = {
         const report = printed(ctx, c, swap);
         structured.check = { passed: c.code === 0, failures: c.code === 0 ? [] : report.split('\n').filter((l) => /^\s+\S/.test(l)).map((l) => l.trim()), report };
       }
-      ctx.clock.check(); // nothing is published after the call's deadline
-      structured.files.push(writeOut(ctx.root, out.rel, null, { from: tmp }));
-      if (tmpManifest && fs.existsSync(tmpManifest)) structured.files.push(writeOut(ctx.root, manifest.rel, null, { from: tmpManifest, label: 'manifest' }));
+      // Nothing is published after the call's deadline: the module and its manifest are checked one by one.
+      structured.files.push(...publish(ctx, [{ rel: out.rel, from: tmp },
+        ...(tmpManifest && fs.existsSync(tmpManifest) ? [{ rel: manifest.rel, from: tmpManifest, label: 'manifest' }] : [])]));
       const wrote = structured.files.map((f) => `${f.path} (${f.bytes} bytes)`).join(', ');
       if (structured.check?.passed === false) {
         const text = `MOD CHECK FAILED: ${s.rel} → ${wrote} was written, but the module fails mod-check, the project's gate for MOD exports `
@@ -376,8 +402,7 @@ async function renderAndMeasure(a, ctx, { tool, wavRel = null }) {
     const r = await run(ctx, 'mcp-worker.js', [JSON.stringify(job)]);
     const res = childJson('mcp-worker.js', r);
     if (res.error) throw new ToolError(res.error);
-    if (wav) ctx.clock.check(); // nothing is published after the call's deadline
-    return { m: res, file: wav ? writeOut(ctx.root, wav.rel, null, { from: tmp }) : null };
+    return { m: res, file: wav ? publish(ctx, [{ rel: wav.rel, from: tmp }])[0] : null }; // not after the call's deadline
   });
   const structured = { path: inFile.rel, seconds: m.seconds, rate: m.rate, peak: m.peak, peakDbfs: m.peakDbfs, rms: m.rms, rmsDbfs: m.rmsDbfs,
     clippedSamples: m.clippedSamples, loudness: m.loudness, stoppedAtAudioLimit: m.truncated, timedOut: m.timedOut, renderedSeconds: m.seconds, listened: false };
@@ -783,19 +808,11 @@ const import_module = {
         const there = [out, ...wavs.map((w) => w.dest)].filter((d) => fs.existsSync(d.abs)).map((d) => d.rel);
         if (there.length) throw new ToolError(`not imported: ${there.join(', ')} ${there.length === 1 ? 'exists' : 'exist'}; pass overwrite: true to replace ${there.length === 1 ? 'it' : 'them'}, or choose another output or samples_dir. Nothing was written.`);
       }
-      ctx.clock.check(); // nothing is published after the call's deadline
       // Without overwrite every file is created exclusively, so of two imports racing for the same files only one
-      // can create each; a call that loses any of them removes the files it did create and writes nothing.
-      const files = [], created = [];
-      try {
-        for (const [from, dest, label] of [[res.song, out, 'output'], ...wavs.map((w) => [w.staged, w.dest, 'samples_dir'])]) {
-          files.push(writeOut(ctx.root, dest.rel, null, { from, exclusive: !a.overwrite, label }));
-          if (!a.overwrite) created.push(dest.abs);
-        }
-      } catch (e) {
-        for (const c of created) fs.rmSync(c, { force: true });
-        throw e;
-      }
+      // can create each. The deadline is checked before each file; a call that stops removes the files it
+      // created and still owns, and leaves any another call has replaced since.
+      const files = publish(ctx, [[res.song, out, 'output'], ...wavs.map((w) => [w.staged, w.dest, 'samples_dir'])]
+        .map(([from, dest, label]) => ({ rel: dest.rel, from, exclusive: !a.overwrite, label })));
       return { path: f.rel, output: out.rel, files, report: res.report };
     });
     const files = structured.files;
