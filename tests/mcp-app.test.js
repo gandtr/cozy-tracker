@@ -20,7 +20,9 @@ import { fileURLToPath } from 'node:url';
 import { validate } from './json-schema-lite.js';
 import { createSession, handleMessage, MODERN_VERSION } from '../tools/mcp-core.js';
 import { TOOLS } from '../tools/mcp-tools.js';
-import { APP_TOOLS, UI_EXTENSION, UI_MIME, PLAYER_URI, CHUNK_BYTES, PCM_FORMAT, playerHtml, workletBundle, uiSupported, viewLibrary, SHARED_VIEW_FILES, contentHash, MODULE_READ_ONLY } from '../tools/mcp-app.js';
+import { APP_TOOLS, UI_EXTENSION, UI_MIME, PLAYER_URI, CHUNK_BYTES, PCM_FORMAT, playerHtml, workletBundle, uiSupported, viewLibrary, SHARED_VIEW_FILES, PANEL_FILES, EMBEDDED_FONTS, contentHash, MODULE_READ_ONLY } from '../tools/mcp-app.js';
+import { resolveTheme, createThemeStore, channelColor, channelCss, contrast, hsl, hue, GRID_BACKGROUNDS, THEME_KEY } from '../player/mcp-app/theme.js';
+import { openSite, SITE_URL, SITE_LABEL } from '../player/mcp-app/site.js';
 import { createEditor, saveAndTell, savedContext } from '../player/mcp-app/editor.js';
 import { TrackerDoc } from '../player/tracker-doc.js';
 import { LIMITS } from '../tools/mcp-workspace.js';
@@ -158,19 +160,52 @@ describe('negotiation', () => {
 describe('the ui:// resource', () => {
   test('self-contained: nothing it names would be fetched, and its size', () => {
     const html = playerHtml();
-    for (const m of html.matchAll(/\b(?:src|href|action|poster|srcset)\s*=\s*["']?([^"'\s>]+)/gi))
+    // One link, the project site, which the host opens on a click (site.js); nothing else names a URL to load.
+    for (const m of html.matchAll(/\b(?:src|href|action|poster|srcset)\s*=\s*["']?([^"'\s>]+)/gi)) {
+      if (m[1] === SITE_URL) continue;
       assert.doesNotMatch(m[1], /^(?:https?:)?\/\//i, `an external URL: ${m[0]}`);
+    }
     assert.doesNotMatch(html, /<link\b/i, 'no <link>');
     assert.doesNotMatch(html, /@import\b/i);
     assert.doesNotMatch(html, /url\(\s*["']?(?:https?:)?\/\//i);
     assert.doesNotMatch(html, /<(?:iframe|object|embed|base)\b/i);
-    // The view's own code names no http(s) URL at all; the licence texts (shown, not fetched) do.
-    const own = ['player/mcp-app/bridge.js', 'player/mcp-app/view.js', 'player/mcp-app/view.css', 'player/mcp-app/view.template.html']
-      .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\/\*\*[\s\S]*?\*\/|^\s*\/\/.*$|^ \* .*$/gm, ''));
-    for (const text of own) assert.doesNotMatch(text, /https?:\/\//);
+    // The view's own code names no http(s) URL but the site's, and that only in site.js; the licence texts (shown, not fetched) do.
+    const own = ['player/mcp-app/bridge.js', 'player/mcp-app/view.js', 'player/mcp-app/view.css', 'player/mcp-app/view.template.html', ...PANEL_FILES]
+      .map((f) => [f, fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\/\*\*[\s\S]*?\*\/|^\s*\/\/.*$|^ \* .*$/gm, '')]);
+    for (const [f, text] of own) {
+      const urls = text.match(/https?:\/\/[^\s'"`)]*/g) ?? [];
+      assert.deepEqual(urls, f === 'player/mcp-app/site.js' ? [SITE_URL] : [], `${f} names ${urls.join(', ')}`);
+    }
     // The specification sets no size limit for a UI resource; this keeps the prototype in check.
     assert.ok(Buffer.byteLength(html) < 1024 * 1024, `${Buffer.byteLength(html)} bytes`);
     assert.ok(html.includes('BSD') && html.includes('chiptune3'), 'the licences are in the page');
+  });
+
+  test('the built resource fetches nothing: every src and url() is data:, the one href is the site link', () => {
+    const html = playerHtml();
+    const srcs = [...html.matchAll(/\bsrc\s*=\s*"([^"]*)"/g)].map((m) => m[1]);
+    assert.ok(srcs.length >= 1, 'the mark');
+    for (const v of srcs) assert.match(v, /^data:image\/png;base64,/, `src ${v.slice(0, 40)}`);
+    const urls = [...html.matchAll(/url\(\s*["']?([^"')]+)/g)].map((m) => m[1]);
+    assert.equal(urls.length, EMBEDDED_FONTS.length, 'one url() per embedded font face, nothing else');
+    for (const v of urls) assert.match(v, /^data:font\/woff2;base64,/);
+    const hrefs = [...html.matchAll(/<(\w+)\b[^>]*\bhref\s*=\s*"([^"]*)"[^>]*>/g)];
+    assert.deepEqual(hrefs.map((m) => [m[1], m[2]]), [['a', SITE_URL]], 'one anchor, to the site');
+    assert.match(hrefs[0][0], /id="site"/);
+    assert.match(hrefs[0][0], /target="_blank"/);
+    assert.match(hrefs[0][0], /rel="noopener noreferrer"/);
+    assert.ok(html.includes(`<span class="url">${SITE_LABEL}</span>`), 'the address is in the link text');
+    assert.doesNotMatch(html, /\b(?:srcset|poster|action|formaction|ping|background)\s*=/i);
+    // The view's own code opens no connection: no fetch, XHR, sockets, beacons or dynamic imports.
+    for (const f of ['player/mcp-app/bridge.js', 'player/mcp-app/view.js', ...PANEL_FILES]) {
+      const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
+      assert.doesNotMatch(text, /(?<![\w.])fetch\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|\bimport\(/, f);
+    }
+    // The fonts are the site's own files, whole, with their OFL texts in "About and licences".
+    for (const f of EMBEDDED_FONTS) {
+      assert.ok(html.includes(fs.readFileSync(path.join(ROOT, f.file)).toString('base64')), f.file);
+      assert.ok(html.includes(fs.readFileSync(path.join(ROOT, f.licence), 'utf8').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')), f.licence);
+    }
   });
 
   test('the inline script parses as a module, and the worklet bundle inflates to the bundle', () => {
@@ -615,9 +650,21 @@ describe('the test host (tools/mcp-app-host.js)', { timeout: 60_000 }, () => {
         assert.deepEqual(fs.readFileSync(path.join(ws, 'songs/lantern.json')), before);
         assert.ok(pageText.includes('ui/update-model-context') && pageText.includes("'fullscreen'"), 'the host takes model context and offers fullscreen');
         assert.equal((await (await rpc({ method: 'prompts/list' })).json()).error.code, -32601);
+        assert.ok(pageText.includes('"noOpenLinks":false') && pageText.includes("case 'ui/open-link'"), 'the host lists the links it is asked to open');
       } finally { await h.close(); }
     });
   }
+
+  test('--no-open-links: the host neither advertises nor takes ui/open-link, so the panel\'s fallbacks show', async () => {
+    const { startHost } = await import('../tools/mcp-app-host.js');
+    const h = await startHost({ file: 'songs/lantern.json', root: ws, noOpenLinks: true });
+    try {
+      const pageText = await (await fetch(h.url)).text();
+      assert.ok(pageText.includes('"noOpenLinks":true'));
+      assert.ok(pageText.includes("...(CONFIG.noOpenLinks ? {} : { openLinks: {} })"));
+      assert.ok(pageText.includes("if (CONFIG.noOpenLinks) return fail(m.id, -32601, 'Method not found: ui/open-link')"));
+    } finally { await h.close(); }
+  });
 });
 
 // ---- editing: the tools ---------------------------------------------------------------------------
@@ -938,5 +985,163 @@ describe('the view\'s editor (editor.js on the tracker\'s files), headless', () 
     assert.match(body('ensurePcm'), /mute, alive/);
     assert.doesNotMatch(src, /request\('ui\/update-model-context'/, 'only editor.js sends it, after a save');
     assert.equal(src.match(/'ui\/message'/g)?.length, 1, 'one place sends a chat message: sendToChat, from a click');
+  });
+});
+
+// ---- the look: theme, colours, the site link (theme.js, site.js), headless ----------------------
+
+describe('the panel\'s look and its one link, headless', () => {
+  /** A Storage stand-in: `fail` names what throws ('get', 'set' or nothing). */
+  const storage = ({ fail = null, map = new Map() } = {}) => ({
+    map,
+    getItem: (k) => { if (fail === 'get') throw new DOMException('denied', 'SecurityError'); return map.has(k) ? map.get(k) : null; },
+    setItem: (k, v) => { if (fail === 'set') throw new DOMException('quota', 'QuotaExceededError'); map.set(k, String(v)); },
+    removeItem: (k) => { if (fail === 'set') throw new DOMException('quota', 'QuotaExceededError'); map.delete(k); },
+  });
+  // The theme and site files as the resource inlines them, evaluated in a VM.
+  const inline = () => vm.runInContext(`${viewLibrary()}\n;({ resolveTheme, createThemeStore, openSite, SITE_URL, channelColor })`,
+    vm.createContext({ structuredClone, console, setTimeout, clearTimeout, Date, TextEncoder, DOMException }));
+
+  for (const [label, lib] of [['as a module', () => ({ resolveTheme, createThemeStore, openSite, SITE_URL, channelColor })], ['as the resource inlines it', inline]]) {
+    test(`the theme: the person's choice, then the host's, then the system's, then dark (${label})`, () => {
+      const { resolveTheme: theme } = lib();
+      assert.equal(theme({}), 'dark', 'nothing known: the tracker\'s own look');
+      assert.equal(theme({ system: 'light' }), 'light', 'the host says nothing: prefers-color-scheme');
+      assert.equal(theme({ host: 'light', system: 'dark' }), 'light', 'the host\'s theme wins over the system');
+      assert.equal(theme({ host: 'dark', system: 'light' }), 'dark');
+      assert.equal(theme({ choice: 'light', host: 'dark', system: 'dark' }), 'light', 'the person\'s choice wins');
+      assert.equal(theme({ choice: 'dark', host: 'light' }), 'dark');
+      assert.equal(theme({ choice: 'auto', host: 'light' }), 'light');
+      assert.equal(theme({ choice: 'sepia', host: 'purple', system: 'light' }), 'light', 'values the spec does not name are ignored');
+    });
+
+    test(`the theme choice: kept in storage when it works, in memory when storage is blocked, never a throw (${label})`, () => {
+      const { createThemeStore: store } = lib();
+      const shared = storage();
+      const a = store(() => shared);
+      assert.equal(a.load(), 'auto');
+      assert.equal(a.status, 'available');
+      assert.equal(a.save('dark'), true);
+      assert.equal(shared.map.get(THEME_KEY), 'dark');
+      const b = store(() => shared); // another panel, the same storage
+      assert.equal(b.load(), 'dark', 'the choice carries across panels');
+      assert.equal(b.save('auto'), true);
+      assert.equal(shared.map.has(THEME_KEY), false, 'auto is the default: nothing stored');
+      assert.equal(a.save('sepia'), false, 'only auto, light and dark');
+
+      const denied = store(() => { throw new DOMException('The document is sandboxed and lacks the allow-same-origin flag.', 'SecurityError'); });
+      assert.equal(denied.load(), 'auto');
+      assert.match(denied.status, /^blocked \(SecurityError/);
+      assert.equal(denied.save('light'), false, 'not stored');
+      assert.equal(denied.choice, 'light', 'but kept for the panel\'s lifetime');
+      assert.equal(denied.load(), 'light');
+
+      const readOnly = store(() => storage({ fail: 'set' }));
+      assert.equal(readOnly.save('dark'), false);
+      assert.match(readOnly.status, /^blocked on write \(QuotaExceededError/);
+      assert.equal(readOnly.choice, 'dark');
+      const unreadable = store(() => storage({ fail: 'get' }));
+      assert.equal(unreadable.load(), 'auto');
+      assert.match(unreadable.status, /^blocked on read/);
+      const none = store(() => null);
+      assert.equal(none.load(), 'auto');
+      assert.match(none.status, /unavailable/);
+      const junk = store(() => storage({ map: new Map([[THEME_KEY, '<script>']]) }));
+      assert.equal(junk.load(), 'auto', 'a stored value that is not a choice is ignored');
+    });
+
+    test(`the site link: the host first, then a window, then the address to copy; only the one URL (${label})`, async () => {
+      const { openSite: open, SITE_URL: url } = lib();
+      assert.equal(url, 'https://tracker.coze.org/');
+      const asked = [], opened = [];
+      const request = (result) => async (method, params) => { asked.push([method, params.url]); if (result instanceof Error) throw result; return result; };
+      const win = (w) => (u, t) => { opened.push([u, t]); if (w instanceof Error) throw w; return w; };
+
+      let r = await open({ request: request({}), openWindow: win({}), advertised: true });
+      assert.equal(r.via, 'host');
+      assert.deepEqual(asked, [['ui/open-link', url]]);
+      assert.deepEqual(opened, [], 'no window when the host opened it');
+
+      asked.length = 0;
+      r = await open({ request: request(new Error('Link opening denied by user')), openWindow: win({ opener: {} }) });
+      assert.equal(r.via, 'window');
+      assert.match(r.host, /refused: Link opening denied by user/);
+      assert.deepEqual(opened, [[url, '_blank']]);
+
+      opened.length = 0;
+      r = await open({ request: request({ isError: true }), openWindow: win(null) });
+      assert.equal(r.via, null, 'neither: the caller shows the address');
+      assert.match(r.window, /^blocked/);
+      r = await open({ request: request(new Error('Method not found')), openWindow: win(new Error('popup blocked')) });
+      assert.equal(r.via, null);
+      assert.match(r.window, /blocked \(Error: popup blocked\)/);
+      r = await open({ openWindow: null });
+      assert.deepEqual([r.via, r.host, r.window], [null, 'no host', 'not available']);
+
+      // Whatever else the caller passes, the one URL is what is asked for.
+      asked.length = 0; opened.length = 0;
+      await open({ request: request(new Error('no')), openWindow: win(null), url: 'https://example.com/', href: 'javascript:alert(1)' });
+      assert.deepEqual([...new Set([...asked, ...opened].map((x) => x[1] === '_blank' ? x[0] : x[1]))], [url]);
+    });
+  }
+
+  test('only site.js asks to open a link, only with SITE_URL; the view opens a window only through it', () => {
+    for (const f of ['player/mcp-app/bridge.js', 'player/mcp-app/view.js', 'player/mcp-app/editor.js', 'player/mcp-app/theme.js']) {
+      const text = fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\/\*\*[\s\S]*?\*\/|^\s*\/\/.*$|^ \* .*$/gm, '');
+      assert.doesNotMatch(text, /'ui\/open-link'/, `${f} sends no ui/open-link`);
+    }
+    const site = fs.readFileSync(path.join(ROOT, 'player/mcp-app/site.js'), 'utf8');
+    assert.equal(site.match(/'ui\/open-link'/g)?.length, 1);
+    assert.match(site, /request\('ui\/open-link', \{ url: SITE_URL \}/);
+    assert.match(site, /openWindow\(SITE_URL, '_blank'\)/);
+    assert.doesNotMatch(site, /export (?:async )?function openSite\([^)]*\burl\b/, 'openSite takes no URL');
+    const view = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    assert.equal(view.match(/window\.open\(/g)?.length, 1, 'one window.open, handed to openSite');
+    assert.match(view, /openSite\(\{ request: [^}]*openWindow: typeof window\.open === 'function' \? \(u, t\) => window\.open\(u, t\) : null/);
+    assert.match(view, /url\.textContent = SITE_URL/, 'the fallback shows the fixed address');
+  });
+
+  test('channel colours: the tracker\'s hues, AA (4.5:1) on every grid background in both themes', () => {
+    for (const theme of ['dark', 'light']) {
+      for (let c = 0; c < 64; c++) {
+        const col = channelColor(c, theme);
+        for (const bg of GRID_BACKGROUNDS[theme]) assert.ok(contrast(col, bg) >= 4.5, `${theme} channel ${c} ${col} on ${bg}: ${contrast(col, bg).toFixed(2)}`);
+      }
+    }
+    assert.equal(channelColor(0, 'dark'), hsl(hue(0), 75, 65), 'a tracker colour that already passes is kept');
+    assert.equal(hue(1), 237);
+    assert.match(channelCss(3, 'light'), /^#grid \[data-ch="0"\]\{--chc:#[0-9a-f]{6}\}\n.*\n.*\{--chc:#[0-9a-f]{6}\}$/);
+    // view.css carries the same grid backgrounds the colours were checked against.
+    const css = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.css'), 'utf8');
+    const block = (sel) => css.slice(css.indexOf(sel), css.indexOf('}', css.indexOf(sel)));
+    const vars = (b) => ['--grid-bg', '--beat', '--bar', '--now', '--edit-cell'].map((v) => b.match(new RegExp(`${v}: (#[0-9a-f]{6})`))?.[1]);
+    assert.deepEqual(vars(block(':root, :root[data-theme="dark"] {')), GRID_BACKGROUNDS.dark);
+    assert.deepEqual(vars(block(':root[data-theme="light"] {\n  color-scheme: light;')), GRID_BACKGROUNDS.light);
+  });
+
+  test('the text colours view.css introduces meet AA on the surfaces they sit on, in both themes', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.css'), 'utf8');
+    const block = (sel) => css.slice(css.indexOf(sel), css.indexOf('}', css.indexOf(sel)));
+    const tokens = (b) => Object.fromEntries([...b.matchAll(/(--[\w-]+): (#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
+    const t = { dark: tokens(block(':root, :root[data-theme="dark"] {')), light: tokens(block(':root[data-theme="light"] {\n  color-scheme: light;')) };
+    // [text, surfaces]: every pair the panel draws text in (the dimmed "..." of an empty field is decoration, below).
+    const pairs = [
+      ['--text', ['--deck', '--panel2', '--btn', '--field']], ['--text2', ['--deck', '--panel2', '--btn', '--field']], ['--text3', ['--deck', '--grid-head']],
+      ['--frame-fg-own', ['--page']], ['--frame-fg2-own', ['--page']], ['--accent', ['--deck', '--btn']], ['--gold', ['--deck']], ['--live', ['--deck']], ['--danger', ['--deck']],
+      ['--c-inst', ['--grid-bg', '--beat', '--bar', '--now', '--edit-cell']], ['--c-vol', ['--grid-bg', '--beat', '--bar', '--now', '--edit-cell']],
+      ['--c-fx', ['--grid-bg', '--beat', '--bar', '--now', '--edit-cell']], ['--rownum', ['--grid-head']], ['--rownum-beat', ['--grid-head']], ['--accent', ['--now']],
+    ];
+    for (const theme of ['dark', 'light']) {
+      for (const [fg, bgs] of pairs) for (const bg of bgs) {
+        const r = contrast(t[theme][fg], t[theme][bg]);
+        assert.ok(r >= 4.5, `${theme}: ${fg} ${t[theme][fg]} on ${bg} ${t[theme][bg]} is ${r.toFixed(2)}`);
+      }
+      // Filled toggles: the letter on the fill.
+      assert.ok(contrast(t[theme]['--mute'], theme === 'light' ? '#ffffff' : '#0b0d12') >= 4.5, `${theme} mute letter`);
+      assert.ok(contrast(t[theme]['--solo'], '#0b0d12') >= 4.5, `${theme} solo letter`);
+      assert.ok(contrast(t[theme]['--accent'], t[theme]['--accent-ink']) >= 4.5, `${theme} Save letter`);
+      // The empty-field dots are decoration ("nothing here"), kept quiet: 3:1 on the cell, as non-text content.
+      assert.ok(contrast(t[theme]['--c-empty'], t[theme]['--grid-bg']) >= 3);
+    }
   });
 });
