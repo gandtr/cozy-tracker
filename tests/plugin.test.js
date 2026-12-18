@@ -224,6 +224,54 @@ test('every tool the skill names exists, and every tool is named in the skill or
   assert.deepEqual(uris.filter((u) => !served.has(u)), [], 'resources the server does not serve');
 });
 
+test('the server started with no --root works in its working directory', async () => {
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-plugin-cwd-')));
+  try {
+    fs.copyFileSync(path.join(ROOT, 'songs/lantern_walk.json'), path.join(project, 'song.json'));
+    const env = { ...process.env };
+    delete env.CLAUDE_PROJECT_DIR;
+    const child = spawn(process.execPath, [path.join(ROOT, 'tools/mcp-server.js')], { cwd: project, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    const closed = new Promise((resolve) => child.on('close', resolve));
+    for (const m of [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'plugin-test', version: '0' } } },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'validate_song', arguments: { path: 'song.json' } } },
+    ]) child.stdin.write(`${JSON.stringify(m)}\n`);
+    child.stdin.end();
+    await closed;
+    const answer = out.trim().split('\n').map((l) => JSON.parse(l)).find((m) => m.id === 2);
+    assert.equal(answer?.result?.structuredContent?.valid, true, `${out}\n${err}`);
+    assert.ok(err.includes(`serving ${project}`), err);
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
+// A setup whose configuration names a fixed project (an absolute path after --root) is global
+// in Claude Desktop and in Codex's user file: every such snippet is followed by the warning that
+// the tools work only there, and none is a `codex mcp add`, which writes the global file.
+test('no documented registration fixes a project without saying the tools work only there', () => {
+  const WARNING = 'The tools work only in that directory';
+  let checked = 0;
+  for (const f of ['docs/plugin.md', 'docs/mcp.md']) {
+    const text = read(f);
+    const blocks = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)];
+    blocks.forEach((b, i) => {
+      const body = b[1];
+      assert.doesNotMatch(body, /codex mcp add[^\n]*--root/, `${f}: a global codex mcp add with a fixed --root`);
+      if (!/--root["',\s]+"?(?:\/|~)/.test(body)) return;
+      checked++;
+      const after = text.slice(b.index + b[0].length, blocks[i + 1]?.index ?? text.length).split(/\n#+ /)[0].replace(/\s+/g, ' ');
+      assert.ok(after.includes(WARNING), `${f}: the snippet with ${/--root["',\s]+"?([^"\s]+)/.exec(body)[1]} is not followed by "${WARNING}"`);
+    });
+    assert.doesNotMatch(text.replace(/```[\s\S]*?```/g, ''), /`~\/\.codex\/config\.toml`[^.]*:\s*$/m, `${f}: an entry offered for the global Codex file`);
+  }
+  assert.ok(checked >= 3, `${checked} snippets with a fixed project were checked`);
+});
+
 // ---- the privacy page and the docs -------------------------------------------------------------
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;

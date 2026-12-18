@@ -33,7 +33,7 @@ server. There are no npm dependencies and nothing to install or build.
 | Claude Code (terminal, IDE extensions, the desktop app's Code tab) | from this repository's marketplace | yes | yes |
 | Claude Cowork, in a session on your computer | from this repository's marketplace, on your claude.ai plugins page | yes, documented for local servers; not tested here | yes |
 | Claude Desktop, chat | `claude_desktop_config.json` with a cloned checkout | yes | no |
-| OpenAI Codex (CLI, ChatGPT desktop app) | from this repository's marketplace, plus `codex mcp add` | yes, with `codex mcp add` | yes |
+| OpenAI Codex (CLI, ChatGPT desktop app) | from this repository's marketplace, plus an entry in each project's `.codex/config.toml` | yes, through that entry | yes |
 | claude.ai chat (web, mobile), ChatGPT chat and the ChatGPT plugin directory | not supported | no | no |
 
 ## Claude Code
@@ -113,8 +113,10 @@ server under `mcpServers`, with absolute paths:
 ```
 
 `which node` prints the path for `command` (a desktop app may not see your shell's `PATH`).
-`--root` is the one project the server works in; change it to work on another. Quit and restart
-Claude Desktop. The skill does not come with this route: point the assistant at the resources
+This entry is global: every chat in Claude Desktop gets the same server, and `--root` fixes the
+one project it works in. The tools work only in that directory, whatever the conversation is
+about: to work on another project, change `--root` to that project's absolute path. Quit and
+restart Claude Desktop after any change. The skill does not come with this route: point the assistant at the resources
 `cozy://guide/format` and `cozy://docs/composing`, or use the `compose_song` and `revise_song`
 prompts. To update, `git pull` in the checkout; to remove, delete the entry and restart.
 
@@ -135,15 +137,16 @@ installed plugin's files; uninstall with
 The plugin does not start the server in Codex. Codex's plugin manifests offer no variable for
 the project you are working in, so a server the plugin declared could not be pointed at your
 project. That is why the repository has a [`.codex-plugin/plugin.json`](../.codex-plugin/plugin.json):
-Codex reads it before the Claude manifest, and it declares the skill only. Add the server as a
-plain MCP server, from a cloned checkout:
+Codex reads it before the Claude manifest, and it declares the skill only.
+
+Add the server to each project you use it in, in that project's own `.codex/config.toml`, from a
+cloned checkout:
 
 ```sh
 git clone https://github.com/gandtr/cozy-tracker.git ~/cozy-tracker
-codex mcp add cozy-tracker -- node ~/cozy-tracker/tools/mcp-server.js --root /absolute/path/to/your/project
 ```
 
-or in `~/.codex/config.toml` (or a trusted project's `.codex/config.toml`):
+`/Users/you/projects/my-game/.codex/config.toml`:
 
 ```toml
 [mcp_servers.cozy-tracker]
@@ -152,9 +155,21 @@ args = ["/Users/you/cozy-tracker/tools/mcp-server.js", "--root", "/Users/you/pro
 tool_timeout_sec = 180   # Codex's default is 60 s; a render or an adaptive check can take up to the server's own 120 s limit
 ```
 
-`codex mcp list` shows it, and `/mcp` in a session shows it running. Remove it with
-`codex mcp remove cozy-tracker`. This plain route works without the plugin too, and in any MCP
-client that starts a stdio server from a command.
+`--root` is the absolute path of the project whose `.codex/config.toml` this is. The tools work
+only in that directory. Codex loads a project's `.codex/config.toml` only for a trusted project,
+and only when you work in that project, so each project gets a server that works in it; repeat
+the entry, with its own `--root`, in every project. Do not put this entry in `~/.codex/config.toml`,
+and do not add it with `codex mcp add`, which writes to that global file: a global entry with a
+fixed `--root` keeps reading and writing the first project's files while you work in another.
+
+Not documented: the working directory Codex starts an MCP server in when the entry gives no
+`cwd`. Codex's source code suggests it is the session's directory, which would let the entry
+leave out `--root`, but neither the documentation nor a run here confirmed it, so the entry
+names the project.
+
+`/mcp` in a Codex session in that project shows the server. Remove it by deleting the entry. This
+plain route works without the plugin too, and in any MCP client that starts a stdio server from
+a command.
 
 ## Not supported: claude.ai chat and ChatGPT
 
@@ -162,8 +177,7 @@ ChatGPT's public plugin directory, ChatGPT chat and chat on claude.ai accept onl
 hosted at a public HTTPS address. This plugin's server runs on your computer, on your files, and
 there is no hosted version, so those surfaces are out of scope. Adding the plugin on claude.ai
 gives chat the skill but not the tools, and the skill cannot build or render anything without
-them. The Codex IDE extension does not support plugins; it can still use the server through
-`codex mcp add`.
+them. The Codex IDE extension does not support plugins.
 
 ## The project directory
 
@@ -173,7 +187,9 @@ The server works in one directory, the workspace, and never outside it:
   `--root ${CLAUDE_PROJECT_DIR}`, which Claude Code replaces with the project's path when it
   starts a plugin's server. `claude mcp list`, run in a project, shows the command with the path
   filled in.
-- **Claude Desktop and Codex** get the directory you write after `--root`.
+- **Claude Desktop and Codex** get the directory you write after `--root`: for Codex, the
+  project whose `.codex/config.toml` holds the entry; for Claude Desktop, one project for every
+  chat until you change it.
 
 Every path a tool takes is relative to the workspace. Absolute paths, `..` out of it, and symbolic
 links that lead out are refused, for every file a tool or its child processes read; writes go
