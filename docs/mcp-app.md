@@ -36,7 +36,8 @@ record that code ran (frames rendered, clocks advancing, channel levels), not th
 | `-` and `=` | previous and next order |
 
 **Editing a song JSON.** The panel edits a song file (`.json`) that has no generator beside it.
-Press **Edit** for edit mode; the keys are the browser tracker's:
+Click a cell, or press **Edit**, for edit mode (the button shows whether it is on); the keys are
+the browser tracker's:
 
 - `z s x d c v g b h n j m` and `q 2 w 3 e …` enter notes; `[` and `]` change the octave.
 - `a` is note off, `1` is note cut, Delete or Backspace clears the cell.
