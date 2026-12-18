@@ -64,8 +64,13 @@ test('plugin.json declares one stdio server, inline, that runs a file in the plu
   assert.ok(!('env' in server) && !('type' in server && server.type !== 'stdio'));
   assert.equal(server.args[0], '${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js');
   assert.ok(fs.existsSync(path.join(ROOT, 'tools/mcp-server.js')), 'the server is in the plugin');
-  assert.deepEqual(server.args.slice(1), ['--root', '${CLAUDE_PROJECT_DIR}'], 'the workspace is the user\'s project');
-  for (const a of server.args) assert.ok(!a.includes('..'), `no path climbs out: ${a}`);
+  // The workspace is the user's project, read by the server from the environment Claude Code gives it: the
+  // directory's checklist allows no variable but ${CLAUDE_PLUGIN_ROOT} in a server's command.
+  assert.deepEqual(server.args.slice(1), ['--root-from-env', 'CLAUDE_PROJECT_DIR'], 'the workspace is the user\'s project');
+  for (const a of [server.command, ...server.args]) {
+    assert.ok(!a.includes('..'), `no path climbs out: ${a}`);
+    assert.deepEqual([...a.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]).filter((n) => n !== 'CLAUDE_PLUGIN_ROOT'), [], `no variable but CLAUDE_PLUGIN_ROOT: ${a}`);
+  }
   // No top-level bin/ directory: claude.ai and Cowork refuse a plugin that has one.
   assert.ok(!fs.existsSync(path.join(ROOT, 'bin')), 'no top-level bin/');
 });
@@ -222,6 +227,42 @@ test('every tool the skill names exists, and every tool is named in the skill or
   const uris = [...SKILL.matchAll(/`(cozy:\/\/[^`]+)`/g)].map((m) => m[1]);
   assert.ok(uris.length >= 5);
   assert.deepEqual(uris.filter((u) => !served.has(u)), [], 'resources the server does not serve');
+});
+
+/** Start the server as the manifest declares it, in the plugin's own folder, with `env`; resolves { code, out, err }. */
+function startRefused(env) {
+  const server = PLUGIN.mcpServers['cozy-tracker'];
+  const args = server.args.map((a) => substitute(a, { CLAUDE_PLUGIN_ROOT: ROOT.replace(/\/$/, '') }));
+  const child = spawn(process.execPath, args, { cwd: ROOT, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '', err = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { err += d; });
+  child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'plugin-test', version: '0' } } })}\n`);
+  return new Promise((resolve) => child.on('close', (code) => resolve({ code, out, err })));
+}
+
+test('without a project directory in its environment, the declared server refuses to start (never the plugin folder)', async () => {
+  const file = path.join(fs.realpathSync(os.tmpdir()), `cozy-plugin-file-${process.pid}`);
+  fs.writeFileSync(file, 'not a directory');
+  try {
+    const base = { ...process.env };
+    delete base.CLAUDE_PROJECT_DIR;
+    for (const [env, why] of [[base, /CLAUDE_PROJECT_DIR is not set/], [{ ...base, CLAUDE_PROJECT_DIR: '' }, /CLAUDE_PROJECT_DIR is not set/],
+      [{ ...base, CLAUDE_PROJECT_DIR: path.join(os.tmpdir(), 'cozy-plugin-missing-dir') }, /is not an existing directory/],
+      [{ ...base, CLAUDE_PROJECT_DIR: file }, /is not an existing directory/]]) {
+      const r = await startRefused(env);
+      assert.notEqual(r.code, 0, r.err);
+      assert.equal(r.out, '', 'nothing on stdout');
+      assert.match(r.err, why);
+      assert.doesNotMatch(r.err, /serving/, 'it did not start in its working directory');
+    }
+  } finally { fs.rmSync(file, { force: true }); }
+  // The flag takes a variable's name, and not with --root.
+  const bad = spawn(process.execPath, [path.join(ROOT, 'tools/mcp-server.js'), '--root', '.', '--root-from-env', 'CLAUDE_PROJECT_DIR'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  bad.stderr.on('data', (d) => { err += d; });
+  assert.notEqual(await new Promise((r) => bad.on('close', r)), 0);
+  assert.match(err, /not both/);
 });
 
 test('the server started with no --root works in its working directory', async () => {

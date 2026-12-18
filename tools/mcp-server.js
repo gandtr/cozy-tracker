@@ -2,13 +2,17 @@
 /**
  * cozy-mcp — the cozy-tracker Model Context Protocol server over stdio.
  *
- * Usage: node tools/mcp-server.js [--root <dir>] [--timeout <seconds>] [--max-render-seconds <s>]
+ * Usage: node tools/mcp-server.js [--root <dir> | --root-from-env <NAME>] [--timeout <seconds>] [--max-render-seconds <s>]
  *
  * Messages are newline-delimited JSON-RPC on stdin and stdout, as the MCP stdio transport
  * defines; stdout carries nothing else (console output is sent to stderr, where the server also
- * logs). The workspace is --root, or the working directory. The protocol itself is in
+ * logs). The workspace is --root, or the directory the environment variable named by
+ * --root-from-env holds (a plugin manifest passes `--root-from-env CLAUDE_PROJECT_DIR`, which
+ * Claude Code sets for the server; it refuses to start when that is unset, empty or not a
+ * directory, and never falls back to the working directory), or the working directory. The protocol itself is in
  * tools/mcp-core.js; this file only frames messages. docs/mcp.md describes the server.
  */
+import fs from 'node:fs';
 import { parseCli, usageError } from './cli.js';
 import { createSession, handleText, cancelAll, SERVER_INFO, MODERN_VERSION, LEGACY_VERSIONS } from './mcp-core.js';
 import { LIMITS } from './mcp-workspace.js';
@@ -17,14 +21,29 @@ import { LIMITS } from './mcp-workspace.js';
 const toStderr = (...a) => console.error(...a);
 console.log = toStderr; console.info = toStderr; console.debug = toStderr; console.warn = toStderr;
 
-const USAGE = 'Usage: cozy-mcp [--root <dir>] [--timeout <seconds>] [--max-render-seconds <seconds>]  (node tools/mcp-server.js)';
+const USAGE = 'Usage: cozy-mcp [--root <dir> | --root-from-env <NAME>] [--timeout <seconds>] [--max-render-seconds <seconds>]  (node tools/mcp-server.js)';
 const { values: v, positionals } = parseCli(USAGE, {
-  root: { type: 'string' }, timeout: { type: 'string' }, 'max-render-seconds': { type: 'string' },
+  root: { type: 'string' }, 'root-from-env': { type: 'string' }, timeout: { type: 'string' }, 'max-render-seconds': { type: 'string' },
   help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' },
 });
 if (v.help) { process.stderr.write(`${USAGE}\n`); process.exit(0); }
 if (v.version) { process.stderr.write(`${SERVER_INFO.name} ${SERVER_INFO.version} (MCP ${MODERN_VERSION}; legacy ${LEGACY_VERSIONS.join(', ')})\n`); process.exit(0); }
 if (positionals.length) usageError(USAGE, `unexpected argument ${positionals[0]}`);
+
+// The workspace: --root, or the directory an environment variable holds, or the working directory.
+let root = v.root ?? process.cwd();
+if (v['root-from-env'] !== undefined) {
+  const name = v['root-from-env'];
+  if (v.root !== undefined) usageError(USAGE, 'give --root or --root-from-env, not both');
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) usageError(USAGE, `--root-from-env takes the name of an environment variable, not ${JSON.stringify(name)}`);
+  const dir = process.env[name];
+  // Never a silent fallback: the working directory may be the plugin's own folder.
+  if (dir === undefined || dir === '') usageError(USAGE, `--root-from-env ${name}: the environment variable ${name} is not set, so the project directory is unknown; not starting`);
+  let isDir = false;
+  try { isDir = fs.statSync(dir).isDirectory(); } catch { /* missing */ }
+  if (!isDir) usageError(USAGE, `--root-from-env ${name}: ${JSON.stringify(dir)} is not an existing directory; not starting`);
+  root = dir;
+}
 
 const limits = {};
 const seconds = (text, flag, max) => {
@@ -40,9 +59,9 @@ const log = (line) => process.stderr.write(`cozy-mcp: ${line}\n`);
 
 let session;
 try {
-  session = createSession({ root: v.root ?? process.cwd(), limits, notify: write, log });
+  session = createSession({ root, limits, notify: write, log });
 } catch (e) {
-  usageError(USAGE, `--root: ${e.message}`);
+  usageError(USAGE, `${v['root-from-env'] !== undefined ? `--root-from-env ${v['root-from-env']}` : '--root'}: ${e.message}`);
 }
 log(`serving ${session.root} (MCP ${MODERN_VERSION}, legacy ${LEGACY_VERSIONS.join(', ')}); waiting on stdin`);
 

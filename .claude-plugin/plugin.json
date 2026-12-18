@@ -15,7 +15,7 @@
   "mcpServers": {
     "cozy-tracker": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js", "--root", "${CLAUDE_PROJECT_DIR}"]
+      "args": ["${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js", "--root-from-env", "CLAUDE_PROJECT_DIR"]
     }
   }
 }
