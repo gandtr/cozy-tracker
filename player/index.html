@@ -55,7 +55,7 @@ const params = new URLSearchParams(location.search);
 // ▶ with nothing loaded loads the song box first. The page holds one tracker, so its keys work
 // without clicking into it first (globalKeys).
 const tracker = mountTracker($('tracker'), {
-  mode: 'public', muted: params.get('muted') === '1', loadForPlay: () => loadUrl($('url').value), globalKeys: true,
+  mode: 'public', muted: params.get('muted') === '1', loadForPlay: () => openUrl($('url').value), globalKeys: true,
 });
 tracker.toolbar.append($('loader'));
 window.__tracker = tracker; // debug handle
@@ -83,8 +83,36 @@ function loadFile(f) {
   if (json) return tracker.load(buf.then((b) => JSON.parse(new TextDecoder().decode(b))), { name: f.name, confirmDiscard });
   return tracker.loadModule(buf, f.name, { confirmDiscard });
 }
-$('loadUrl').onclick = () => { if (confirmDiscard()) loadUrl($('url').value); };
-$('file').onchange = (e) => { const f = e.target.files[0]; if (f && confirmDiscard()) loadFile(f); };
+// The song box and the address bar name the song that is open. A URL that loads goes into ?song=
+// (history.replaceState, so the page can be shared and reloaded); a local file never does, and
+// empties the box. A load that is cancelled or fails puts the box back to the open song's URL.
+// `opened`: that URL ('' for a local file; undefined while nothing is open, when the box keeps
+// what was typed). Only the newest load decides (`loads`).
+let opened, loads = 0;
+function settleBox(gen, p, url) {
+  return Promise.resolve(p).then((ok) => {
+    if (gen !== loads) return ok;
+    if (ok) {
+      opened = url;
+      if (url) {
+        const q = new URLSearchParams(location.search);
+        q.set('song', url);
+        window.history?.replaceState(null, '', `${location.pathname}?${q.toString().replace(/%2F/gi, '/')}${location.hash ?? ''}`);
+      }
+      $('url').value = url;
+    } else if (opened !== undefined) $('url').value = opened;
+    return ok;
+  });
+}
+function openUrl(url) {
+  const gen = ++loads, p = loadUrl(url); // synchronous: ▶ waits for the load it starts (loadForPlay)
+  settleBox(gen, p, url);
+  return p;
+}
+function openFile(f) { const gen = ++loads; settleBox(gen, loadFile(f), ''); }
+function refused() { if (opened !== undefined) $('url').value = opened; } // "discard unsaved edits?" said no
+$('loadUrl').onclick = () => { if (confirmDiscard()) openUrl($('url').value); else refused(); };
+$('file').onchange = (e) => { const f = e.target.files[0]; if (f && confirmDiscard()) openFile(f); else if (f) refused(); };
 addEventListener('beforeunload', (e) => { if (tracker.doc?.dirty) e.preventDefault(); });
 const drop = $('drop');
 addEventListener('dragover', (e) => { e.preventDefault(); drop.style.display = 'flex'; });
@@ -92,13 +120,13 @@ addEventListener('dragleave', (e) => { if (!e.relatedTarget) drop.style.display 
 addEventListener('drop', (e) => {
   e.preventDefault(); drop.style.display = 'none';
   const f = e.dataTransfer.files[0];
-  if (f && confirmDiscard()) loadFile(f);
+  if (f && confirmDiscard()) openFile(f); else if (f) refused();
 });
 
 // Deep link: /player/?song=../demos/night_bus.it (the landing page's links) loads that song
 // silently; ▶ plays it, waiting for the load if it is still in flight.
 const q = params.get('song');
-if (q) { $('url').value = q; loadUrl(q); }
+if (q) { $('url').value = q; openUrl(q); }
 </script>
 </body>
 </html>

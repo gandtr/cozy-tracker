@@ -40,8 +40,9 @@ import { SidPlayer } from './sid-player.js';
 import { TrackerDoc } from './tracker-doc.js';
 import { gridFromSong, updateGridCell } from './pattern-grid.js';
 import { createPreviewCompiler } from './preview-client.js';
-import { prgFromPsid, PUBLIC_MAX_SAMPLE_BYTES16 } from './compile.js';
+import { prgFromPsid, PUBLIC_MAX_SAMPLE_BYTES16, estimateSeconds } from './compile.js';
 import { moduleKind, planItEdit, createModuleConverter, reportLines } from './module-edit.js';
+import { unpackPattern, noteName, volName } from '../tools/it2json-core.js';
 import { readWav, readWavHeader } from '../tools/wav.js';
 import { MAX_SONG_JSON_BYTES } from './read-bounded.js';
 import { report as sidReport } from '../tools/sid-compile.js';
@@ -58,18 +59,25 @@ const PIANO = {
 };
 const SEG = [[0, 3], [4, 6], [6, 9], [10, 13]];
 const LAYOUT = { rowH: 17, headH: 34, rowNumW: 34 };
+const GRID_MIN_ROWS = 16; // the pattern view's least height, in rows (CSS: patwrap)
 const NO_POS = '--:-- · ord -/- · row --';
+const VU_HOLD_MS = 250; // levels older than this are not live (the worklet reports every 128 frames)
 // The controls that add a sample instrument: not hosted (no file or raw samples), not for a SID song.
 const SAMPLE_CONTROLS = ['instPath', 'instLoopLabel', 'instAdd', 'instFile'];
 const HOSTED_LIMITS = { maxPatterns: 128, maxChannels: 32, maxRows: 256 };
 const VOL_RE = /^(?:[vp](?:[0-5]?[0-9]|6[0-4])|[a-h]0?[0-9])$/;
 const FX_RE = /^[A-Z][0-9A-Fa-f]{2}$/;
 
+// The volume column as the grid draws it: volume and pan in decimal (v00–v64, p00–p64), as the
+// song format writes them, the vol box shows them and Impulse Tracker displays them; libopenmpt's
+// cell text (and pattern-grid.js, which matches it) has them in hex. Other columns are as given.
+const volDecimal = (part) => /^[vp][0-9A-F]{2}$/.test(part) ? part[0] + String(parseInt(part.slice(1), 16)).padStart(2, '0') : part;
 const hue = (i) => (i * 47 + 190) % 360;
 const chColor = (i, l = 65, a = 1) => `hsla(${hue(i)}, 75%, ${l}%, ${a})`;
 const SEGCOLOR = (i, chIdx) => [chColor(chIdx), '#8b93a7', '#7ec699', '#e0a458'][i];
 const fmt = (s) => (s === undefined || isNaN(s)) ? '--:--' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const fileName = (title) => (title || 'song').replace(/\W+/g, '_');
+const isTiming = (ev) => 'ATBC'.includes(ev?.fx?.[0]?.toUpperCase() || '_'); // speed, tempo, jump, break
 const isSidSong = (json) => json !== null && typeof json === 'object' && json.sid !== undefined;
 const latin1 = (bytes) => new TextDecoder('latin1').decode(bytes);
 
@@ -87,13 +95,170 @@ function nameVoices(grid, json) {
 // analysis times it (estimateSeconds, or admission's when hosted): a SID song's is in the
 // driver's whole frames and stands; an IT song's is an estimate until libopenmpt reports one.
 function songInfo(json, seconds) {
+  const unestimated = rowsPlayed(json) > PREVIEW.rows; // one meaning: a figure an edit could not recompute is not shown
+  if (unestimated) seconds = null;
   return {
+    unestimated,
     title: json.title, message: json.message,
     tracker: isSidSong(json) ? `SID ${json.sid.model || '6581'}` : 'IT (json)',
     totalPatterns: (json.patterns || []).length, totalOrders: (json.order || []).length,
     dur: seconds ?? undefined,
     estimated: !isSidSong(json) && seconds != null,
+    loop: loopOf(json),
   };
+}
+
+// What the page works through on its own thread before ▶, so a module or song from a public link
+// cannot stall it: a module's preview decodes at most `cells` packed pattern bytes (a pattern
+// shared by several orders counted once) and lists at most `orders` orders; a song's length is
+// estimated over at most `rows` rows played (its orders' pattern rows, summed). Past them the page
+// shows the first pattern and says the rest waits for ▶ (a module), or that the length is not
+// estimated (a song). The worst a module can ask within it2json's own limits (MAX_CELLS, 4 Mi
+// packed bytes) is about 0.7 s of event building here, so the preview's budget is smaller.
+const PREVIEW = { orders: 4096, cells: 1 << 18, rows: 1 << 20 };
+
+// A pattern's B and C commands, read once from its events (not its rows and channels): rows in
+// order, each { row, to, at } with `to` the rightmost B's order (null: none, or a B to no such
+// order in a SID song) and `at` the rightmost C's row (0 for SID; null: none).
+function flowRows(p, len, sid) {
+  const rows = new Map();
+  (p?.channels || []).forEach((ch) => {
+    for (const [r, ev] of Object.entries(ch || {})) {
+      const fx = ev?.fx, row = Number(r);
+      if (!(row < p.rows) || (fx?.[0] !== 'B' && fx?.[0] !== 'C')) continue;
+      const at = rows.get(row) ?? { row, to: null, at: null };
+      const n = parseInt(fx.slice(1), 16);
+      if (fx[0] === 'B') { if (!sid || n < len) at.to = n; } else at.at = sid ? 0 : n || 0;
+      rows.set(row, at);
+    }
+  });
+  return [...rows.values()].sort((a, b) => a.row - b.row);
+}
+// Where a song's flow jumps back (a B to its own or an earlier order, on a row playback reaches),
+// so it never reaches the end of its order list: { from, to } orders, or null. The flow is
+// estimateSeconds's (player/compile.js): the rightmost B picks the order, a C the row (row 0 for
+// SID), and a B to no such order goes on with the next. Each pattern's commands are indexed once
+// (flowRows) and each order costs a binary search, so a long order list of one big pattern stays
+// cheap. Patterns the song does not have (a module's +++ entries) have no commands.
+function loopOf(json) {
+  const order = json.order || [], len = order.length, sid = isSidSong(json), index = new Map();
+  const flow = (i) => { if (!index.has(i)) index.set(i, flowRows(json.patterns?.[i], len, sid)); return index.get(i); };
+  let oi = 0, row = 0;
+  while (oi < len) {
+    const f = flow(order[oi]);
+    let lo = 0, hi = f.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (f[m].row < row) lo = m + 1; else hi = m; }
+    const hit = f[lo]; // the first B or C playback reaches in this order; none: it plays to the end
+    if (hit?.to != null && hit.to <= oi) return { from: oi, to: hit.to };
+    const next = hit?.to != null && hit.to > oi && hit.to < len ? hit.to : oi + 1, at = hit?.at ?? 0;
+    row = at < (json.patterns?.[order[next]]?.rows ?? 0) ? at : 0;
+    oi = next;
+  }
+  return null;
+}
+// The rows a song's length estimate walks (estimateSeconds walks every row of every order).
+const rowsPlayed = (json) => (json.order || []).reduce((n, i) => n + (json.patterns?.[i]?.rows ?? 0), 0);
+
+// The info line's length, labelled with what it is: a song's estimate from its document
+// (estimateSeconds: the order list once), a SID song's in the driver's frames, a module's as the
+// engine reports it once it plays; a song or module whose flow jumps back loops forever, so it
+// says so instead of a time it never stops at.
+function lengthText(info, module) {
+  const loop = info.loop ? `loops forever: order ${info.loop.from} jumps back to order ${info.loop.to}` : '';
+  if (module) {
+    if (info.dur === undefined) return loop || (module === 'sid' ? 'length not known' : info.limited ? 'length not estimated: it shows once ▶ plays' : 'length shows once ▶ plays');
+    return loop ? `${fmt(info.dur)} to the jump, then ${loop.replace('loops forever: ', 'it loops: ')}` : `${fmt(info.dur)} long`;
+  }
+  if (loop) return loop;
+  if (info.dur === undefined) return info.unestimated ? `length not estimated: over ${PREVIEW.rows} rows to walk` : 'length not known';
+  return `${info.estimated ? '~' : ''}${fmt(info.dur)} ${info.estimated ? 'estimated length' : 'long'}`;
+}
+
+// An Impulse Tracker module's patterns as song JSON (events written as the song format writes
+// them), read from its headers and packed pattern data without decoding any sample: the pattern
+// view shows a module this way before ▶, and libopenmpt's own grid replaces it once it plays.
+// Returns { song, rest }: `song` has the first order's pattern decoded (one pattern: at most 64 KiB
+// of packed data) and the others empty; rest() decodes the others into it when the module is
+// within PREVIEW (true), and otherwise leaves them (false). Every pattern header is checked when
+// the module is read, with it2json's refusals (1..1024 rows, data inside the file; unpackPattern's
+// 64 channels and channel markers): a file it cannot read throws.
+function itPatterns(buf) {
+  const bytes = new Uint8Array(buf), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = (o) => view.getUint16(o, true), u32 = (o) => view.getUint32(o, true);
+  const need = (o, n) => { if (o < 0 || o + n > bytes.length) throw new Error('truncated IT file'); };
+  const text = (o, n) => { need(o, n); return latin1(bytes.subarray(o, o + n)).replace(/\0.*$/s, ''); };
+  need(0, 0xC0);
+  if (text(0, 4) !== 'IMPM') throw new Error('not an Impulse Tracker module');
+  const ordNum = u16(0x20), insNum = u16(0x22), smpNum = u16(0x24), patNum = u16(0x26), special = u16(0x2E);
+  let off = 0xC0;
+  need(off, ordNum + 4 * (insNum + smpNum + patNum));
+  const raw = bytes.subarray(off, off + ordNum), end = raw.indexOf(255);
+  const order = [...raw.subarray(0, end < 0 ? raw.length : end)]; // --- ends the song
+  off += ordNum;
+  const pointer = (i) => u32(off + 4 * i);
+  const patPtr = Array.from({ length: patNum }, (_, i) => pointer(insNum + smpNum + i));
+  let firstData = bytes.length;
+  for (let i = 0; i < insNum + smpNum + patNum; i++) { const p = pointer(i); if (p > 0 && p < firstData) firstData = p; }
+  off += 4 * (insNum + smpNum + patNum);
+  // Pattern and channel names: chunks after the edit history and MIDI configuration (parseIt's walk).
+  if (special & 2 && off + 2 <= firstData) {
+    const n = u16(off);
+    if (off + 2 + 8 * n <= firstData && !/^(PNAM|CNAM)$/.test(text(off, 4))) off += 2 + 8 * n;
+  }
+  if (special & 8) off += 4896;
+  let patternNames = [], channelNames = [];
+  while (off + 8 <= firstData && /^[\x20-\x7e]{4}$/.test(text(off, 4))) {
+    const id = text(off, 4), len = u32(off + 4);
+    if (off + 8 + len > bytes.length) break;
+    const names = (w) => Array.from({ length: Math.min(256, Math.floor(len / w)) }, (_, i) => text(off + 8 + i * w, w));
+    if (id === 'PNAM') patternNames = names(32);
+    else if (id === 'CNAM') channelNames = names(20);
+    off += 8 + len;
+  }
+  // Every pattern's header, and the packed bytes of the distinct patterns (shared data counted once).
+  const packedAt = new Map();
+  const patterns = patPtr.map((p, i) => {
+    const pattern = { rows: 64, channels: [] };
+    if (patternNames[i]) pattern.name = patternNames[i];
+    if (!p) return pattern; // a null pointer is an empty 64-row pattern
+    need(p, 8);
+    const len = u16(p), rows = u16(p + 2);
+    if (rows < 1 || rows > 1024) throw new Error(`pattern ${i} has ${rows} rows (1..1024 supported)`);
+    need(p + 8, len);
+    pattern.rows = rows;
+    packedAt.set(p, len);
+    return pattern;
+  });
+  const decoded = new Map(); // pointer -> channels, so a shared pattern is unpacked once
+  const decode = (i) => {
+    const p = patPtr[i];
+    if (!p) return;
+    if (!decoded.has(p)) {
+      const channels = [];
+      for (const cell of unpackPattern(bytes.subarray(p + 8, p + 8 + packedAt.get(p)), patterns[i].rows, i)) {
+        const ev = {};
+        if (cell.note !== undefined) ev.note = cell.note < 120 ? noteName(cell.note) : cell.note === 255 ? '==' : cell.note === 254 ? '^^' : '~~~';
+        if (cell.instrument) ev.instrument = cell.instrument - 1;
+        const vol = cell.vol === undefined ? null : volName(cell.vol);
+        if (vol) ev.vol = vol;
+        if (cell.fx >= 1 && cell.fx <= 26) ev.fx = String.fromCharCode(64 + cell.fx) + cell.param.toString(16).toUpperCase().padStart(2, '0');
+        if (!Object.keys(ev).length) continue;
+        while (channels.length <= cell.ch) channels.push({});
+        channels[cell.ch][cell.row] = ev;
+      }
+      decoded.set(p, channels);
+    }
+    patterns[i].channels = decoded.get(p);
+  };
+  if (order.length && order[0] < patterns.length) decode(order[0]); // what the view shows first
+  const channelnames = {};
+  channelNames.forEach((n, c) => { if (n) channelnames[c] = n; });
+  let message = '';
+  if (special & 1 && u16(0x36)) message = text(u32(0x38), Math.min(u16(0x36), 8000)).replace(/\r\n?/g, '\n');
+  const song = { title: text(4, 26), message, channelnames, patterns, order };
+  const packed = [...packedAt.values()].reduce((a, b) => a + b, 0);
+  const within = order.length <= PREVIEW.orders && packed <= PREVIEW.cells;
+  return { song, within, rest: () => { if (!within) return false; patterns.forEach((_, i) => decode(i)); return true; } };
 }
 
 // What ⬇ json writes for a song.
@@ -146,7 +311,10 @@ function sidFile(buf) {
 const CSS = `
 .ct { --panel: #151821; --panel2: #1b1f2b; --text: #d7dae0; --dim: #6b7280; --accent: #4fc1ff; --edit: #e0a458;
   display: flex; flex-direction: column; gap: .6rem; min-height: 0; height: 100%; color: var(--text);
-  font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
+  font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace; overflow-y: auto; }
+/* The panels keep their height and the pattern view takes the rest, but never less than
+   GRID_MIN_ROWS rows: when the panels (edit mode, a narrow window) leave less, the tracker scrolls. */
+.ct > * { flex-shrink: 0; }
 .ct h1 { font-size: .95rem; letter-spacing: .12em; color: var(--accent); margin: 0; }
 .ct .panel { background: var(--panel); border-radius: 8px; padding: .5rem .75rem; }
 .ct .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
@@ -170,7 +338,7 @@ const CSS = `
 .ct .ord.cur { color: #fff; border-color: var(--accent); background: #1e3a52; }
 .ct .ord.sel { border-color: var(--edit); }
 .ct [data-ct=scope] { width: 100%; height: 48px; display: block; border-radius: 8px; background: var(--panel); }
-.ct [data-ct=patwrap] { flex: 1; min-height: 0; position: relative; }
+.ct [data-ct=patwrap] { flex: 1 1 0; min-height: ${LAYOUT.headH + GRID_MIN_ROWS * LAYOUT.rowH}px; position: relative; }
 .ct [data-ct=pat] { width: 100%; height: 100%; display: block; border-radius: 8px; background: var(--panel); outline: none; }
 .ct [data-ct=pat]:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .ct [data-ct=meta] { color: var(--dim); font-size: 11px; white-space: pre-wrap; max-height: 44px; overflow-y: auto; }
@@ -261,8 +429,8 @@ const TEMPLATE = `<style>${CSS}</style>
     <label data-ct="sidSpeedWrap">spd <input type="number" data-ct="sidSpeed" aria-label="SID speed (frames per row)" min="2" max="255" style="width:5.5ch"></label>
   </span>
   <span class="grp">
-    <label>vol <input type="text" data-ct="cellVol" aria-label="cell volume" placeholder="v48" maxlength="3" style="width:5.5ch" title="volume column (v00–v64, p00–p64, a0–h9; blank clears)"></label>
-    <label>fx <input type="text" data-ct="cellFx" aria-label="cell effect" placeholder="H44" maxlength="3" style="width:5.5ch" title="effect (letter + 2 hex digits, e.g. A06, D0F, H44, J37; blank clears)"></label>
+    <label>vol <input type="text" data-ct="cellVol" aria-label="cell volume, decimal" placeholder="v48" maxlength="3" style="width:5.5ch" title="volume column in decimal, as the grid shows it and the song saves it: v00–v64 volume, p00–p64 pan, a0–h9 slides; a bare number is a volume; blank clears"></label>
+    <label>fx <input type="text" data-ct="cellFx" aria-label="cell effect, hex" placeholder="H44" maxlength="3" style="width:5.5ch" title="effect: a letter and two hex digits, as the grid shows it and the song saves it (e.g. A06, D0F, H44, J37); blank clears"></label>
   </span>
 </div>
 <div class="panel" data-ct="keyHelp">keys: z s x d c v g b h n j m = C..B · q 2 w 3 e … = octave up · i 9 o 0 p = two up ·
@@ -317,7 +485,10 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
   let chScroll = 0;         // first visible channel when the pattern is wider than the view
   let grid = null;          // channels[], patterns[{rows:[[cell,…]]}], orders[]: from the JSON, or the worklet's meta.song
   let orders = [];
-  let info = null;          // the info line: title, tracker, totalPatterns, totalOrders, dur, message
+  let info = null;          // the info line: title, tracker, totalPatterns, totalOrders, dur, loop, message
+  let moduleNote = '';      // a module not played yet: what the info line says first (loadModule)
+  let engineDur;            // the engine's length of the song's module it plays (the seek bar's range)
+  let vuAt = 0;             // when the engine last reported levels (Date.now())
   let cur = { order: 0, pattern: 0, row: 0, pos: 0 };
   let dispRow = 0;
   let vu = [], vuDisp = [];
@@ -361,12 +532,33 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     tracksOut.clear(); docSeen = doc?.version;
   }
 
+  // The info line. A module that has not played yet leads with what it is waiting for (moduleNote).
   function showInfo() {
     if (!info) return;
-    $('meta').textContent =
-      `${info.tracker || '?'} · ${grid ? grid.channels.length : 0}ch · ${info.totalPatterns} patterns · ${info.totalOrders} orders · ${info.estimated ? '~' : ''}${fmt(info.dur)}` +
+    $('meta').textContent = (moduleNote ? moduleNote + '\n' : '') +
+      `${info.tracker || '?'} · ${grid ? grid.channels.length : 0}ch · ${info.totalPatterns} patterns · ${info.totalOrders} orders · ` +
+      lengthText(info, binary && (binary.sid ? 'sid' : 'module')) +
       (info.message ? `\n${info.message.replace(/\n+/g, ' — ')}` : '');
-    $('seek').max = info.dur || 100;
+    $('seek').max = (doc ? engineDur : undefined) || info.dur || 100; // the seek bar is the engine's
+  }
+  // A song's length follows its edits: the estimate again after a change to its order list,
+  // patterns, tracks or tempo, or to a cell's A, T, B or C (estimateSeconds is cheap: one walk).
+  // The cells ('pattern:row:channel') whose effect is A, T, B or C: an edit to one of them, or one
+  // that writes such an effect, changes the length.
+  let timingCells = new Set();
+  function indexTiming() {
+    timingCells = new Set();
+    (doc?.json.patterns || []).forEach((p, pi) => (p.channels || []).forEach((ch, c) => {
+      for (const [r, ev] of Object.entries(ch || {})) if (isTiming(ev)) timingCells.add(`${pi}:${r}:${c}`);
+    }));
+  }
+  function refreshLength() {
+    if (!doc || !info) return;
+    indexTiming();
+    const unestimated = rowsPlayed(doc.json) > PREVIEW.rows; // estimateSeconds walks every row played
+    try { info = { ...info, unestimated, dur: unestimated ? undefined : estimateSeconds(doc.json), loop: loopOf(doc.json) }; }
+    catch { info = { ...info, dur: undefined, loop: null }; }
+    engineDur = undefined; // the module the engine timed is not this version any more
   }
 
   function initPlayer(kind) {
@@ -408,16 +600,21 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     created.onMetadata((meta) => {
       loaded();
       if (!current()) return;
-      if (doc) { // a JSON song keeps its own grid; libopenmpt adds the duration
-        if (!isSidSong(doc.json)) info = { ...info, tracker: meta?.tracker || info.tracker, dur: meta?.dur ?? info.dur, estimated: meta?.dur === undefined && info.estimated };
+      if (doc) { // a JSON song keeps its own grid and its estimated length; the seek bar takes the engine's
+        if (!isSidSong(doc.json)) {
+          info = { ...info, tracker: meta?.tracker || info.tracker };
+          engineDur = playingNode === version ? meta?.dur : undefined;
+        }
       } else {
         grid = meta?.song?.patterns ? meta.song : { channels: meta?.song?.channels || [], patterns: [], orders: [] };
         grid.channels ??= [];
         grid.orders ??= [];
         orders = grid.orders.map((o) => o.pat);
-        info = meta || {};
+        info = { ...(meta || {}), loop: info?.loop ?? null }; // the loop the module's patterns showed at load
+        moduleNote = '';
         $('title').textContent = '· ' + (meta?.title || '(untitled)');
-        resetChannels(grid.channels.length);
+        // The grid the load showed had these tracks: mute and solo set before ▶ stay.
+        if (grid.channels.length !== chMute.length) resetChannels(grid.channels.length);
         buildOrderStrip();
       }
       showInfo();
@@ -427,6 +624,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       if (!started || !current()) return;
       cur = d;
       vu = d.vu || [];
+      vuAt = Date.now();
       $('pos').textContent = `${fmt(d.pos)} · ord ${d.order}/${orders.length - 1} · row ${String(d.row).padStart(2, '0')}`;
       if (!seeking) $('seek').value = d.pos;
       if (editMode && selOrder !== d.order && !activeInput()) {
@@ -505,7 +703,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
         if (empty) { ctx.fillStyle = 'rgba(120,130,150,.18)'; ctx.fillText('···', x, y); continue; }
         let dx = 0;
         for (let seg = 0; seg < SEG.length; seg++) {
-          const part = cell.slice(SEG[seg][0], SEG[seg][1]);
+          const part = seg === 2 ? volDecimal(cell.slice(SEG[seg][0], SEG[seg][1])) : cell.slice(SEG[seg][0], SEG[seg][1]);
           if (part.trim() && !/^[.]+$/.test(part.trim())) {
             ctx.fillStyle = SEGCOLOR(seg, ch);
             ctx.fillText(part, x + dx, y);
@@ -541,7 +739,15 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     const ctx = patC.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    if (!grid || !grid.patterns || !grid.patterns.length) return;
+    if (!grid || !grid.patterns || !grid.patterns.length) {
+      // A module only the worklet reads (MOD, XM, S3M): say where its patterns are, not a blank area.
+      if (binary && !binary.sid) {
+        ctx.fillStyle = '#9aa3b5'; ctx.font = '13px ui-monospace, Menlo, monospace';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('press ▶ to see the patterns', w / 2, h / 2);
+      }
+      return;
+    }
     if (editMode) clampCursor(); // the viewed pattern follows playback and the order strip
 
     const patIdx = viewPattern();
@@ -584,11 +790,15 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     ctx.fillRect(0, 0, w, headH);
     ctx.strokeStyle = 'rgba(255,255,255,.08)';
     ctx.beginPath(); ctx.moveTo(0, headH - .5); ctx.lineTo(w, headH - .5); ctx.stroke();
+    // Levels are live while the engine plays and keeps reporting: stopped, paused or silent for
+    // more than a moment, the meters fall to zero.
+    const live = playing() && Date.now() - vuAt < VU_HOLD_MS;
     for (let c = first; c < Math.min(nCh, first + visible + 1); c++) {
       const x = rowNumW + (c - first) * chW + 6;
       const chMuted = effMuted(c);
-      const level = vu[c] ? Math.min(1, (vu[c].left + vu[c].right) / 1.6) : 0;
+      const level = live && vu[c] ? Math.min(1, (vu[c].left + vu[c].right) / 1.6) : 0;
       vuDisp[c] = Math.max(level, (vuDisp[c] || 0) * 0.88);
+      if (vuDisp[c] < 0.01) vuDisp[c] = 0;
       ctx.fillStyle = 'rgba(255,255,255,.07)';
       ctx.fillRect(x, headH - 10, chW - 14, 5);
       ctx.fillStyle = chColor(c, 60, chMuted ? 0.25 : 0.95);
@@ -837,13 +1047,15 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       if (change.kind === 'cell') {
         const nCh = grid.channels.length;
         updateGridCell(grid, doc.json, change.pattern, change.row, change.channel);
+        const key = `${change.pattern}:${change.row}:${change.channel}`;
+        if (timingCells.has(key) || isTiming(doc.json.patterns[change.pattern]?.channels?.[change.channel]?.[change.row])) { refreshLength(); showInfo(); }
         if (grid.channels.length !== nCh) { // a new channel widens every pattern
           nameVoices(grid, doc.json);
           resetChannels(grid.channels.length);
         }
         syncCellInputs();
       } else if (change.kind === 'addSample' || change.kind === 'removeSample') {
-        if (change.kind === 'removeSample') grid = displayGrid(doc.json); // events moved or went
+        if (change.kind === 'removeSample') { grid = displayGrid(doc.json); refreshLength(); showInfo(); } // events moved or went
         curInst = Math.max(0, Math.min(curInst, doc.json.samples.length - 1));
         refreshInstruments();
         syncCellInputs();
@@ -851,6 +1063,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
         grid = displayGrid(doc.json);
         orders = grid.orders.map((o) => o.pat);
         if (info) info = { ...info, totalPatterns: (doc.json.patterns || []).length, totalOrders: orders.length };
+        refreshLength();
         selOrder = Math.max(0, Math.min(selOrder, Math.max(0, orders.length - 1)));
         if (grid.channels.length !== chMute.length) syncChannelArrays(grid.channels.length, change);
         clampCursor();
@@ -1022,7 +1235,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     const p = viewPattern();
     const ev = doc.json.patterns?.[p]?.channels?.[cursor.ch]?.[cursor.row];
     setInputVal($('cellVol'), ev?.vol ?? '');
-    setInputVal($('cellFx'), ev?.fx ?? '');
+    setInputVal($('cellFx'), ev?.fx?.toUpperCase() ?? ''); // as the grid draws it
   }
   function syncStructureControls() {
     if (!doc || !grid) return;
@@ -1450,6 +1663,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     if (player) player.stop();
     started = paused = false;
     playingNode = null;
+    vu = []; // the meters fall from here (drawPattern)
     $('pos').textContent = NO_POS;
     markOrder(0);
   }
@@ -1541,11 +1755,13 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     grid = displayGrid(doc.json);
     orders = grid.orders.map((o) => o.pat);
     info = songInfo(doc.json, seconds);
+    moduleNote = ''; engineDur = undefined;
+    indexTiming();
     curInst = 0;
     cursor = { row: 0, ch: 0 };
     selOrder = 0;
     chScroll = 0;
-    cur = { order: 0, pattern: 0, row: 0, pos: 0 };
+    cur = { order: 0, pattern: orders[0] ?? 0, row: 0, pos: 0 }; // the first order's pattern
     resetChannels(grid.channels.length);
     $('title').textContent = '· ' + (doc.json.title || '(untitled)');
     $('seek').value = 0;
@@ -1560,8 +1776,23 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     resetAdmission(hosted ? refusal ?? { ok: true, errors: [] } : null);
     return true;
   }
-  // loadModule(buf | Promise<buf>, name, { confirmDiscard }): a module file (.it/.mod/.xm/.s3m/.sid). Its pattern
-  // view comes from the worklet, so it appears once ▶ plays it.
+  // The rest of an .it module's preview, a task after its load showed the first pattern: the other
+  // patterns, the whole order strip and where its flow loops, when the module is within PREVIEW.
+  // Dropped when another load came, or the engine's grid arrived first.
+  function previewRest(id, b, preview) {
+    if (destroyed || id !== loadId || binary !== b || moduleNote === '' || !preview.rest()) return;
+    const song = preview.song;
+    grid = gridFromSong(song);
+    orders = grid.orders.map((o) => o.pat);
+    while (chMute.length < grid.channels.length) { chMute.push(false); vuDisp.push(0); } // mutes set meanwhile stay
+    info = { ...info, loop: loopOf(song) };
+    buildOrderStrip();
+    showInfo();
+  }
+  // loadModule(buf | Promise<buf>, name, { confirmDiscard }): a module file (.it/.mod/.xm/.s3m/.sid). An
+  // Impulse Tracker module shows its patterns, order list, track names, title and message at once,
+  // read from the file (itPatterns), nothing played; libopenmpt's grid and length replace them once ▶
+  // plays it. Other formats are read only by the worklet: their patterns appear once ▶ plays.
   function loadModule(input, name = 'module', { confirmDiscard } = {}) {
     return loadRequest(async (current, replaces) => {
       const buf = await input;
@@ -1576,14 +1807,30 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       editMode = false; chScroll = 0;
       hideModulePanels();
       binary = { buf, sid, name };
-      grid = null; orders = []; info = null;
-      cur = { order: 0, pattern: 0, row: 0, pos: 0 };
-      resetChannels(0);
-      const file = name.split('/').pop();
-      $('title').textContent = '· ' + ((sid && sidFile(buf).meta.title) || file);
+      grid = null; orders = []; info = null; engineDur = undefined;
+      const file = name.split('/').pop(), it = latin1(head) === 'IMPM';
+      let preview = null, song = null;
+      if (it) try { preview = itPatterns(buf); song = preview.song; } catch { song = null; } // libopenmpt may still play it
+      if (song) {
+        // The first order's pattern now; the other patterns, the order strip past the first order
+        // and the loop walk in a task of their own, after the page has drawn (previewRest).
+        grid = gridFromSong({ ...song, order: song.order.slice(0, 1) });
+        orders = grid.orders.map((o) => o.pat);
+        info = { tracker: 'Impulse Tracker', title: song.title, message: song.message, totalPatterns: song.patterns.length,
+          totalOrders: song.order.length, dur: undefined, loop: null, limited: !preview.within };
+        const id = loadId, b = binary;
+        setTimeout(() => previewRest(id, b, preview), 0);
+      }
+      cur = { order: 0, pattern: orders[0] ?? 0, row: 0, pos: 0 }; // the first order's pattern
+      resetChannels(grid ? grid.channels.length : 0);
+      $('title').textContent = '· ' + ((sid && sidFile(buf).meta.title) || song?.title || file);
       $('seek').value = 0;
-      $('meta').textContent = `${file} loaded — press ▶ to play` +
-        (!hosted && latin1(head) === 'IMPM' ? ', or ✎ edit to convert it to an editable song' : '');
+      moduleNote = `${file} loaded — press ▶ to play` + (!hosted && it ? ', or ✎ edit to convert it to an editable song' : '') +
+        (grid || sid ? '' : '; its patterns show once it plays') +
+        (info?.limited ? `\ntoo large to preview before playing (over ${PREVIEW.orders} orders or ${PREVIEW.cells} bytes of patterns): ` +
+          'the first pattern shows; the others, the order list and the length once it plays' : '');
+      $('meta').textContent = moduleNote;
+      showInfo();
       buildOrderStrip();
       refreshInstruments();
       dropTyped();
@@ -2001,7 +2248,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     // Read-only view of the transport and editor, for the host page and tests.
     get state() {
       return { playing: playing(), started, stale: stale(), compiledNode, version, editMode, cursor: { ...cursor }, grid, player,
-        mutes: [...chMute], solo: chSolo, converting: !!conversion,
+        mutes: [...chMute], solo: chSolo, converting: !!conversion, meters: [...vuDisp],
         admission: admission && { ok: admission.ok, errors: [...admission.errors], checking: admissionChecking } };
     },
   };
