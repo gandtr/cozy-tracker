@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cozy Tracker — privacy</title>
+<meta name="description" content="What Cozy Tracker's tools, its plugin for AI coding assistants and this website do with your data.">
+<link rel="canonical" href="https://tracker.coze.org/privacy/">
+<link rel="icon" href="../assets/logo.png">
+<meta property="og:site_name" content="Cozy Tracker">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tracker.coze.org/privacy/">
+<meta property="og:title" content="Cozy Tracker — privacy">
+<meta property="og:description" content="What Cozy Tracker's tools, its plugin for AI coding assistants and this website do with your data.">
+<meta property="og:image" content="https://tracker.coze.org/assets/og.png">
+<link rel="preload" href="../assets/fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../assets/fonts/archivo-latin-700.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  /* Self-hosted Latin subsets (SIL OFL 1.1, see THIRD-PARTY-NOTICES.md). */
+  @font-face { font-family:"Archivo"; font-style:normal; font-weight:700; font-display:swap; src:url("../assets/fonts/archivo-latin-700.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Sans"; font-style:normal; font-weight:400; font-display:swap; src:url("../assets/fonts/ibm-plex-sans-latin-400.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Sans"; font-style:normal; font-weight:600; font-display:swap; src:url("../assets/fonts/ibm-plex-sans-latin-600.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Mono"; font-style:normal; font-weight:400; font-display:swap; src:url("../assets/fonts/ibm-plex-mono-latin-400.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+</style>
+<style>
+  :root {
+    --bg:#0c0e13; --bar:#090b0f; --panel:#13161e; --panel2:#1a1e29; --line:#242938; --line-bar:#232833;
+    --text:#eef0f6; --dim:#8a93aa; --muted:#7a839b; /* muted is text only: at least 4.5:1 on its surfaces */
+    --cyan:#4fc1ff; --magenta:#ff5ac0; --gold:#e0a458; --green:#7ee787;
+    --grad:linear-gradient(92deg,#4fc1ff 0%,#cf64e0 48%,#f2ab5e 100%);
+    --font-display:"Archivo",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+    --font-sans:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --font-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); min-height:100vh;
+    font:400 15px/1.6 var(--font-sans); -webkit-font-smoothing:antialiased; }
+  a { color:var(--cyan); text-decoration:underline; text-underline-offset:2px; }
+  a:hover { color:var(--text); }
+  a:focus-visible { outline:2px solid var(--cyan); outline-offset:2px; border-radius:2px; }
+
+  .wrap { max-width:760px; margin:0 auto; padding:28px 24px 56px; }
+  header.page-head { display:flex; align-items:center; gap:12px; margin-bottom:28px; padding-bottom:16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header.page-head img { width:32px; height:32px; border-radius:8px; display:block; }
+  header.page-head .name { font:700 17px/1 var(--font-display); color:var(--text); margin:0; letter-spacing:-.01em; }
+  header.page-head .name small { font:400 12px/1 var(--font-mono); color:var(--cyan); margin-left:6px; letter-spacing:.04em; }
+  header.page-head nav { margin-left:auto; font-size:13.5px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header.page-head nav a { color:var(--dim); font-weight:600; text-decoration:none; }
+  header.page-head nav a:hover { color:var(--text); }
+
+  h1 { font:700 30px/1.15 var(--font-display); margin:0 0 8px; letter-spacing:-.015em; }
+  .updated { font:400 13px/1.4 var(--font-mono); color:var(--dim); margin:0 0 28px; }
+  h2 { font:700 19px/1.25 var(--font-display); margin:34px 0 10px; }
+  p, li { color:var(--text); }
+  ul { padding-left:22px; }
+  li { margin:6px 0; }
+  code { font:400 13.5px/1.4 var(--font-mono); background:var(--panel2); border:1px solid var(--line); border-radius:5px; padding:1px 5px; }
+  .summary { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin:0 0 8px; }
+  .summary p { margin:0; }
+  footer { margin-top:44px; padding-top:16px; border-top:1px solid var(--line); font-size:13.5px; color:var(--dim); }
+  footer a { color:var(--dim); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation:none !important; transition:none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page-head">
+    <img src="../assets/icon-tracker.png" alt="">
+    <span class="name">Cozy Tracker <small>· privacy</small></span>
+    <nav aria-label="Site">
+      <a href="../">Home</a>
+      <a href="../listen/">Listen</a>
+      <a href="https://github.com/gandtr/cozy-tracker">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>Privacy</h1>
+    <p class="updated">Last updated: 2026-12-18</p>
+
+    <div class="summary">
+      <p>Cozy Tracker's tools and its plugin for AI coding assistants run on your own computer.
+      They have no accounts, collect nothing and send nothing anywhere. This website is a set of
+      static pages with no accounts and no forms that send anything.</p>
+    </div>
+
+    <h2>The tools and the plugin</h2>
+    <p>This covers the command-line tools (<code>cozy-json2it</code>, <code>cozy-lint</code>,
+    <code>cozy-render</code> and the others), the MCP server <code>cozy-mcp</code>, and the
+    Cozy Tracker plugin that packages that server with a skill for AI coding assistants.</p>
+    <ul>
+      <li>They run on your computer, as programs your assistant or you start.</li>
+      <li>They open no network connections and send nothing anywhere: no telemetry, no usage
+      statistics, no error reports, no update checks. They need no account and ask for no
+      keys.</li>
+      <li>The MCP server reads and writes files only inside the project directory it is started
+      for. It refuses paths that lead out of that directory, and it listens on no port: it talks
+      to the assistant that started it through that program's standard input and output.</li>
+      <li>The optional preview server, <code>tools/serve.py</code>, listens on your own computer
+      (localhost) only.</li>
+    </ul>
+    <p>What you do with the results is between you and the assistant you use. An AI assistant
+    sends what its tools return, such as a song, a lint report or render measurements, to its
+    own provider as part of your conversation; that provider's privacy policy covers it. Cozy
+    Tracker receives none of it.</p>
+
+    <h2>This website</h2>
+    <ul>
+      <li>tracker.coze.org is a static site published with GitHub Pages. It has no accounts, no
+      sign-in and no forms that send anything. The pages' own code sets no cookies and stores nothing in your
+      browser.</li>
+      <li>The fonts and images are served from this site, not from third parties.</li>
+      <li>The players on the <a href="../listen/">Listen</a> and tracker pages play music in
+      your browser. A file you open in the tracker page is read by your browser and is not
+      uploaded.</li>
+      <li>GitHub hosts the pages. GitHub states that it logs the IP address of visitors to
+      GitHub Pages sites for security purposes; see
+      <a href="https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages">GitHub's
+      documentation</a> and its privacy statement.</li>
+      <li>The site is served through Cloudflare, which adds its Web Analytics script
+      (<code>beacon.min.js</code>) to the pages. The script is not in this site's source code.
+      Cloudflare states that Web Analytics does not use cookies or local storage to collect its
+      metrics and does not fingerprint visitors; it reports page-load timing and page views. See
+      <a href="https://www.cloudflare.com/web-analytics/">Cloudflare Web Analytics</a> and
+      Cloudflare's privacy policy.</li>
+    </ul>
+
+    <h2>Questions</h2>
+    <p>Ask in the project's issue tracker:
+    <a href="https://github.com/gandtr/cozy-tracker/issues">github.com/gandtr/cozy-tracker/issues</a>.
+    Issues there are public.</p>
+  </main>
+
+  <footer>
+    <a href="../">Cozy Tracker</a> · part of <a href="https://coze.org/">Cozy Audio</a>
+  </footer>
+</div>
+</body>
+</html>
