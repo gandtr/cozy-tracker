@@ -10,6 +10,10 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- A prototype player panel in the chat for clients that show MCP Apps, such as Claude Desktop with
+  a local server. `open_player` shows a panel that plays a song or module (libopenmpt in the panel,
+  or a server render) and measures what the host's sandbox allows. A local test host comes with it:
+  `node tools/mcp-app-host.js`. See [docs/mcp-app.md](docs/mcp-app.md).
 - The plugin as a skills-only package for OpenAI's plugin directory: `node tools/pack-plugin.js
   openai [--out <file>] [--check]` writes a deterministic ZIP (one top-level folder; the Agent
   Plugins manifest made from `.codex-plugin/plugin.json`, the one source of the listing; the
