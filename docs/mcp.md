@@ -41,6 +41,13 @@ else it may hold depends on the client: check its documentation):
 }
 ```
 
+`--root` fixes the one project the server works in. The tools work only in that directory: if
+the client's configuration is global (used for every project or conversation), the server keeps
+reading and writing that project's files while you work on another one. Put the entry in the
+project's own configuration when the client has one, or change `--root` when you switch
+projects. A client that starts the server in the project directory can leave `--root` out.
+[plugin.md](plugin.md) gives the setup for Claude Code, Claude Desktop and Codex.
+
 Options:
 
 | Option | Default | |

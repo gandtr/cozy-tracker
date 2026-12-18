@@ -79,6 +79,16 @@ read the format guide, inside one project directory. Start it with
 `node tools/mcp-server.js --root <project>`; [docs/mcp.md](docs/mcp.md) lists the tools, the
 workspace rules and limits, and the protocol revisions it implements.
 
+### Use it from an AI assistant
+
+This repository is also a plugin for Claude Code, Claude Cowork and Codex: the MCP server plus a
+skill for the compose, build and check loop. In Claude Code, run
+`/plugin install cozy-tracker --marketplace gandtr/cozy-tracker` (or
+`/plugin marketplace add gandtr/cozy-tracker`, then `/plugin install cozy-tracker@cozy-audio`).
+The server runs on your computer with `node`, reads and writes only inside the project you have
+open, and sends nothing anywhere. [docs/plugin.md](docs/plugin.md) covers every client, Claude
+Desktop and Codex setup, updates and removal.
+
 ## The workflow
 
 ```

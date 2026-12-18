@@ -1,0 +1,21 @@
+{
+  "name": "cozy-tracker",
+  "displayName": "Cozy Tracker",
+  "version": "1.0.0",
+  "description": "Soundtrack as code: write game music as JSON, then validate, lint, build (Impulse Tracker, MOD, SID, MIDI), render and measure it with local tools that work only inside your project.",
+  "author": { "name": "Gand", "url": "https://tracker.coze.org/" },
+  "homepage": "https://tracker.coze.org/",
+  "repository": "https://github.com/gandtr/cozy-tracker",
+  "license": "MIT AND MIT-0",
+  "keywords": ["music", "game-audio", "adaptive-music", "tracker", "chiptune", "impulse-tracker", "protracker", "sid", "midi", "mcp"],
+  "icon": "./assets/icon-tracker.png",
+  "documentationUrl": "https://github.com/gandtr/cozy-tracker/blob/main/docs/plugin.md",
+  "supportUrl": "https://github.com/gandtr/cozy-tracker/issues",
+  "privacyPolicyUrl": "https://tracker.coze.org/privacy/",
+  "mcpServers": {
+    "cozy-tracker": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js", "--root", "${CLAUDE_PROJECT_DIR}"]
+    }
+  }
+}
