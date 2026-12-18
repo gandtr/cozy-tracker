@@ -124,6 +124,12 @@ restart Claude Desktop after any change. The skill does not come with this route
 `cozy://guide/format` and `cozy://docs/composing`, or use the `compose_song` and `revise_song`
 prompts. To update, `git pull` in the checkout; to remove, delete the entry and restart.
 
+Claude Desktop shows MCP App panels, so this route also gives chat the player panel: ask the
+assistant to open a song, and `open_player` puts a player in the conversation that plays the song,
+mutes and solos channels, follows the patterns, and edits and saves a song JSON (one without a
+generator beside it). A save from the panel writes the file in `--root` and tells the assistant
+that it changed. See [mcp-app.md](mcp-app.md).
+
 ## Codex
 
 Codex reads this repository's `.claude-plugin/marketplace.json`:

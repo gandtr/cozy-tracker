@@ -78,6 +78,7 @@ that speaks MCP can validate, lint, build, render and measure songs, check adapt
 read the format guide, inside one project directory. Start it with
 `node tools/mcp-server.js --root <project>`; [docs/mcp.md](docs/mcp.md) lists the tools, the
 workspace rules and limits, and the protocol revisions it implements.
+In a client that shows MCP App panels, `open_player` also puts a player and editor for a song in the chat ([docs/mcp-app.md](docs/mcp-app.md)).
 
 ### Use it from an AI assistant
 
