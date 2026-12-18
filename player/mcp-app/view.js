@@ -383,8 +383,12 @@ const isPcm = (m = player.mode) => m === 'pcm-webaudio' || m === 'pcm-audio';
 const orders = () => player.editor ? player.editor.doc.json.order : player.model?.orders ?? [];
 const patternCount = () => player.editor ? player.editor.doc.json.patterns.length : player.model?.patterns ?? 0;
 const rowsOf = (p) => player.editor ? player.editor.doc.json.patterns[p]?.rows ?? 0 : player.model?.rows?.[p] ?? 0;
-const channelCount = () => player.model?.channels ?? 0;
+// A song's channels come from the song (the tracker's count); the compiled module's only for a module.
+const channelCount = () => player.editor ? player.editor.channels() : player.model?.channels ?? 0;
+const channelName = (c) => player.editor ? player.editor.channelName(c, player.model.channelNames) : player.model.channelNames[c] ?? `Ch ${c + 1}`;
 const muted = () => mutedChannels(player.mute, player.solo, channelCount());
+/** What a render or the worklet is asked to mute: the muted channels the compiled module has. */
+const renderMuted = () => muted().filter((c) => c < (player.model?.channels ?? 0));
 
 const PATHS = {
   worklet: 'libopenmpt in this panel (AudioWorklet + WebAssembly), the compiled module',
@@ -426,13 +430,14 @@ async function openFromResult(result, { force = false } = {}) {
   const s = structuredOf(result);
   if (!s || typeof s.etag !== 'string') { setStatus('The tool result has no player data.'); return; }
   if (!force && player.model?.etag === s.etag && player.path === s.path) return;
+  const samePath = player.path === s.path;
   stopPlayback();
   clearTimeout(player.compileTimer);
   player.compileGen++;
   Object.assign(player, { model: s, path: s.path, etag: s.etag, module: null, moduleEtag: null, pcm: null, timeline: null, buffer: null, pos: null,
     mode: player.mode === 'none' ? null : player.mode, editor: null, hash: s.edit?.hash ?? null, conflict: false, view: 0, cursor: { row: 0, ch: 0 }, loop: null, follow: true });
   if (player.audio) { player.audio.pause(); player.audio = null; }
-  if (player.mute.length !== s.channels) { player.mute = new Array(s.channels).fill(false); player.solo = null; }
+  if (!samePath) { player.mute = []; player.solo = null; } // a reload keeps mute and solo
   player.patterns.clear();
   player.shownPattern = player.shownRow = player.shownOrder = -1;
   $('title').textContent = s.title || '(untitled)';
@@ -579,7 +584,7 @@ async function showPattern(p) {
   const head = thead.insertRow();
   head.setAttribute('role', 'row');
   const corner = document.createElement('th'); corner.textContent = `P${hex2(p)}`; corner.setAttribute('role', 'columnheader'); head.append(corner);
-  player.model.channelNames.forEach((name, c) => {
+  Array.from({ length: channelCount() }, (_, c) => channelName(c)).forEach((name, c) => {
     const th = document.createElement('th');
     th.setAttribute('role', 'columnheader');
     th.dataset.ch = String(c);
@@ -618,7 +623,7 @@ function syncChannelHeads() {
   const off = new Set(muted());
   for (const th of document.querySelectorAll('#grid thead th[data-ch]')) {
     const c = Number(th.dataset.ch);
-    const name = player.model.channelNames[c] ?? `channel ${c + 1}`;
+    const name = channelName(c);
     th.classList.toggle('muted', off.has(c));
     const m = th.querySelector('[data-mute]'), s = th.querySelector('[data-solo]');
     m.setAttribute('aria-pressed', String(!!player.mute[c])); m.setAttribute('aria-label', `Mute ${name}`); m.title = `Mute ${name}`;
@@ -776,7 +781,7 @@ async function ensureModule(run, alive = () => gate.live(run)) {
 
 /** The server render of what the panel plays now, with the muted channels silent (one per set of channels, as asked). */
 async function ensurePcm(run) {
-  const mute = muted();
+  const mute = renderMuted();
   const key = `${player.etag}|${mute.join(',')}`;
   if (player.pcm?.key === key) return;
   let pcm = null, tl = null;
@@ -803,8 +808,8 @@ async function ensurePcm(run) {
 /** Mute and solo to the worklet (it resets them with every module it is given). */
 function applyWorkletMutes() {
   if (player.mode !== 'worklet' || !player.node) return;
-  const off = new Set(muted());
-  for (let c = 0; c < channelCount(); c++) player.node.port.postMessage({ cmd: 'mute', val: { ch: c, mute: off.has(c) } });
+  const off = new Set(renderMuted());
+  for (let c = 0; c < player.model.channels; c++) player.node.port.postMessage({ cmd: 'mute', val: { ch: c, mute: off.has(c) } });
 }
 
 /** The looped stretch of the server render for order `order`, or null. */
@@ -982,7 +987,7 @@ function mutesChanged() {
   if (player.mode === 'worklet') applyWorkletMutes();
   else if (isPcm() && player.playing) restartPcm(`channels muted: ${muted().join(', ') || 'none'}`);
   const off = muted();
-  setStatus(off.length ? `Muted: ${off.map((c) => player.model.channelNames[c] ?? c + 1).join(', ')}.${isPcm() && !player.playing ? ' The next Play asks the server for a render without them.' : ''}` : 'No channel muted.');
+  setStatus(off.length ? `Muted: ${off.map((c) => channelName(c)).join(', ')}.${isPcm() && !player.playing ? ' The next Play asks the server for a render without them.' : ''}` : 'No channel muted.');
 }
 
 // ---- editing -----------------------------------------------------------------------------------

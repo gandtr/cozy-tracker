@@ -1,5 +1,6 @@
 import { TrackerDoc } from '../tracker-doc.js';
 import { editKeyAction, stepOctave, noteEvent, parseCellField, cellWithField, instForChannel, OCTAVES } from '../cell-edit.js';
+import { gridFromSong } from '../pattern-grid.js';
 import { structuredOf } from './bridge.js';
 /**
  * The player panel's editor, without a DOM: a song JSON in the tracker's own document
@@ -69,7 +70,19 @@ export function createEditor(song) {
     try { fn(doc); return {}; } catch (e) { return { error: e?.message ?? String(e) }; }
   }
 
-  return { doc, state, sid, key, setField, cursorMoved, structure, event };
+  /**
+   * The song's channels as the tracker's grid counts them (patterns and channel names), never the
+   * compiled module's: libopenmpt leaves out an empty, unnamed last channel.
+   */
+  let counted = { version: -1, n: 0 };
+  function channels() {
+    if (counted.version !== doc.version) counted = { version: doc.version, n: gridFromSong(doc.json).channels.length };
+    return counted.n;
+  }
+  /** A channel's name: the song's, else the compiled module's, else "Ch n". */
+  const channelName = (c, moduleNames = []) => doc.json.channelnames?.[c] || moduleNames[c] || `Ch ${c + 1}`;
+
+  return { doc, state, sid, key, setField, cursorMoved, structure, event, channels, channelName };
 }
 
 /** The text the model gets after saves from the panel: which files changed and that it must read them again. */

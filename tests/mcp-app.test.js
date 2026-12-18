@@ -880,6 +880,27 @@ describe('the view\'s editor (editor.js on the tracker\'s files), headless', () 
     assert.doesNotMatch(src, /followChannel/, 'the view adopts an instrument only through cursorMoved');
   });
 
+  // Review finding: the grid took its channels from the compiled module, and libopenmpt leaves out
+  // an empty, unnamed last channel, so deleting its only note hid it. A song's channels come from
+  // the song, as in the browser tracker; the compiled count is only for a module.
+  test('a song\'s channels come from the song, not the compiled module, which drops an empty unnamed last one', async () => {
+    const { createEditor: make } = inline();
+    const s = song();
+    delete s.channelnames;
+    const ed = make(s);
+    for (const [r, ev] of Object.entries(ed.doc.json.patterns[0].channels[4])) if (ev) ed.doc.setCell(0, Number(r), 4, null);
+    for (const [r, ev] of Object.entries(ed.doc.json.patterns[1].channels[4])) if (ev) ed.doc.setCell(1, Number(r), 4, null);
+    assert.equal(ed.channels(), 5, 'the song still has five channels');
+    assert.equal(ed.channelName(4, ['a', 'b', 'c', 'd']), 'Ch 5');
+    const c = await client(UI_CAPS);
+    fs.writeFileSync(path.join(ws, 'songs/unnamed.json'), JSON.stringify(s));
+    const compiled = ok(await call(c, 'player_compile', { path: 'songs/unnamed.json', song: ed.doc.snapshot() }));
+    assert.equal(compiled.channels, 4, 'what libopenmpt reports for the compiled song');
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    assert.match(src, /const channelCount = \(\) => player\.editor \? player\.editor\.channels\(\)/);
+    assert.match(src, /renderMuted\(\)/, 'a render asks to mute only channels the compiled module has');
+  });
+
   test('the mute, row and loop helpers', () => {
     const { mutedChannels, frameOfOrderRow, loopSpan } = inline();
     assert.deepEqual([...mutedChannels([true, false, true], null, 3)], [0, 2]);
