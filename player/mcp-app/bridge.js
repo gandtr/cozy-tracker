@@ -222,17 +222,58 @@ export function structuredOf(result) {
   return null;
 }
 
+/** What a step of a play run throws once the run is stale (Stop, teardown, another song, another Play). */
+export class Cancelled extends Error {
+  constructor(message = 'cancelled') { super(message); this.name = 'Cancelled'; }
+}
+
+/**
+ * The play generation: `begin()` starts a run and makes every earlier one stale, `cancel()` makes
+ * the current one stale (Stop). Every asynchronous step of a run (a chunk fetch, the wait for the
+ * worklet's first frames, starting a source) checks its token, so nothing a stale run awaited can
+ * start sound: only Play begins a run.
+ */
+export function createGate() {
+  let generation = 0;
+  return {
+    begin: () => ++generation,
+    cancel() { generation++; },
+    live: (token) => token === generation,
+    check(token) { if (token !== generation) throw new Cancelled(); },
+  };
+}
+
+/**
+ * Wait until `frames()` passes `target`: 'ok'; or `timeoutMs` passes: 'timeout'; or `alive()`
+ * turns false: 'cancelled', at the next step. Only a timeout means the worklet produced nothing.
+ */
+export function waitForFrames(frames, target, { timeoutMs = 3000, alive = () => true, stepMs = 50 } = {}) {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const tick = () => {
+      if (!alive()) resolve('cancelled');
+      else if (frames() > target) resolve('ok');
+      else if (Date.now() - started >= timeoutMs) resolve('timeout');
+      else setTimeout(tick, stepMs);
+    };
+    tick();
+  });
+}
+
 /**
  * Fetch every chunk of `kind` through player_chunk and reassemble the bytes. `call(name, args)`
  * is the bridge's callTool; `decode(base64)` gives a Uint8Array. Resolves to { bytes, chunks,
- * largestChunk, format }; `onProgress(done, total)` after each chunk.
+ * largestChunk, format }; `onProgress(done, total)` after each chunk. `alive()` is checked before
+ * each request and after each answer: once false, the fetch throws Cancelled and asks for nothing more.
  */
-export async function fetchChunks(call, decode, { path, etag, kind, onProgress = () => {}, maxChunks = 2000 }) {
+export async function fetchChunks(call, decode, { path, etag, kind, onProgress = () => {}, maxChunks = 2000, alive = () => true }) {
   const parts = [];
   let offset = 0, total = null, chunks = 0, largest = 0, format = null;
   for (;;) {
     if (chunks >= maxChunks) throw new Error(`${kind}: more than ${maxChunks} chunks`);
+    if (!alive()) throw new Cancelled();
     const r = await call('player_chunk', { path, kind, offset, ...(etag ? { etag } : {}) });
+    if (!alive()) throw new Cancelled();
     if (r?.isError) throw new Error(r.content?.[0]?.text ?? `${kind}: the chunk call failed`);
     const s = structuredOf(r);
     if (!s || typeof s.data !== 'string' || s.offset !== offset) throw new Error(`${kind}: unexpected chunk at ${offset}`);

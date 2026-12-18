@@ -475,6 +475,65 @@ describe('the view protocol (bridge.js), with fake postMessage traffic', () => {
     assert.equal(frameOfOrder(rows, 7), null);
   });
 
+  // Review finding: Stop did not cancel a start in progress; a pending timer or a chunk fetch that
+  // finished after Stop started the fallback's audio. One play generation now gates every step.
+  test('a play gate: a new run or a cancel makes every earlier run stale', () => {
+    const gate = bridgeModule.createGate();
+    const a = gate.begin();
+    assert.equal(gate.live(a), true);
+    gate.cancel();
+    assert.equal(gate.live(a), false);
+    assert.throws(() => gate.check(a), (e) => e instanceof bridgeModule.Cancelled);
+    const b = gate.begin();
+    const c = gate.begin();
+    assert.equal(gate.live(b), false);
+    assert.equal(gate.live(c), true);
+    gate.check(c);
+  });
+
+  test('fetchChunks stops at the next step once its run is stale, even when a response arrives after Stop', async () => {
+    const gate = bridgeModule.createGate();
+    const run = gate.begin();
+    const calls = [], progress = [];
+    const chunk = (offset) => ({ structuredContent: { offset, length: 2, total: 6, done: offset === 4, data: Buffer.from('ab').toString('base64') } });
+    const call = async (_, a) => {
+      calls.push(a.offset);
+      if (a.offset === 2) gate.cancel(); // Stop pressed while this chunk is in flight
+      return chunk(a.offset);
+    };
+    await assert.rejects(fetchChunks(call, (b) => new Uint8Array(Buffer.from(b, 'base64')), { path: 'p', kind: 'pcm', alive: () => gate.live(run), onProgress: (d) => progress.push(d) }),
+      (e) => e instanceof bridgeModule.Cancelled);
+    assert.deepEqual(calls, [0, 2], 'no request after Stop');
+    assert.deepEqual(progress, [2], 'the chunk that arrived after Stop is dropped');
+  });
+
+  test('waitForFrames: frames, a timeout, or a cancel (never read as a timeout, so Stop never falls back)', async () => {
+    const gate = bridgeModule.createGate();
+    let frames = 0;
+    const r1 = gate.begin();
+    setTimeout(() => { frames = 10; }, 30);
+    assert.equal(await bridgeModule.waitForFrames(() => frames, 5, { timeoutMs: 1000, alive: () => gate.live(r1), stepMs: 5 }), 'ok');
+    const r2 = gate.begin();
+    assert.equal(await bridgeModule.waitForFrames(() => frames, 50, { timeoutMs: 40, alive: () => gate.live(r2), stepMs: 5 }), 'timeout');
+    const r3 = gate.begin();
+    setTimeout(() => gate.cancel(), 20);
+    const t0 = performance.now();
+    assert.equal(await bridgeModule.waitForFrames(() => frames, 50, { timeoutMs: 3000, alive: () => gate.live(r3), stepMs: 5 }), 'cancelled');
+    assert.ok(performance.now() - t0 < 1000, 'a cancel ends the wait at once');
+  });
+
+  test('the view wires the gate: Stop cancels, every chunk fetch and the worklet wait carry the run', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    const body = (name) => src.slice(src.indexOf(`function ${name}(`), src.indexOf('\n}\n', src.indexOf(`function ${name}(`)));
+    assert.match(body('stopPlayback'), /gate\.cancel\(\)/);
+    const fetches = src.match(/fetchChunks\([^;]*;/g) ?? [];
+    assert.ok(fetches.length >= 3);
+    for (const f of fetches) assert.match(f, /alive:/, f.slice(0, 120));
+    assert.match(body('start'), /waitForFrames\(/);
+    assert.match(body('start'), /=== 'timeout'/, 'only a timeout falls back');
+    assert.doesNotMatch(src, /setTimeout\(\(\) => \{ clearInterval/, 'the old ungated timer is gone');
+  });
+
   test('fetchChunks refuses a chunk that does not fit', async () => {
     const chunks = { 0: { offset: 0, length: 3, total: 6, done: false, data: Buffer.from('abc').toString('base64') },
       3: { offset: 3, length: 3, total: 6, done: true, data: Buffer.from('dXf').toString('base64') } };

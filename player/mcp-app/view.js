@@ -1,4 +1,4 @@
-import { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrder, UI_PROTOCOL_VERSION } from './bridge.js';
+import { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrder, createGate, waitForFrames, Cancelled, UI_PROTOCOL_VERSION } from './bridge.js';
 /**
  * The cozy-tracker player panel (an MCP App view): a prototype whose first job is to MEASURE what
  * the host's sandbox allows, and to play when it can. tools/mcp-app.js inlines this file, with
@@ -61,7 +61,10 @@ const note = (text) => { diag.notes.push(`${new Date().toISOString().slice(11, 2
 /** Run `fn`, recording ok with its result or fail with the error text. */
 async function measure(name, fn) {
   check(name, 'pending');
-  try { const detail = await fn(); check(name, 'ok', detail ?? ''); return true; } catch (e) { check(name, 'fail', errText(e)); return false; }
+  try { const detail = await fn(); check(name, 'ok', detail ?? ''); return true; } catch (e) {
+    if (e instanceof Cancelled) { check(name, 'not run', 'stopped before it finished'); throw e; }
+    check(name, 'fail', errText(e)); return false;
+  }
 }
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no result within ${ms} ms`)), ms))]);
 
@@ -313,7 +316,7 @@ function onWorkletMessage(m) {
     requestPaint();
   } else if (d.cmd === 'err') {
     note(`worklet error: ${d.val}`);
-    if (player.mode === 'worklet' && player.playing && !player.everPlayed) player.workletFailed?.(new Error(`worklet: ${d.val}`));
+    if (player.mode === 'worklet' && player.playing && !player.everPlayed) player.workletError = String(d.val);
   } else if (d.cmd === 'end') {
     player.playing = false; setPlayState();
   }
@@ -331,8 +334,10 @@ const player = {
   pos: null, startedAt: 0, startFrame: 0,
   patterns: new Map(), // pattern -> rows of cells (or a Promise while loading)
   shownPattern: -1, shownRow: -1, shownOrder: -1,
-  workletFailed: null,
+  workletError: null, // an error the worklet reported before its first frames
 };
+/** The play generation (bridge.js createGate): Play begins a run; Stop, teardown and another song cancel it. */
+const gate = createGate();
 
 const volumeGain = () => { const v = Number($('volume')?.value ?? 70) / 100; return v * v; };
 const fmtTime = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '-:--');
@@ -492,41 +497,45 @@ function paint() {
 /** Play: choose the path on first use (a, then b, then c), then start. */
 async function play() {
   if (!player.model || player.playing) return;
+  const run = gate.begin();
   $('play').disabled = true;
   try {
     const ctx = await audioContext();
-    if (!player.mode || player.mode === 'none') await choosePath(ctx);
-    await start(0);
+    gate.check(run);
+    if (!player.mode || player.mode === 'none') await choosePath(ctx, run);
+    await start(0, run);
   } catch (e) {
-    setStatus(`Could not play: ${errText(e)}`);
+    if (!(e instanceof Cancelled)) setStatus(`Could not play: ${errText(e)}`);
   } finally { $('play').disabled = !player.model; setPlayState(); }
 }
 
-async function choosePath(ctx) {
+async function choosePath(ctx, run) {
   const reasons = [];
   if (ctx && ctx.state === 'running') {
     try {
       setStatus('Loading libopenmpt and the module…');
-      const [node] = await Promise.all([loadLibopenmptWorklet(ctx), ensureModule()]);
+      const [node] = await Promise.all([loadLibopenmptWorklet(ctx), ensureModule(run)]);
+      gate.check(run);
       if (node) { setMode('worklet'); return; }
-    } catch (e) { reasons.push(`libopenmpt: ${errText(e)}`); }
+    } catch (e) { if (e instanceof Cancelled) throw e; reasons.push(`libopenmpt: ${errText(e)}`); }
   } else reasons.push(ctx ? `AudioContext is ${ctx.state}` : 'no AudioContext');
   try {
-    await ensurePcm();
+    await ensurePcm(run);
+    gate.check(run);
     if (ctx && ctx.state === 'running') { setMode('pcm-webaudio', reasons.join('; ')); return; }
     setMode('pcm-audio', reasons.join('; '));
     return;
-  } catch (e) { reasons.push(`server render: ${errText(e)}`); }
+  } catch (e) { if (e instanceof Cancelled) throw e; reasons.push(`server render: ${errText(e)}`); }
   setMode('none', reasons.join('; '));
   throw new Error(reasons.join('; '));
 }
 
-async function ensureModule() {
+async function ensureModule(run) {
   if (player.module) return player.module;
   let got = null;
   await measure('module.fetch', async () => {
     const t0 = performance.now();
-    got = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'module', onProgress: (d, t) => setStatus(`Fetching the module: ${d} of ${t} bytes`) });
+    got = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'module', alive: () => gate.live(run), onProgress: (d, t) => setStatus(`Fetching the module: ${d} of ${t} bytes`) });
     return `${got.bytes.length} bytes in ${got.chunks} chunk(s), ${Math.round(performance.now() - t0)} ms`;
   });
   if (!got) throw new Error('the module could not be fetched');
@@ -534,15 +543,15 @@ async function ensureModule() {
   return got.bytes;
 }
 
-async function ensurePcm() {
+async function ensurePcm(run) {
   if (player.pcm) return;
   let pcm = null, tl = null;
   await measure('pcm.fetch', async () => {
     const t0 = performance.now();
     setStatus('The server is rendering the song…');
-    const t = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'timeline' });
+    const t = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'timeline', alive: () => gate.live(run) });
     tl = JSON.parse(new TextDecoder().decode(t.bytes));
-    pcm = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'pcm', onProgress: (d, total) => setStatus(`Fetching the server render: ${Math.round((100 * d) / total)}%`) });
+    pcm = await fetchChunks(bridge.callTool, fromBase64, { path: player.path, etag: player.model.etag, kind: 'pcm', alive: () => gate.live(run), onProgress: (d, total) => setStatus(`Fetching the server render: ${Math.round((100 * d) / total)}%`) });
     return `${pcm.bytes.length} bytes (${(tl.frames / tl.rate).toFixed(1)} s${tl.truncated ? ', cut at the server limit' : ''}) in ${pcm.chunks} chunk(s), ${Math.round(performance.now() - t0)} ms`;
   });
   if (!pcm) throw new Error('the server render could not be fetched');
@@ -550,35 +559,37 @@ async function ensurePcm() {
   player.timeline = tl;
 }
 
-/** Start playing from order position `order`. */
-async function start(order) {
+/** Start playing from order position `order`, as play run `run` (nothing starts once the run is stale). */
+async function start(order, run) {
+  gate.check(run);
   const m = player.mode;
   if (m === 'worklet') {
     player.everPlayed = false;
+    player.workletError = null;
     const before = player.framesSeen;
     player.node.port.postMessage({ cmd: 'play', val: player.module.slice().buffer });
     if (order) player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: order, r: 0 } });
     player.playing = true;
     setPlayState();
-    // The first position messages prove the worklet renders frames; none within 3 s falls back.
-    const ok = await new Promise((resolve) => {
-      player.workletFailed = () => resolve(false);
-      const t = setInterval(() => { if (player.framesSeen > before + 3) { clearInterval(t); resolve(true); } }, 50);
-      setTimeout(() => { clearInterval(t); resolve(player.framesSeen > before + 3); }, 3000);
-    });
-    player.workletFailed = null;
-    if (ok) {
+    // The first position messages prove the worklet renders frames. Only a timeout or a worklet
+    // error falls back; a stale run (Stop) ends here, before anything else can start.
+    const got = await waitForFrames(() => player.framesSeen, before + 3, { timeoutMs: 3000, alive: () => gate.live(run) && !player.workletError });
+    gate.check(run);
+    if (got === 'ok') {
       player.everPlayed = true;
       setStatus('Playing. Nobody listened to this here: you are the first to hear it.');
       note(`worklet rendering: ${player.framesSeen - before} position reports`);
       return;
     }
-    note('the worklet produced no frames: falling back to the server render');
+    const why = got === 'timeout' ? 'the worklet produced no frames' : `the worklet failed: ${player.workletError}`;
+    note(`${why}: falling back to the server render`);
     player.node.port.postMessage({ cmd: 'stop' });
     player.playing = false;
-    await ensurePcm();
-    setMode(player.ctx?.state === 'running' ? 'pcm-webaudio' : 'pcm-audio', 'the worklet produced no frames');
-    return start(order);
+    setPlayState();
+    await ensurePcm(run);
+    gate.check(run);
+    setMode(player.ctx?.state === 'running' ? 'pcm-webaudio' : 'pcm-audio', why);
+    return start(order, run);
   }
   if (m === 'pcm-webaudio' || m === 'pcm-audio') {
     const tl = player.timeline;
@@ -612,6 +623,7 @@ async function start(order) {
       player.audio.volume = volumeGain();
       player.audio.currentTime = frame / tl.rate;
       await player.audio.play();
+      if (!gate.live(run)) { player.audio.pause(); throw new Cancelled(); }
     }
     player.playing = true;
     setPlayState();
@@ -623,6 +635,7 @@ async function start(order) {
 }
 
 function stopPlayback() {
+  gate.cancel(); // every start, timer and chunk fetch in progress is now stale
   if (player.mode === 'worklet' && player.node) player.node.port.postMessage({ cmd: 'stop' });
   if (player.source) { try { player.source.stop(); } catch { /* not started */ } player.source = null; }
   if (player.audio) player.audio.pause();
@@ -637,7 +650,7 @@ async function jumpTo(order) {
   if (player.playing && player.mode === 'worklet') { player.node.port.postMessage({ cmd: 'setOrderRow', val: { o: order, r: 0 } }); return; }
   if (player.playing && (player.mode === 'pcm-webaudio' || player.mode === 'pcm-audio')) {
     if (player.source) { const s = player.source; player.source = null; try { s.stop(); } catch { /* ignore */ } }
-    await start(order);
+    try { await start(order, gate.begin()); } catch (e) { if (!(e instanceof Cancelled)) setStatus(`Could not play: ${errText(e)}`); }
     return;
   }
   // Stopped: show the pattern; Play starts from the top.
