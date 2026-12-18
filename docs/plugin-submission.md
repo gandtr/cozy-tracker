@@ -239,11 +239,15 @@ using them.
   assistant that started it, over standard input and output. The skills-only package runs no
   code: its JavaScript files are example generators the skill reads. The browser tracker at tracker.coze.org/player/ and the local preview page
   (`cozy-preview`, on 127.0.0.1 only) run in the user's browser: a song opened there is compiled
-  and played in the browser and is not uploaded.
+  and played in the browser and is not uploaded. Where the assistant app shows MCP App panels,
+  the server's player panel runs inside that app: it plays the song there, fetches nothing, and
+  writes a song file only when the user presses Save, through the local server. It contains one
+  link, to tracker.coze.org, which the app opens only when the user clicks it.
 - **How long does it keep data?** It keeps nothing. Files it writes (built modules, WAV renders,
   imported songs, `build/mcp/` reports) stay in the user's project until the user deletes them.
   During a call the server stages output in a temporary directory, which it removes when the call
-  ends.
+  ends. The player panel may keep one setting, the light or dark theme the user chose, in the
+  assistant app's own storage on the user's computer.
 - **Is it intended for people under 18?** It is a developer tool for making game music, suitable
   for general audiences and not aimed at children. Whether to answer "not intended for under 18"
   is the maintainer's decision.

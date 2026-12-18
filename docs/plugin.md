@@ -19,11 +19,12 @@ plugin directory, the skill travels alone and writes songs without the checks
 | [`tools/pack-plugin.js`](../tools/pack-plugin.js) | Packs the skills-only ZIP for OpenAI's plugin directory from that manifest, the skill and the guides (see [OpenAI's plugin directory](#openais-plugin-directory-and-chatgpt)). |
 | `tools/`, `player/`, `vendor/`, `docs/`, `schema/`, `songs/`, `examples/`, ... | The rest of the repository. The server needs `tools/`, the vendored players and the docs and examples it serves. |
 
-The server offers fifteen tools, and the skill says when to use each: besides the loop above,
-`read_song` and `save_song` (for an assistant without file tools of its own), `render_wav` (the
-render as a WAV file), `analyze_module` (a module's structure or one pattern grid),
-`list_presets` and `describe_preset` (the sound library) and `import_module` (a tracker edit back
-to JSON). [mcp.md](mcp.md) describes every tool, the resources (`cozy://guide/format`,
+The server offers sixteen tools to the assistant, and the skill says when to use each: besides
+the loop above, `read_song` and `save_song` (for an assistant without file tools of its own),
+`render_wav` (the render as a WAV file), `analyze_module` (a module's structure or one pattern
+grid), `list_presets` and `describe_preset` (the sound library), `import_module` (a tracker edit
+back to JSON) and `open_player` (the player and editor panel, where the app shows panels; see
+[mcp-app.md](mcp-app.md)). [mcp.md](mcp.md) describes every tool, the resources (`cozy://guide/format`,
 `cozy://docs/composing`, the schemas, the examples) and the two prompts.
 
 **Requirement:** Node 24 or later as `node` on the `PATH` of the program that starts the
