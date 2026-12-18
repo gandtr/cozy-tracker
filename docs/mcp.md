@@ -45,7 +45,9 @@ else it may hold depends on the client: check its documentation):
 the client's configuration is global (used for every project or conversation), the server keeps
 reading and writing that project's files while you work on another one. Put the entry in the
 project's own configuration when the client has one, or change `--root` when you switch
-projects. A client that starts the server in the project directory can leave `--root` out.
+projects. A client that starts the server in the project directory can leave `--root` out. A
+client that puts the project's path in an environment variable can name the variable instead:
+`--root-from-env CLAUDE_PROJECT_DIR` is how the Claude Code plugin starts it.
 [plugin.md](plugin.md) gives the setup for Claude Code, Claude Desktop and Codex.
 
 Options:
@@ -53,6 +55,7 @@ Options:
 | Option | Default | |
 |---|---|---|
 | `--root <dir>` | the working directory | The workspace. |
+| `--root-from-env <NAME>` | | The workspace is the directory the environment variable `NAME` holds. The server refuses to start, with a message on stderr, when the variable is unset or empty or is not an existing directory: it never falls back to the working directory. Not with `--root`. |
 | `--timeout <seconds>` | 120 | The wall clock of one tool call. |
 | `--max-render-seconds <s>` | 600 | Audio rendered by `render_song`, `render_wav` and `check_adaptive`. |
 
@@ -93,7 +96,9 @@ comes whole; a `cursor` is refused as invalid). There is no HTTP transport yet;
 
 Errors in a tool's own work (a refused path, an invalid song, a failed build, arguments that do
 not fit the tool's schema, a timeout) come back as a tool result with `isError: true` and the
-message, so the model can read it and try again. An unknown tool name or a `tools/call` without
+message, so the model can read it and try again. A MOD that fails mod-check is such an error too,
+as the command line's `json2mod && mod-check` fails: the text starts `MOD CHECK FAILED` and names
+the module written, and the result still carries `files` and `check`. An unknown tool name or a `tools/call` without
 a name or with non-object arguments is a protocol error (-32602), as the specification asks.
 
 ## Tools
@@ -103,8 +108,8 @@ a name or with non-object arguments is a protocol error (-32602), as the specifi
 | `validate_song` | Format errors by path, for a song file or a song passed inline. | no |
 | `read_song` | A song file's JSON, for an assistant without file tools. | no |
 | `lint_song` | The linter's warnings, notes and the simulation's limitations, as data. | no |
-| `save_song` | Validate a song and write it; refuses an invalid song, an existing file without `overwrite: true`, and a song that has a generator beside it. | yes |
-| `build_song` | Compile to `it` (with the adaptive manifest), `mod` (then mod-check), `sid` or `midi`; the files written and the converter's report. | yes |
+| `save_song` | Validate a song and write it; refuses an invalid song, a path that is not a song's (`.json`, not `.cozy.json`), an existing file without `overwrite: true`, and a song that has a generator beside it. | yes |
+| `build_song` | Compile to `it` (with the adaptive manifest), `mod` (then mod-check), `sid` or `midi`; the files written and the converter's report. A MOD that fails mod-check is still written, and the call is an error whose structured result has `check: { passed: false, failures }`. | yes |
 | `render_song` | Duration, peak, RMS, clipped samples, integrated loudness, true peak of a song (compiled in memory) or a module; `solo` and `mute` for stems. | no |
 | `render_wav` | The same render, written as a 16-bit stereo WAV (default `build/<name>.wav`), with the same measurements. | yes |
 | `analyze_module` | A module's structure and statistics, or one decoded pattern grid. | no |
@@ -113,20 +118,29 @@ a name or with non-object arguments is a protocol error (-32602), as the specifi
 | `compare_loudness` | The loudness table of a set of cues, against their median or a target. | no |
 | `list_presets` | The sound library by family, with mode, range and description. | no |
 | `describe_preset` | One preset: range, articulation, parameters, a sample definition. | no |
-| `listening_status` | Whether a person has heard each song's current build. Recording a verdict or preparing a review is not offered. | no |
-| `import_module` | An `.it` module back to song JSON (and WAV samples), with what did not carry over. | yes |
+| `listening_status` | Whether a person has heard each song's current build; for one heard at an earlier build, when and which build (no diff: the server reads no history). Recording a verdict or preparing a review is not offered. | no |
+| `import_module` | An `.it` module back to song JSON (and WAV samples), with what did not carry over. Every destination is checked first: an existing song or sample file is replaced only with `overwrite: true`, and a song with a generator beside it never. | yes |
 
 Every tool has a title, a JSON Schema (draft 2020-12, the default dialect) for its arguments and
 for its structured result, and explicit annotations. A tool either only reads or always writes:
 no flag turns a reading tool into a writing one. The eleven reading tools have `readOnlyHint:
 true`. The four that write (`save_song`, `build_song`, `render_wav`, `import_module`) have
 `readOnlyHint: false` and `destructiveHint: true`, since each can replace an existing file (a
-build output, or a song when `overwrite` is given). All are idempotent and have `openWorldHint:
-false`. Each structured result is also returned as JSON text.
+build output, or a song or samples when `overwrite` is given). All are idempotent (the same call
+writes the same files again, a full report included) and have `openWorldHint: false`. Each
+structured result is also returned as JSON text.
 
-A result over the inline limit comes back with its long lists cut to their first items and
-`truncated: true`. A reading tool writes nothing even then. A writing tool also writes the
-whole result to `build/mcp/<tool>-<time>.json` in the workspace and names it in `fullReport`.
+One rule bounds every result, applied in one place (`tools/mcp-core.js`) to the serialized
+result: the structured result at most 48 KiB, and the readable text block at most 48 KiB (the
+JSON text block beside it is the structured result itself). A larger structured result comes
+back with its long lists cut to their first items, `truncated: true`, and `omitted`, which gives
+for each list cut (by JSON pointer) how many items were left out; when that is not enough, only
+the properties the tool's output schema requires are kept, so every result, cut or not, fits
+its schema. A longer text is cut at a line and says how much was cut. A reading tool writes
+nothing even then. A writing tool also writes the whole result to
+`build/mcp/<tool>-<hash>.json` in the workspace, where the hash is of the call's arguments (a
+repeated call rewrites the same file), and names it in `fullReport`. `read_song` returns a song
+whole or not at all: a song over the limit is refused with its size.
 
 ## Resources and prompts
 
@@ -159,14 +173,17 @@ child process opens:
   `realpath` and must be inside the workspace's own real path. An absolute path, `..` out of the
   workspace, a symlink that leads out and a dangling symlink are refused. What a file is (song,
   module, WAV) is decided from its real path, so a module name that links to a song is treated as
-  that song, samples included. `listening_status` finds the songs itself and passes the command
-  only files it has vetted; what leads out is listed as `refused`.
+  that song, samples included. `listening_status` finds the songs itself, by the command's own
+  rule (a JSON file in a directory is a song when it parses as one, or does not parse at all),
+  and passes the command only files it has vetted, with `--no-history`: the command runs no git
+  and compiles no earlier version, whose samples nobody vetted. What leads out is listed as
+  `refused`.
 - **Writing.** No existing component of a destination, from the workspace down, may be a symlink.
   Child commands write only into a fresh staging directory in the operating system's temporary
   directory, and the server puts each result in place: with an exclusive create where a file may
   not be replaced (`save_song` and `import_module` without `overwrite`, so two calls racing for
-  the same new file cannot both write it), otherwise by renaming a temporary file beside the
-  destination over it. A tool never writes over one of its own inputs (the same check the
+  the same new file cannot both write it; an import that loses any of its files removes the ones
+  it created), otherwise by renaming a temporary file beside the destination over it. A tool never writes over one of its own inputs (the same check the
   commands use), and lists every file it wrote. The reading tools write nothing at all.
 - **Arguments.** Children get absolute paths and options joined to their values
   (`--flag=value`), so no file name or string can be read as an option.
@@ -176,9 +193,10 @@ child process opens:
 | One JSON-RPC message | 8 MiB |
 | A song passed inline | 2,000,000 bytes of JSON (the hosted policy's `maxJsonBytes`) |
 | A file a tool reads | 32 MiB |
-| Wall clock of one call | 120 s (`--timeout`) |
+| Wall clock of one call | 120 s (`--timeout`): one deadline set when the call is accepted; each child process and step gets what is left, and nothing is written after it |
 | Audio rendered by one call | 600 s (`--max-render-seconds`): all of it, including every pass and transition of `check_adaptive` and every cue of `compare_loudness`; what does not fit is reported as not checked or not measured, and results give `renderedSeconds` |
-| A structured result returned inline | 48 KiB; larger ones are cut (and, for a tool that writes, kept whole in a file) |
+| A structured result, serialized | 48 KiB (49,152 bytes); larger ones are cut, keeping their schema (and, for a tool that writes, kept whole in a file); `read_song` refuses a song over it |
+| The readable text of a result | 48 KiB (49,152 bytes); longer text is cut at a line |
 | Output of a child process | 32 MiB |
 | Tool calls running at once | 4; more are refused, not queued |
 | Paths in one call | 32 |
@@ -186,7 +204,7 @@ child process opens:
 Cheap pure work (validating, the preset catalog) runs in the server. Everything that compiles,
 renders or reads a module runs as a child process of the package's own commands (`json2it.js`
 and the other converters, `lint.js --json`, `analyze.js`, `adaptive-check.js --json=-
---max-total-seconds=...`, `song-diff.js --json`, `listen.js status --json`, `mod-check.js`) or of
+--max-total-seconds=...`, `song-diff.js --json`, `listen.js status --json --no-history`, `mod-check.js`) or of
 `tools/mcp-worker.js` (rendering, loudness within one audio budget, module import), in the
 workspace, with the call's wall clock: a timeout or a cancellation kills it, the server keeps
 answering, and the child's output never reaches the server's stdout. `build_song`'s MOD check
