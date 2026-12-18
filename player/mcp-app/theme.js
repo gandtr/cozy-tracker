@@ -105,10 +105,13 @@ export const GRID_BACKGROUNDS = {
 
 export const hue = (i) => (i * 47 + 190) % 360;
 
-/** A channel's colour in a theme: the tracker's hue and saturation, its lightness moved only as far as AA needs. */
+/** Channel text is small mono type on tinted rows: hold it to 7:1 (WCAG AAA), not the 4.5:1 minimum. */
+export const CHANNEL_CONTRAST = 7;
+
+/** A channel's colour in a theme: the tracker's hue and saturation, its lightness moved only as far as that needs. */
 export function channelColor(i, theme) {
   const bgs = GRID_BACKGROUNDS[theme === 'light' ? 'light' : 'dark'];
-  const ok = (c) => bgs.every((b) => contrast(c, b) >= 4.5);
+  const ok = (c) => bgs.every((b) => contrast(c, b) >= CHANNEL_CONTRAST);
   if (theme === 'light') {
     for (let l = 65; l >= 10; l -= 1) { const c = hsl(hue(i), 75, l); if (ok(c)) return c; }
     return '#000000';
