@@ -262,17 +262,18 @@ export function waitForFrames(frames, target, { timeoutMs = 3000, alive = () => 
 
 /**
  * Fetch every chunk of `kind` through player_chunk and reassemble the bytes. `call(name, args)`
- * is the bridge's callTool; `decode(base64)` gives a Uint8Array. Resolves to { bytes, chunks,
+ * is the bridge's callTool; `decode(base64)` gives a Uint8Array; `mute`: the channels a server
+ * render leaves silent (kinds pcm and timeline). Resolves to { bytes, chunks,
  * largestChunk, format }; `onProgress(done, total)` after each chunk. `alive()` is checked before
  * each request and after each answer: once false, the fetch throws Cancelled and asks for nothing more.
  */
-export async function fetchChunks(call, decode, { path, etag, kind, onProgress = () => {}, maxChunks = 2000, alive = () => true }) {
+export async function fetchChunks(call, decode, { path, etag, kind, mute, onProgress = () => {}, maxChunks = 2000, alive = () => true }) {
   const parts = [];
   let offset = 0, total = null, chunks = 0, largest = 0, format = null;
   for (;;) {
     if (chunks >= maxChunks) throw new Error(`${kind}: more than ${maxChunks} chunks`);
     if (!alive()) throw new Cancelled();
-    const r = await call('player_chunk', { path, kind, offset, ...(etag ? { etag } : {}) });
+    const r = await call('player_chunk', { path, kind, offset, ...(etag ? { etag } : {}), ...(Array.isArray(mute) && mute.length ? { mute } : {}) });
     if (!alive()) throw new Cancelled();
     if (r?.isError) throw new Error(r.content?.[0]?.text ?? `${kind}: the chunk call failed`);
     const s = structuredOf(r);

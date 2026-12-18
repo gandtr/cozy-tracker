@@ -151,17 +151,24 @@ let htmlCache = null;
  * 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'none';`
  * ("Security Implications", 4), so every byte the view needs is inline or comes through the host.
  */
+/**
+ * The view's script without its page code: bridge.js, then the tracker's shared files and
+ * editor.js, each in a scope of its own. The editor shares the tracker's document, grid and cell
+ * rules: the same files, inlined (no copy of the rules). Tests evaluate this text headlessly.
+ */
+export function viewLibrary() {
+  const bridge = read('player/mcp-app/bridge.js').replace(/^export /gm, '');
+  return `${bridge}\n${[...SHARED_VIEW_FILES, 'player/mcp-app/editor.js'].map(scoped).join('\n')}`;
+}
+
 export function playerHtml() {
   if (htmlCache) return htmlCache;
-  const bridge = read('player/mcp-app/bridge.js').replace(/^export /gm, '');
-  // The editor shares the tracker's document, grid and cell rules: the same files, inlined (no copy of the rules).
-  const shared = [...SHARED_VIEW_FILES, 'player/mcp-app/editor.js'].map(scoped).join('\n');
   const view = read('player/mcp-app/view.js').replace(/^import [^\n]*\n/gm, '');
   const licences = ['player/vendor/chiptune3/LICENSE', 'player/vendor/chiptune3/OPENMPT-LICENSE.txt']
     .map((rel) => `<h3>${rel}</h3><pre>${escapeHtml(read(rel))}</pre>`).join('\n');
   const parts = {
     '/*@CSS@*/': read('player/mcp-app/view.css'),
-    '/*@SCRIPT@*/': `${bridge}\n${shared}\n${view}`,
+    '/*@SCRIPT@*/': `${viewLibrary()}\n${view}`,
     // gzip, then base64: 0.7 MB instead of 1.5 MB of JavaScript (whose embedded binary would triple as JSON);
     // the view inflates it with DecompressionStream. mtime 0 in the header keeps the document the same on every build.
     '@WORKLET_GZ_BASE64@': zlib.gzipSync(Buffer.from(workletBundle(), 'utf8'), { level: 9 }).toString('base64'),

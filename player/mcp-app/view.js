@@ -792,6 +792,7 @@ async function ensurePcm(run) {
   else await get();
   if (!pcm) throw new Error('the server render could not be fetched');
   gate.check(run);
+  note(`server render: ${(tl.frames / tl.rate).toFixed(1)} s, ${tl.mute?.length ? `channels ${tl.mute.join(', ')} silent (as the server reports)` : 'every channel'}`);
   player.pcm = { key, bytes: pcm.bytes };
   player.timeline = tl;
   player.buffer = null;
