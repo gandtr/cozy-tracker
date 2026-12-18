@@ -1,0 +1,12 @@
+{
+  "name": "cozy-audio",
+  "owner": { "name": "Gand", "url": "https://tracker.coze.org/" },
+  "description": "Cozy Audio's open-source plugins for AI coding assistants.",
+  "plugins": [
+    {
+      "name": "cozy-tracker",
+      "source": "./",
+      "description": "Soundtrack as code: write game music as JSON, then validate, lint, build, render and measure it with local tools that work only inside your project."
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "cozy-tracker",
+  "version": "1.0.0",
+  "description": "Soundtrack as code: the skill for composing, revising and checking cozy-tracker songs. The tools come from the cozy-tracker MCP server, which you add with `codex mcp add` (see docs/plugin.md).",
+  "author": { "name": "Gand", "url": "https://tracker.coze.org/" },
+  "homepage": "https://tracker.coze.org/",
+  "repository": "https://github.com/gandtr/cozy-tracker",
+  "license": "MIT AND MIT-0",
+  "keywords": ["music", "game-audio", "adaptive-music", "tracker", "chiptune", "impulse-tracker", "protracker", "sid", "midi", "mcp"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Cozy Tracker",
+    "shortDescription": "Compose and check game music written as JSON",
+    "developerName": "Gand",
+    "websiteURL": "https://tracker.coze.org/",
+    "privacyPolicyURL": "https://tracker.coze.org/privacy/",
+    "composerIcon": "./assets/icon-tracker.png"
+  }
+}
