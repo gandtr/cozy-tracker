@@ -95,16 +95,30 @@ test('marketplace.json: one plugin, the repository root', () => {
     assert.ok(!(key in entry), `no ${key} in the marketplace entry`);
 });
 
-test('the Codex manifest: the same plugin, the skill, no server', () => {
+test('the Codex manifest: the same plugin, the skill, no server, and the one source of the OpenAI listing', () => {
   assert.equal(CODEX.name, PLUGIN.name);
   assert.equal(CODEX.version, PKG.version);
   assert.ok(CODEX.description);
   assert.equal(CODEX.skills, './skills/');
   assert.ok(fs.existsSync(path.join(ROOT, CODEX.skills, 'cozy-tracker/SKILL.md')));
-  // Codex expands no project variable in a plugin's server, so the server is added by hand.
-  assert.ok(!('mcpServers' in CODEX), 'no mcpServers');
-  assert.ok(isHttps(CODEX.interface.websiteURL) && isHttps(CODEX.interface.privacyPolicyURL));
-  assert.ok(fs.existsSync(path.join(ROOT, CODEX.interface.composerIcon)));
+  // Codex expands no project variable in a plugin's server, so the server is added by hand; the
+  // OpenAI directory package (tools/pack-plugin.js) is skills-only.
+  for (const key of ['mcpServers', 'apps', 'hooks']) assert.ok(!(key in CODEX), `no ${key}`);
+  // The identity the two manifests share is the same.
+  for (const key of ['homepage', 'repository', 'license']) assert.equal(CODEX[key], PLUGIN[key], key);
+  assert.deepEqual(CODEX.author, PLUGIN.author);
+  assert.ok(!('email' in CODEX.author));
+  const i = CODEX.interface;
+  assert.equal(i.displayName, PLUGIN.displayName);
+  assert.equal(i.developerName, PLUGIN.author.name);
+  assert.equal(i.websiteURL, PLUGIN.homepage);
+  assert.equal(i.supportURL, PLUGIN.supportUrl);
+  assert.equal(i.privacyPolicyURL, PLUGIN.privacyPolicyUrl);
+  assert.ok(!('termsOfServiceURL' in i), 'no terms of service were written');
+  for (const key of ['websiteURL', 'supportURL', 'privacyPolicyURL']) assert.ok(isHttps(i[key]), key);
+  assert.equal(i.composerIcon, PLUGIN.icon);
+  for (const key of ['composerIcon', 'logo']) assert.ok(fs.existsSync(path.join(ROOT, i[key])), key);
+  assert.deepEqual(CODEX.extensions?.['com.openai']?.publication, { countries: [] }, 'published without a country restriction');
 });
 
 // ---- the skill ---------------------------------------------------------------------------------
@@ -132,7 +146,19 @@ test('the skill\'s front matter obeys the documented limits', () => {
   assert.ok(fields.description.length >= 1 && fields.description.length <= 1024, `description ${fields.description.length} chars`);
   assert.doesNotMatch(fields.description, /^["'[{>|]|: |<|>/, 'a plain YAML scalar with no angle brackets');
   assert.ok(body.split('\n').length < 500, 'the body stays under 500 lines');
-  assert.doesNotMatch(SKILL, /\bClaude\b(?! Code)/, 'provider-neutral apart from naming Claude Code');
+  // One skill for every client: no client's product name and no client's variables. The plugin
+  // folder is named relative to the skill file instead.
+  assert.doesNotMatch(SKILL, /claude|anthropic|codex|chatgpt|openai/i, 'provider-neutral');
+  assert.doesNotMatch(SKILL, /\$\{?[A-Z_]{3,}\}?/, 'no environment variables');
+  // The three modes, and the sentence mode C owes the user every time.
+  for (const mode of ['**Mode A: tools connected.**', '**Mode B: no tools, but a shell where cozy-tracker runs.**', '**Mode C: neither.**'])
+    assert.ok(SKILL.includes(mode), mode);
+  assert.match(SKILL, /nothing was validated, linted, built, rendered or\s+measured by a tool/);
+  assert.match(SKILL, /https:\/\/tracker\.coze\.org\/player\//);
+  assert.match(SKILL, /## Nobody listened/);
+  assert.match(SKILL, /Do not install, download or clone anything yourself/);
+  // SID songs are not rendered: neither the skill nor the server's prompts send one to render_song.
+  assert.match(SKILL, /\*\*SID songs\*\*[^\n]*\n[^\n]*libopenmpt does not play SID/);
 });
 
 // ---- the server as the manifest starts it ------------------------------------------------------

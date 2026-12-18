@@ -394,6 +394,8 @@ describe('the stdio server', { timeout: 60_000 }, () => {
       assert.ok(text.includes(word), word);
     const rv = (await s.request('prompts/get', { name: 'revise_song', arguments: { path: 'songs/a.json', change: 'raise the bass an octave' } })).result;
     assert.match(rv.messages.at(-1).content.text, /diff_songs/);
+    // render_song refuses a SID song (the worker says so); the prompt must not send one there.
+    assert.match(rv.messages.at(-1).content.text, /render_song does not render SID songs/);
     assert.equal((await s.request('prompts/get', { name: 'revise_song', arguments: { path: 'songs/a.json' } })).error.code, -32602);
     assert.equal((await s.request('prompts/get', { name: 'nope' })).error.code, -32602);
     assert.equal((await s.request('prompts/get', { name: 'compose_song', arguments: { brief: 'x', format: 'wav' } })).error.code, -32602);

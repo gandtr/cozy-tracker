@@ -186,7 +186,7 @@ line; it refuses to append to a ledger that does not parse, and says which lines
 ## status
 
 ```sh
-node tools/listen.js status [paths...] [--require] [--json] [--ledger <file>]
+node tools/listen.js status [paths...] [--require] [--json] [--no-history] [--ledger <file>]
 ```
 
 For each song under the paths (default: `songs/`, `examples/` and `demos/`) it compiles the song,
@@ -206,6 +206,12 @@ manifests are not songs; a module (`.it`, `.xm`, `.s3m`,
 `.mod`, `.mptm`, `.sid`) counts when no song JSON of the same name sits beside it, so
 `examples/adaptive-starter/song.it` is not counted twice. A file named on the command line is
 always taken. The last line counts each state.
+
+`--no-history` reports from the ledger and the current build alone: it reads no git history and
+compiles no earlier version of a song (or its samples), so a `stale` song gives when and at which
+build it was heard, without the diff. The MCP server's `listening_status` runs `status` this way.
+Without the flag nothing changes. In an installed package the command is `cozy-listen status
+--no-history`.
 
 `--json` prints the same as a structure. `--require` exits 1 unless every song is heard: an
 opt-in check for a release, not part of the test suite or CI. Other exit codes: 0, and 2 for a

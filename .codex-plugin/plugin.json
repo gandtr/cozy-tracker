@@ -1,19 +1,41 @@
 {
   "name": "cozy-tracker",
   "version": "1.0.0",
-  "description": "Soundtrack as code: the skill for composing, revising and checking cozy-tracker songs. The tools come from the cozy-tracker MCP server, which you add to each project's .codex/config.toml (see docs/plugin.md).",
+  "description": "Soundtrack as code: a skill for composing, revising and checking cozy-tracker songs, game music written as JSON. With the cozy-tracker command-line tools or MCP server on your computer it validates, builds and measures them; without them it writes the song for the browser tracker.",
   "author": { "name": "Gand", "url": "https://tracker.coze.org/" },
   "homepage": "https://tracker.coze.org/",
   "repository": "https://github.com/gandtr/cozy-tracker",
   "license": "MIT AND MIT-0",
-  "keywords": ["music", "game-audio", "adaptive-music", "tracker", "chiptune", "impulse-tracker", "protracker", "sid", "midi", "mcp"],
+  "keywords": ["music", "game-audio", "adaptive-music", "tracker", "chiptune", "impulse-tracker", "protracker", "sid", "midi"],
   "skills": "./skills/",
   "interface": {
     "displayName": "Cozy Tracker",
-    "shortDescription": "Compose and check game music written as JSON",
+    "shortDescription": "Game music written as JSON",
+    "longDescription": "Cozy Tracker is a skill for writing game music as code. A song is a JSON file: tempo, instruments made from synthesized presets, patterns of notes and effects, and an order list. An adaptive song adds layers that follow a game's intensity and sections the game can jump between.\n\nThe skill plans a piece (key, tempo, form, what each channel plays), writes the song from the bundled format guide, composing guide, sound library and worked examples, and revises existing songs.\n\nWithout any tools, for example in a chat on the web or on a phone, it writes the song and checks it by hand against the format rules, gives it to you as a file or a code block, and points you to the browser tracker at tracker.coze.org/player/. There you open the file to play it, edit it and download it as JSON or as an Impulse Tracker module. In this mode nothing is validated, linted, built, rendered or measured by a tool, and the skill says so.\n\nThe checks need a computer: the cozy-tracker command-line tools or its MCP server (github.com/gandtr/cozy-tracker, Node 24). With them the same skill validates and lints each song, builds Impulse Tracker, ProTracker MOD, C64 SID and MIDI files, renders and measures them, checks adaptive sections and transitions, and compares versions and loudness. They run on your computer and send nothing anywhere.\n\nThe model cannot hear the music. Measurements are not listening: the skill says so in every mode, and only a person who listened records a verdict.",
     "developerName": "Gand",
+    "category": "Creativity",
+    "capabilities": [
+      "Compose songs as JSON",
+      "Revise existing songs",
+      "Adaptive music with layers and sections",
+      "Checks with the cozy-tracker tools on a computer"
+    ],
     "websiteURL": "https://tracker.coze.org/",
+    "supportURL": "https://github.com/gandtr/cozy-tracker/issues",
     "privacyPolicyURL": "https://tracker.coze.org/privacy/",
-    "composerIcon": "./assets/icon-tracker.png"
+    "defaultPrompt": [
+      "Write a calm 60-second exploration loop for a forest level as a Cozy Tracker song.",
+      "Make an adaptive battle theme whose drums and lead come in as the intensity rises.",
+      "Write a four-channel Amiga MOD title tune in A minor at 125 BPM."
+    ],
+    "composerIcon": "./assets/icon-tracker.png",
+    "logo": "./assets/logo.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "publication": {
+        "countries": []
+      }
+    }
   }
 }

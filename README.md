@@ -86,8 +86,12 @@ skill for the compose, build and check loop. In Claude Code, run
 `/plugin install cozy-tracker --marketplace gandtr/cozy-tracker` (or
 `/plugin marketplace add gandtr/cozy-tracker`, then `/plugin install cozy-tracker@cozy-audio`).
 The server runs on your computer with `node`, reads and writes only inside the project you have
-open, and sends nothing anywhere. [docs/plugin.md](docs/plugin.md) covers every client, Claude
-Desktop and Codex setup, updates and removal.
+open, and sends nothing anywhere. Without the server (a chat on the web or a phone, or a
+skills-only listing such as OpenAI's plugin directory, packed with `node tools/pack-plugin.js
+openai`), the skill uses the command-line tools when a shell has them, and otherwise writes the
+song for you to open in the [browser tracker](https://tracker.coze.org/player/), saying that no
+tool checked it. [docs/plugin.md](docs/plugin.md) covers every client, Claude Desktop and Codex
+setup, updates and removal.
 
 ## The workflow
 

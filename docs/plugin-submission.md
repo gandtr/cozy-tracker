@@ -1,26 +1,46 @@
-# Submitting the plugin to Anthropic's directory
+# Submitting the plugin to the plugin directories
 
-Notes for the maintainer on listing the Cozy Tracker plugin ([plugin.md](plugin.md)) in
-Anthropic's plugin directory. Nothing here has been submitted. The sources are Anthropic's
+Notes for the maintainer on listing the Cozy Tracker plugin ([plugin.md](plugin.md)) in two
+directories: Anthropic's, as the repository itself (the MCP server and the skill), and OpenAI's,
+as a skills-only package (the skill and its guides, no server). Nothing here has been submitted.
+The rules change: read the sources again before submitting.
+
+- [Checklist: Anthropic's directory](#checklist-anthropics-directory)
+- [Checklist: OpenAI's directory, skills only](#checklist-openais-directory-skills-only)
+- [Draft answers to the data handling questions](#draft-answers-to-the-data-handling-questions)
+
+## Checklist: Anthropic's directory
+
+The sources are Anthropic's
 [plugin pre-submission checklist](https://claude.com/docs/plugins/pre-submission-checklist),
 [Submit your plugin](https://claude.com/docs/plugins/submit) and
 [Publish to the directory](https://claude.com/docs/directory/publish), as read on 2026-12-18.
-They change: read them again before submitting.
 
-## The local check
+1. `claude plugin validate .` and `claude plugin validate . --profile directory` pass on the
+   commit you submit (below).
+2. The submission is a **plugin bundle** read from the public repository `gandtr/cozy-tracker`,
+   plugin path empty (the root), tracked branch `main`. Nothing is uploaded by hand.
+3. The organization that submits a repository folder first holds its listing: submit from the
+   organization that should own it.
+4. Expect holds, not a rejection: the bundled layout brings the policy holds listed below
+   (lockfile beside `package.json`, binary and large files, compiled code, a Node server that
+   starts other files). A reviewer reads each held version before it goes live.
+5. The rest is in [What only the maintainer can do](#what-only-the-maintainer-can-do).
+
+### The local check
 
 `claude plugin validate .` passes, and so does `claude plugin validate . --profile directory`
 (a subset of the directory's checks; Claude Code 2.1.348). The directory runs more checks, a
 security scan and a policy review that the command does not.
 
-## The checklist, item by item
+### The checklist, item by item
 
 Result words are the checklist's: **Blocks** stops a submission, **Will be refused** is refused
 by the scan after submitting, **Policy hold** sends a version to a reviewer, **Warning** and
 **Note** need nothing. Status: *pass*, *flagged* (the directory will report it; the result it
 gives is in brackets), or *owner* (only the maintainer can check or do it).
 
-### Repository and folder layout
+#### Repository and folder layout
 
 | Rule | Status |
 |---|---|
@@ -34,7 +54,7 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | No `export-ignore`, `export-subst` or content filters in `.gitattributes` | pass: there is no `.gitattributes` |
 | Under 50 MiB as GitHub archives it, 256 MiB unpacked, fewer than 10,000 files, every file under 5 MiB | pass: about 13.5 MB archived, under 300 files, the largest file 1.5 MB |
 
-### Manifest and name
+#### Manifest and name
 
 | Rule | Status |
 |---|---|
@@ -46,14 +66,14 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | Component keys spelled as the reference spells them | pass: `mcpServers` only, outside `experimental` |
 | `description`, `author` and `version` set | pass |
 
-### README and license
+#### README and license
 
 | Rule | Status |
 |---|---|
 | A README of at least 40 words outside code blocks | pass: `README.md` |
 | A `LICENSE` file or `license` in `plugin.json` | pass: both (`MIT AND MIT-0`) |
 
-### Files in the plugin folder
+#### Files in the plugin folder
 
 | Rule | Status |
 |---|---|
@@ -63,7 +83,7 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | Bundled images shown only through Markdown image syntax | pass: the README shows `assets/banner.png` that way; `plugin.json`'s `icon` names `./assets/icon-tracker.png` as the manifest reference says |
 | MCP servers declared with `command` and `args`, not a bundle | pass |
 
-### What the plugin runs and connects to
+#### What the plugin runs and connects to
 
 | Rule | Status |
 |---|---|
@@ -71,11 +91,11 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | No package-manager configuration that sets a registry | pass: no `.npmrc` |
 | No credentials in any file; no credentials read from the environment | pass: the plugin needs none |
 | Remote servers use `https://` | not applicable: the server is local |
-| A local server starts by running a file in the plugin with plain arguments | pass: `node ${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js --root ${CLAUDE_PROJECT_DIR}` |
-| Paths in a server command written in full from `${CLAUDE_PLUGIN_ROOT}`, with no other variable | risk: the arguments also carry `${CLAUDE_PROJECT_DIR}`. The local directory profile does not report it, and the server needs the project directory. If the portal blocks it, the documented alternative is for the server to read the `CLAUDE_PROJECT_DIR` environment variable, which Claude Code sets for a plugin's server; that is a small change to `tools/mcp-server.js` |
+| A local server starts by running a file in the plugin with plain arguments | pass: `node ${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js --root-from-env CLAUDE_PROJECT_DIR` |
+| Paths in a server command written in full from `${CLAUDE_PLUGIN_ROOT}`, with no other variable | pass: the server reads the project directory from the `CLAUDE_PROJECT_DIR` environment variable, which Claude Code sets for a plugin's server; the arguments name the variable and carry no other variable. Without it the server refuses to start |
 | Scripts a server runs contain no launchers, installs, other variables or calls to other files | flagged [Policy hold]: the server runs other files of the plugin as child processes (`tools/json2it.js`, `tools/lint.js`, `tools/mcp-worker.js` and the other commands) |
 
-### Choices a reviewer always checks
+#### Choices a reviewer always checks
 
 | Choice | Status |
 |---|---|
@@ -83,14 +103,15 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | `package.json` beside `package-lock.json` at the plugin root (**Dependencies install from a lockfile**) | flagged [Policy hold]. Claude Code installs a plugin's lockfile dependencies when it copies the plugin; this package has none, so nothing is installed, but the pair is held all the same. |
 | A server command that runs a non-shell file (**Scripts the validator couldn't follow**) | flagged [Policy hold]: the server is JavaScript run by `node`. The checklist offers no way around this for a Node server other than shell scripts. |
 
-### Skills
+#### Skills
 
 | Rule | Status |
 |---|---|
 | Valid YAML front matter with `description` as text | pass: `skills/cozy-tracker/SKILL.md` |
+| Provider-neutral skill text | pass: the skill names no client and no client variable; `tests/plugin.test.js` checks it |
 | Component folders spelled exactly (`skills/`, `SKILL.md`) | pass |
 
-### The security scan
+#### The security scan
 
 The scan looks for behaviour the plugin does not disclose, and holds code it cannot read.
 
@@ -104,7 +125,7 @@ The scan looks for behaviour the plugin does not disclose, and holds code it can
   [Policy hold]. Their licences and sources are in
   [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
 
-### Summary of the bundled layout's risks
+#### Summary of the bundled layout's risks
 
 Submitting the repository root as the plugin is what the maintainer chose. Its costs, in the
 checklist's terms:
@@ -122,7 +143,7 @@ checklist's terms:
 Holds are not rejections: a reviewer reads the held version before it can go live, and the same
 holds come back on later versions.
 
-## What only the maintainer can do
+### What only the maintainer can do
 
 1. **A plan that can submit**: Pro, Max, Ultra, Team or Enterprise (on Team and Enterprise, an
    Owner, or an Enterprise member with the Directory permission). Free accounts cannot submit.
@@ -138,31 +159,91 @@ holds come back on later versions.
 7. **Review and submit**: choose the GitHub push webhook or scheduled checks, and whether passing
    versions publish themselves.
 8. **Releases**: raise `version` in `.claude-plugin/plugin.json` (and `package.json`,
-   `.codex-plugin/plugin.json`) with every release, or installed copies do not update.
+   `.codex-plugin/plugin.json`) with every release, or installed copies do not update. The tests
+   fail when the three differ.
 9. **Publish the privacy page** at tracker.coze.org/privacy/ after reading it: it speaks for the
    maintainer.
 
-### Draft answers to the data handling questions
+## Checklist: OpenAI's directory, skills only
 
-These describe the plugin as it is in this repository. Check them before using them.
+The sources are OpenAI's [Upload and submit your plugin](https://developers.openai.com/plugins/deploy/submission),
+[Plugin submission errors](https://developers.openai.com/plugins/deploy/submission-errors),
+[Package your plugin](https://developers.openai.com/plugins/build/plugins),
+[Build skills](https://developers.openai.com/plugins/build/skills),
+[Submit your Claude Code plugin to OpenAI](https://developers.openai.com/plugins/guides/submit-claude-plugin),
+[Submit desktop-only plugins](https://developers.openai.com/plugins/deploy/desktop-only) and the
+[plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines), as read on
+2026-12-18.
 
-- **Does the plugin read or store personal data?** No personal data is collected. The tools read
-  and write the music files in the project the user works in. `listening_status` reads the
-  project's `listening.jsonl`, which holds the names that listeners chose to record with
-  `cozy-listen record`, and returns them to the assistant as part of its answer. The plugin
-  stores nothing outside the project directory.
+Why skills only: OpenAI limits local (stdio) MCP submissions to approved partners, this project
+has no hosted server, and an MCP server cannot be added to a skills-only plugin later. The
+listing carries the skill; [plugin.md](plugin.md) says what it does without the server.
+
+1. **Identity.** Verify as an individual (or a business) in the OpenAI Platform organization
+   settings, in the organization that will own the plugin. Its owner can submit; other members
+   need the Apps Management Write role. The directory shows the verified identity's name: the
+   `developerName` and `author.name` "Gand" in the package are replaced by it on upload.
+2. **Pack.** `node tools/pack-plugin.js openai` writes
+   `build/plugin/cozy-tracker-<version>-openai.zip`; `--check` checks without writing. It holds
+   one top-level folder, `cozy-tracker/`, with `plugin.json` (the Agent Plugins manifest, made
+   from [`.codex-plugin/plugin.json`](../.codex-plugin/plugin.json), the one place to edit the
+   listing), `skills/cozy-tracker/` (the skill, and under `references/` the guides the MCP server
+   serves, copied at pack time) and the two icons under `assets/`. Nothing else: no tools, tests,
+   hooks, MCP or app configuration, symbolic links or dotfiles.
+3. **What the packer checks first** (and refuses with every problem listed): the manifest fields
+   and their lengths (`displayName` and `shortDescription` 30, `longDescription` 4,000,
+   `developerName` 80, package `description` 1,024, up to 20 `capabilities` of 120, up to 3
+   `defaultPrompt` of 128, unique, no @mentions), a known `category`, https URLs, square PNG
+   icons of 48 to 4,096 pixels and at most 5 MiB read from their headers, at most 5,000 entries
+   and 512 MiB unpacked, 100 MB as a ZIP, clean paths of at most 20 segments, the skill's front
+   matter (name = folder, description at most 1,024), provider-neutral skill text (no "Claude",
+   no `CLAUDE_` variables), no pricing or comparison words in the listing text, every
+   `references/` file the skill names present in the package.
+4. **Listing fields** as packed: display name "Cozy Tracker"; short description "Game music
+   written as JSON"; category Creativity; four capabilities; three starter prompts; website
+   https://tracker.coze.org/ ; support https://github.com/gandtr/cozy-tracker/issues ; privacy
+   https://tracker.coze.org/privacy/ ; `publication.countries` `[]` (no country restriction).
+   There is no terms of service: the skills-only metadata check does not require one, and the
+   package leaves the field out. A hosted MCP submission would need it.
+5. **Upload.** On the Plugins page of the OpenAI Platform: upload the ZIP, choose the verified
+   developer identity, and accept the normalized `.codex-plugin/plugin.json` the portal saves.
+6. **Wait for the scans.** The metadata checks and the skill safety scan run on upload; skill
+   scans can take up to two hours and must pass before you can submit. Copy any findings, fix
+   the source (the skill, the guides or `.codex-plugin/plugin.json`), pack again and upload.
+7. **Not needed for skills only:** test cases, a demo video, domain verification, reviewer
+   credentials. Release notes are optional.
+8. **Submit for review**, complete the policy attestations, and publish once approved. A new
+   version is a new ZIP with a new `version`; the package name must stay `cozy-tracker`.
+9. **Check before submitting:** the guidelines require that a plugin works in ChatGPT on desktop
+   and mobile. Try the skill in a ChatGPT chat on a phone: it should write a song, say that
+   nothing was checked by a tool, and point to the browser tracker. The package does not set the
+   desktop-only flag (`requires_local_executor`).
+
+Open points a reviewer may raise: the composing guide, packed as a reference, ends with a link to
+Cozy Studio, a separate hosted product; the scan may read it as promotion. And the listing
+describes checks that need tools from outside the package (the command-line tools or the MCP
+server on a computer), which the long description says plainly.
+
+## Draft answers to the data handling questions
+
+These describe the plugin as it is in this repository, for either directory. Check them before
+using them.
+
+- **Does the plugin read or store personal data?** No personal data is collected. The server and
+  the command-line tools run locally, read and write the music files in the project the user works
+  in, and keep nothing outside it. `listening_status` (and `cozy-listen status`) reads the
+  project's own `listening.jsonl`, which holds the names and notes that listeners chose to record
+  with `cozy-listen record`, and returns those names and notes to the model as part of its answer.
 - **Does it send data to services other than its declared connectors?** No. The plugin has no
-  connectors and makes no network connections; the server talks only to the assistant that
-  started it, over standard input and output.
+  connectors, and the server and tools make no network connections; the server talks only to the
+  assistant that started it, over standard input and output. The skills-only package runs no
+  code: its JavaScript files are example generators the skill reads. The browser tracker at tracker.coze.org/player/ and the local preview page
+  (`cozy-preview`, on 127.0.0.1 only) run in the user's browser: a song opened there is compiled
+  and played in the browser and is not uploaded.
 - **How long does it keep data?** It keeps nothing. Files it writes (built modules, WAV renders,
   imported songs, `build/mcp/` reports) stay in the user's project until the user deletes them.
-  During a call it stages output in a temporary directory, which it removes when the call ends.
-- **Is it intended for people under 18?** It is a developer tool for making game music, not aimed
-  at children. Whether to answer "not intended for under 18" is the maintainer's decision.
-
-## OpenAI
-
-Codex installs the plugin from this repository's marketplace (see [plugin.md](plugin.md)), but
-OpenAI's public plugin directory accepts a local MCP server only through its desktop-only
-submission path, and needs organization identity verification and Apps Management access in the
-OpenAI organization. None of that has been started.
+  During a call the server stages output in a temporary directory, which it removes when the call
+  ends.
+- **Is it intended for people under 18?** It is a developer tool for making game music, suitable
+  for general audiences and not aimed at children. Whether to answer "not intended for under 18"
+  is the maintainer's decision.

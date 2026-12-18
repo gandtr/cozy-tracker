@@ -40,6 +40,7 @@ node tools/listen.js status songs/<name>.json    # has a person heard this build
 node tools/sound-library.js --audition <preset>  # → build/audition/<preset>.it
 node tools/mcp-server.js --root .                # these tools for an AI assistant over MCP (docs/mcp.md)
 claude plugin validate .                         # the repository as a plugin: .claude-plugin/, skills/ (docs/plugin.md)
+node tools/pack-plugin.js openai                 # the skills-only ZIP for OpenAI's plugin directory (docs/plugin-submission.md)
 python3 tools/serve.py 8123                      # local pages: /, /listen/, /player/
 node tools/preview.js songs/<name>.json          # the tracker on a project, to listen, edit and save (docs/preview.md)
 ```
