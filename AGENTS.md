@@ -38,6 +38,7 @@ node tools/loudness.js build/a.it build/b.it     # loudness (LUFS) and true peak
 node tools/song-diff.js old.json new.json        # what changed musically between two versions of a song
 node tools/listen.js status songs/<name>.json    # has a person heard this build? (review / record are for people)
 node tools/sound-library.js --audition <preset>  # → build/audition/<preset>.it
+node tools/mcp-server.js --root .                # these tools for an AI assistant over MCP (docs/mcp.md)
 python3 tools/serve.py 8123                      # local pages: /, /listen/, /player/
 ```
 

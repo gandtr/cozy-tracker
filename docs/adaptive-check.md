@@ -94,6 +94,7 @@ from the report.
 | `--via <section>` | none | Also route transitions through this section (repeatable). |
 | `--max-seconds <s>` | 1800 | Audio rendered for transitions before the rest are skipped. |
 | `--max-wall <s>` | 120 | Wall clock for the whole check; passes and paths after it are skipped. |
+| `--max-total-seconds <s>` | none | All audio the check renders (section passes, transitions and the Godot profile's seek renders); what does not fit is skipped and listed under **not checked**, and a pass cut short by it is `partial`. The MCP server sets it. |
 | `--silence-db <dB>` | -70 | A pass whose RMS is below this is effectively silent. |
 | `--jump-db <dB>` | 12 | A transition seam whose level change goes this far beyond the `from` section's own wrap is flagged. |
 | `--click <amount>` | 0.05 | The smallest discontinuity at a seam sample that is flagged as a click. |

@@ -61,7 +61,8 @@
     "cozy-adaptive-check": "tools/adaptive-check.js",
     "cozy-loudness": "tools/loudness.js",
     "cozy-diff": "tools/song-diff.js",
-    "cozy-listen": "tools/listen.js"
+    "cozy-listen": "tools/listen.js",
+    "cozy-mcp": "tools/mcp-server.js"
   },
   "exports": {
     "./adaptive": "./player/cozy-adaptive.js",

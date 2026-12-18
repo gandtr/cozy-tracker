@@ -46,6 +46,9 @@ export const DEFAULTS = Object.freeze({
   // roughly 400-500x real time on synth songs (measured on demos/iron_lantern.it: 742 s of audio in
   // 1.5 s), so 30 minutes of audio is a few seconds of work; the wall clock bounds the rest.
   maxSeconds: 1800,
+  // All audio the check renders (section passes, transitions and the Godot profile's seek renders),
+  // in seconds; what does not fit is skipped and listed under "not checked". null: no total limit.
+  maxTotalSeconds: null,
   maxWallSeconds: 120, // wall clock for the whole check, before the rest is skipped
   maxPassSeconds: 300, // a section pass that has not wrapped by then is reported as endless
   via: [], // extra bridge sections, beside those the name rule finds
@@ -314,6 +317,7 @@ export async function checkAdaptive(input, options = {}) {
   for (const k of ['maxSeconds', 'maxWallSeconds', 'maxPassSeconds', 'seamMs', 'clickMin', 'clickRatio'])
     if (!(typeof t[k] === 'number' && t[k] >= 0)) throw new InputError(`${k} must be a number of at least 0`);
   if (t.maxWait !== null && !(typeof t.maxWait === 'number' && t.maxWait >= 0)) throw new InputError('maxWait must be a number of seconds');
+  if (t.maxTotalSeconds !== null && !(typeof t.maxTotalSeconds === 'number' && t.maxTotalSeconds >= 0)) throw new InputError('maxTotalSeconds must be a number of seconds');
   if (t.runtime !== 'web' && t.runtime !== 'godot') throw new InputError(`runtime must be web or godot, not ${JSON.stringify(t.runtime)}`);
   if (!(typeof t.fps === 'number' && Number.isFinite(t.fps) && t.fps > 0 && t.fps <= 1000)) throw new InputError('fps must be a number of frames per second, above 0 and at most 1000');
   const godot = t.runtime === 'godot';
@@ -370,6 +374,9 @@ export async function checkAdaptive(input, options = {}) {
   };
   const window = Math.round(rate * t.seamMs / 1000);
   let coverageSeconds = 0, skippedCoverage = 0;
+  // The total budget, less what the Godot profile may render after the passes (2 x at most 4 s a section).
+  const totalBudget = t.maxTotalSeconds === null ? Infinity : Math.max(0, t.maxTotalSeconds - (godot ? 8 * names.length : 0));
+  const totalReason = `audio budget (--max-total-seconds ${t.maxTotalSeconds})`;
   for (const name of playable) {
     const [first, last] = manifest.sections[name];
     const used = sectionChannels(songData, first, last);
@@ -381,13 +388,17 @@ export async function checkAdaptive(input, options = {}) {
       const row = { section: name, level, muted: [...muted].sort((a, b) => a - b) };
       if (seen.has(key)) { coverage.push({ ...row, status: 'identical', identicalTo: seen.get(key) }); continue; }
       if (wallLeft() <= 0) { coverage.push({ ...row, status: 'skipped', reason: 'wall clock' }); skippedCoverage++; continue; }
+      const passCap = Math.round(t.maxPassSeconds * rate) + (level === top ? window + QUANTUM : 0);
+      const budgetFrames = Math.floor((totalBudget - coverageSeconds) * rate);
+      if (budgetFrames <= 0) { coverage.push({ ...row, status: 'skipped', reason: totalReason }); skippedCoverage++; continue; }
+      const budgetCut = budgetFrames < passCap;
       seen.set(key, level);
       let pass;
       // The pass whose order ends are timed (the first rendered) also gives the Godot profile its rows.
       const rows = godot && !timing.some((x) => x.section === name) ? [] : null;
       try {
         pass = await renderPass(bytes, manifest.sections, name, muted, {
-          rate, maxFrames: Math.round(t.maxPassSeconds * rate) + (level === top ? window + QUANTUM : 0),
+          rate, maxFrames: Math.min(passCap, budgetFrames),
           tailFrames: level === top ? window + 1 : 0, deadline: wallLeft(), rows });
       } catch (e) {
         coverage.push({ ...row, status: 'error', error: e.message });
@@ -398,7 +409,7 @@ export async function checkAdaptive(input, options = {}) {
       coverageSeconds += pass.audio.frames / rate;
       const { peak, rms, clipped } = levels(pass.audio.left, pass.audio.right, 0, end);
       const silent = dB(rms) < t.silenceDb;
-      coverage.push({ ...row, status: pass.timedOut ? 'partial' : 'checked', ended: pass.endFrame !== null, seconds: round(end / rate),
+      coverage.push({ ...row, status: pass.timedOut || (budgetCut && pass.endFrame === null) ? 'partial' : 'checked', ended: pass.endFrame !== null, seconds: round(end / rate),
         peak: round(peak, 4), peakDb: round(dB(peak), 1), rmsDb: round(dB(rms), 1), clipped, silent });
       if (pass.timedOut) find('warn', 'coverage', `section "${name}" at intensity ${level}: the wall clock ran out ${round(end / rate, 1)} s into the pass; its numbers cover that part`, { section: name, level });
       if (clipped) find('fail', 'coverage', `section "${name}" at intensity ${level}: ${clipped} clipped samples (peak ${round(peak, 3)})`, { section: name, level });
@@ -422,7 +433,7 @@ export async function checkAdaptive(input, options = {}) {
           longest: ended ? round(done) : null, atLeast: ended ? null : round(worst), openSeconds: ended ? null : round(open),
           passSeconds: ended ? round(pass.endFrame / rate) : null, stoppedSeconds: ended ? null : stoppedAt, exact, orderSeconds: secs.map((x) => round(x)) });
         if (!exact) find('warn', 'wait', `section "${name}": some order ends were found late (the probe could not follow the module), so its order times are approximate`, { section: name });
-        const why = pass.timedOut ? 'the wall clock ran out' : `it did not come back to its start within ${t.maxPassSeconds} s (a jump keeps it inside itself)`;
+        const why = pass.timedOut ? 'the wall clock ran out' : budgetCut ? `the ${totalReason} ran out` : `it did not come back to its start within ${t.maxPassSeconds} s (a jump keeps it inside itself)`;
         if (t.maxWait !== null && worst > t.maxWait) {
           find('fail', 'wait', ended
             ? `section "${name}": the longest order lasts ${round(done, 2)} s, over --max-wait ${t.maxWait} s: a game can wait that long for a change`
@@ -451,6 +462,8 @@ export async function checkAdaptive(input, options = {}) {
   const paths = transitionPlan(playable, start, bridges);
   const transitions = [];
   let transitionSeconds = 0, stopped = null;
+  const transBudget = Math.min(t.maxSeconds, Math.max(0, totalBudget - coverageSeconds));
+  const budgetReason = transBudget < t.maxSeconds ? totalReason : `audio budget (--max-seconds ${t.maxSeconds})`;
   for (const p of paths) {
     const row = { from: p.from, ...(p.via ? { via: p.via } : {}), to: p.to };
     if (!stopped && wallLeft() <= 0) stopped = 'wall clock';
@@ -464,7 +477,7 @@ export async function checkAdaptive(input, options = {}) {
     // pass before the seam, within the audio budget.
     const tight = leadFrames + window + 2 * QUANTUM;
     const cap = lead.length * Math.round(t.maxPassSeconds * rate) + window + 2 * QUANTUM;
-    if (!stopped && transitionSeconds + tight / rate > t.maxSeconds) stopped = `audio budget (--max-seconds ${t.maxSeconds})`;
+    if (!stopped && transitionSeconds + tight / rate > transBudget) stopped = budgetReason;
     if (stopped) { transitions.push({ ...row, status: 'skipped', reason: stopped }); continue; }
     const steps = [...lead, p.to].map((section) => ({ section, repeats: 1, intensity: 1 }));
     let r, outcome, maxFrames = Math.min(tight, cap);
@@ -477,7 +490,7 @@ export async function checkAdaptive(input, options = {}) {
         else if (last && r.frames >= Math.min(last.frame + window, r.stats.endFrame ?? Infinity)) outcome = 'arrived';
         else if (!r.truncated) outcome = 'never'; // the route ended without reaching it
         else if (maxFrames >= cap) outcome = 'limit';
-        else if (transitionSeconds + Math.min(cap, 2 * maxFrames) / rate > t.maxSeconds) outcome = 'budget';
+        else if (transitionSeconds + Math.min(cap, 2 * maxFrames) / rate > transBudget) outcome = 'budget';
         else { maxFrames = Math.min(cap, 2 * maxFrames); continue; }
         break;
       }
@@ -486,7 +499,7 @@ export async function checkAdaptive(input, options = {}) {
       find('fail', 'transition', `${pathName(p)}: the render failed: ${e.message}`, row);
       continue;
     }
-    if (outcome === 'budget') stopped = `audio budget (--max-seconds ${t.maxSeconds})`;
+    if (outcome === 'budget') stopped = budgetReason;
     if (outcome !== 'arrived' && outcome !== 'never') {
       const reason = outcome === 'limit' ? `did not arrive within ${round(cap / rate, 1)} s (${t.maxPassSeconds} s for each pass before it)` : outcome === 'budget' ? stopped : 'wall clock';
       transitions.push({ ...row, status: 'skipped', reason });
@@ -530,7 +543,7 @@ export async function checkAdaptive(input, options = {}) {
   for (const n of unreachable) find('fail', 'structure', `section "${n}": no transition into it reached it`, { section: n });
   const skipped = transitions.filter((x) => x.status === 'skipped');
   if (skipped.length) find('warn', 'transition', `${skipped.length} of ${transitions.length} transition paths were not checked (${[...new Set(skipped.map((x) => x.reason))].join('; ')}); they are listed under "not checked"`);
-  if (skippedCoverage) find('warn', 'coverage', `${skippedCoverage} section passes were not rendered (wall clock); they are listed under "not checked"`);
+  if (skippedCoverage) find('warn', 'coverage', `${skippedCoverage} section passes were not rendered (${[...new Set(coverage.filter((c) => c.status === 'skipped').map((c) => c.reason))].join('; ')}); they are listed under "not checked"`);
 
   const checked = coverage.filter((c) => c.status === 'checked' || c.status === 'partial').length + timing.filter((x) => x.measured).length + wraps.length +
     transitions.filter((x) => x.status === 'checked').length;
@@ -544,7 +557,8 @@ export async function checkAdaptive(input, options = {}) {
   }
   return {
     title, rate, thresholds: { silenceDb: t.silenceDb, jumpDb: t.jumpDb, seamMs: t.seamMs, clickMin: t.clickMin, clickRatio: t.clickRatio,
-      maxWait: t.maxWait, maxSeconds: t.maxSeconds, maxWallSeconds: t.maxWallSeconds, maxPassSeconds: t.maxPassSeconds },
+      maxWait: t.maxWait, maxSeconds: t.maxSeconds, maxWallSeconds: t.maxWallSeconds, maxPassSeconds: t.maxPassSeconds,
+      ...(t.maxTotalSeconds === null ? {} : { maxTotalSeconds: t.maxTotalSeconds }) },
     module: { orders: shape.orders, channels: shape.channels, songData: !!songData },
     manifest: { sections: manifest.sections, layers: layers.map((l) => ({ name: l.name, channels: l.channels, above: l.above ?? 0 })), loop: manifest.loop ?? null },
     start, levels: levelsList, bridges, bridgeRule: BRIDGE_RULE,
@@ -711,6 +725,7 @@ const USAGE = `Usage: node tools/adaptive-check.js <song.json | module.it [manif
   --via <section>     also route transitions through this section (repeatable)
   --max-seconds <s>   audio rendered for transitions before the rest are skipped (default ${DEFAULTS.maxSeconds})
   --max-wall <s>      wall clock for the whole check (default ${DEFAULTS.maxWallSeconds})
+  --max-total-seconds <s>  all audio rendered, section passes and transitions included (default: no limit)
   --silence-db <dB>   RMS below this is silent (default ${DEFAULTS.silenceDb})
   --jump-db <dB>      flag a level change across a seam beyond this (default ${DEFAULTS.jumpDb})
   --click <amount>    the smallest seam discontinuity flagged as a click (default ${DEFAULTS.clickMin})
@@ -733,7 +748,7 @@ const number = (v, name) => {
 async function main() {
   const args = process.argv.slice(2).map((a, i, all) => (a === '--json' && (i === all.length - 1 || all[i + 1].startsWith('--')) ? '--json=-' : a));
   const { values: v, positionals } = parseCli(USAGE, {
-    'max-wait': { type: 'string' }, via: { type: 'string', multiple: true }, 'max-seconds': { type: 'string' }, 'max-wall': { type: 'string' },
+    'max-wait': { type: 'string' }, via: { type: 'string', multiple: true }, 'max-seconds': { type: 'string' }, 'max-wall': { type: 'string' }, 'max-total-seconds': { type: 'string' },
     'silence-db': { type: 'string' }, 'jump-db': { type: 'string' }, click: { type: 'string' }, json: { type: 'string' }, strict: { type: 'boolean' },
     runtime: { type: 'string' }, fps: { type: 'string' },
     help: { type: 'boolean', short: 'h' } }, args, 2);
@@ -749,7 +764,7 @@ async function main() {
   const jsonOut = v.json === undefined ? null : v.json;
   const options = {
     maxWait: number(v['max-wait'], '--max-wait') ?? null, via: v.via ?? [], maxSeconds: number(v['max-seconds'], '--max-seconds'),
-    maxWallSeconds: number(v['max-wall'], '--max-wall'), silenceDb: number(v['silence-db'], '--silence-db'),
+    maxWallSeconds: number(v['max-wall'], '--max-wall'), maxTotalSeconds: number(v['max-total-seconds'], '--max-total-seconds') ?? null, silenceDb: number(v['silence-db'], '--silence-db'),
     jumpDb: number(v['jump-db'], '--jump-db'), clickMin: number(v.click, '--click'), runtime: v.runtime, fps,
   };
 

@@ -26,6 +26,7 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 - `cozy-adaptive-check`: plays an adaptive song as a game would: every section and intensity level, the wait for a section change, transitions
 - `cozy-sound-library`: instrument presets and auditions
 - `cozy-hosted-build`: a bounded build of an untrusted song, as the hosted studio builds it
+- `cozy-mcp`: a Model Context Protocol server that gives an AI assistant these tools, the format guide and the examples, inside one project directory
 
 ## Source
 
