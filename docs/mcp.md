@@ -1,0 +1,173 @@
+# The MCP server (`cozy-mcp`)
+
+`cozy-mcp` (`tools/mcp-server.js`) gives an AI assistant the cozy-tracker tools through the
+[Model Context Protocol](https://modelcontextprotocol.io/). The assistant can validate, lint,
+build, render and measure songs, check adaptive songs, compare versions and loudness, browse
+the sound library, and read the format guide and examples. Everything happens inside one
+directory, the workspace. The server has no npm dependencies, opens no network connection and
+listens on no port: it speaks JSON-RPC on its stdin and stdout.
+
+Nothing here plays audio aloud. Every result that describes audio is a measurement from a render
+and says so. Lint results and levels do not establish musical quality, and the server cannot
+record that a person listened: only a person who heard a build records a verdict, with
+[`cozy-listen record`](listening.md).
+
+## Running it
+
+By hand, from a checkout or an installed package:
+
+```sh
+node tools/mcp-server.js --root path/to/your/project      # from a checkout
+npx cozy-mcp --root .                                     # from a project that installed the package
+```
+
+Once the package is on the npm registry, `npx -p cozy-tracker cozy-mcp --root .` will start it
+without installing it first. **That is not available yet**: install the package from GitHub
+(README, "Install without cloning") and use one of the lines above.
+
+A client starts the server as a child process. Most clients take a command, its arguments and a
+working directory, often in an `mcpServers` object like this (where the file lives and what
+else it may hold depends on the client: check its documentation):
+
+```json
+{
+  "mcpServers": {
+    "cozy-tracker": {
+      "command": "node",
+      "args": ["/absolute/path/to/cozy-tracker/tools/mcp-server.js", "--root", "/absolute/path/to/your/project"]
+    }
+  }
+}
+```
+
+Options:
+
+| Option | Default | |
+|---|---|---|
+| `--root <dir>` | the working directory | The workspace. |
+| `--timeout <seconds>` | 120 | The wall clock of one tool call. |
+| `--max-render-seconds <s>` | 600 | Audio rendered by `render_song` and `check_adaptive`. |
+
+The server logs to stderr. It exits when its stdin closes, stopping the calls in progress.
+
+## Protocol
+
+The server implements the MCP revision **2026-07-28** and, for clients that still open a session
+with `initialize`, the legacy revisions **2025-11-25** and **2025-06-18**. The 2026-07-28
+specification allows such a dual-era server:
+
+- A request that carries `_meta["io.modelcontextprotocol/protocolVersion"]` is served by
+  2026-07-28: no handshake, `server/discover`, `resultType` on every result, `ttlMs` and
+  `cacheScope` on the cacheable ones, and the server's identity in
+  `_meta["io.modelcontextprotocol/serverInfo"]`. Any other version there is answered with
+  -32022 (unsupported protocol version) and the list of supported versions. A missing
+  `_meta["io.modelcontextprotocol/clientCapabilities"]` is -32602.
+- An `initialize` request starts a legacy session for the process. The server answers with the
+  client's version when it is 2025-11-25 or 2025-06-18, and with 2025-11-25 otherwise (an older
+  or a newer request alike); the client decides whether to go on. `ping` and
+  `notifications/initialized` work as those revisions define them.
+- A request that is neither (no `initialize` yet, no per-request version) is refused with -32602,
+  except `ping`. Unknown methods get -32601, malformed JSON -32700, and a JSON-RPC batch, a
+  null or fractional `id` or a wrong `jsonrpc` -32600: neither revision has batches.
+
+Implemented: `server/discover`, `initialize`, `ping` (legacy), `tools/list`, `tools/call`
+(input and output schemas, structured results also serialized as text, annotations),
+`resources/list`, `resources/read`, `resources/templates/list` (empty), `prompts/list`,
+`prompts/get`, progress notifications for a call that sends a `progressToken`, and
+`notifications/cancelled`, which stops the call's child process and suppresses its response.
+
+Left out: `subscriptions/listen` and the list-changed and resource-updated notifications (the
+lists never change while the server runs), logging (deprecated in 2026-07-28; the server logs to
+stderr), completions, the tasks extension, multi round-trip requests (`input_required`) and the
+client features they replace (sampling, elicitation, roots), icons, and pagination (every list
+comes whole; a `cursor` is refused as invalid). There is no HTTP transport yet;
+`tools/mcp-core.js` is the transport-independent handler one would call.
+
+Errors in a tool's own work (a refused path, an invalid song, a failed build, arguments that do
+not fit the tool's schema, a timeout) come back as a tool result with `isError: true` and the
+message, so the model can read it and try again. An unknown tool name or a `tools/call` without
+a name or with non-object arguments is a protocol error (-32602), as the specification asks.
+
+## Tools
+
+| Tool | What it does | Writes |
+|---|---|---|
+| `validate_song` | Format errors by path, for a song file or a song passed inline. | no |
+| `read_song` | A song file's JSON, for an assistant without file tools. | no |
+| `lint_song` | The linter's warnings, notes and the simulation's limitations, as data. | no |
+| `save_song` | Validate a song and write it; refuses an invalid song, an existing file without `overwrite: true`, and a song that has a generator beside it. | yes |
+| `build_song` | Compile to `it` (with the adaptive manifest), `mod` (then mod-check), `sid` or `midi`; the files written and the converter's report. | yes |
+| `render_song` | Duration, peak, RMS, clipped samples, integrated loudness, true peak of a song (compiled in memory) or a module; `solo`, `mute`, and a WAV on request. | only the WAV |
+| `analyze_module` | A module's structure and statistics, or one decoded pattern grid. | no |
+| `check_adaptive` | The adaptive check: sections, layers, waits, seams, transitions; `runtime: "godot"`, `fps`, `max_wait`, `via`. | only a large report |
+| `diff_songs` | What changed musically between two songs, summary and structure. | no |
+| `compare_loudness` | The loudness table of a set of cues, against their median or a target. | no |
+| `list_presets` | The sound library by family, with mode, range and description. | no |
+| `describe_preset` | One preset: range, articulation, parameters, a sample definition. | no |
+| `listening_status` | Whether a person has heard each song's current build. Recording a verdict or preparing a review is not offered. | no |
+| `import_module` | An `.it` module back to song JSON (and WAV samples), with what did not carry over. | yes |
+
+Every tool has a JSON Schema for its arguments and its structured result, and annotations:
+`readOnlyHint` for the tools that only read, `destructiveHint` for `save_song` and
+`import_module` (they can replace a file when asked to), and `openWorldHint: false` for all.
+A result over the inline limit is written whole to `build/mcp/<tool>-<time>.json` in the
+workspace; the call returns it with long lists cut, `truncated: true` and `fullReport` naming
+the file.
+
+## Resources and prompts
+
+| URI | |
+|---|---|
+| `cozy://guide/format` | The song format: the part of [AGENTS.md](../AGENTS.md) from "Song format" to "Other targets", with the command-to-tool names. |
+| `cozy://docs/composing` | [composing.md](composing.md) |
+| `cozy://docs/sound-library` | [sound-library.md](sound-library.md) |
+| `cozy://docs/adaptive-check` | [adaptive-check.md](adaptive-check.md) |
+| `cozy://schema/song`, `cozy://schema/manifest` | The JSON Schemas ([schema.md](schema.md)). |
+| `cozy://examples/lantern-walk/song`, `.../generator` | The worked example song and its generator. |
+| `cozy://examples/lib` | `songs/lib.js`, the generator helpers. |
+| `cozy://examples/adaptive-starter/song`, `.../generator` | The adaptive starter's song and generator. |
+
+Resources are read from the package and never written.
+
+`compose_song` (arguments `brief`, `style`, `length`, `adaptive`, `format`, `path`) and
+`revise_song` (`path`, `change`) return the format guide (and for composing, the composing guide)
+as embedded resources, followed by the loop from AGENTS.md and the composing guide: plan, write,
+`validate_song`, `lint_song`, `build_song`, `render_song`, `check_adaptive` for an adaptive song,
+`diff_songs` after a revision, and `listening_status`, reporting that nobody has listened.
+
+## The workspace and its limits
+
+Every path a tool takes is relative to the workspace. An absolute path is refused, and so is a
+path that leaves the workspace with `..` or through a symlink: the deepest existing part of the
+path is resolved with `realpath` and must stay inside the workspace's own real path. A dangling
+symlink on the way is refused. A song's `file` samples are checked the same way, since the tools
+read them relative to the workspace. Tools write only under the workspace, never over one of
+their inputs (the same check the commands use), and list every file they wrote.
+
+| Limit | Value |
+|---|---|
+| One JSON-RPC message | 8 MiB |
+| A song passed inline | 2,000,000 bytes of JSON (the hosted policy's `maxJsonBytes`) |
+| A file a tool reads | 32 MiB |
+| Wall clock of one call | 120 s (`--timeout`) |
+| Audio rendered by one call | 600 s (`--max-render-seconds`) |
+| A structured result returned inline | 48 KiB; larger ones go to a file |
+| Output of a child process | 32 MiB |
+| Tool calls running at once | 4; more are refused, not queued |
+| Paths in one call | 32 |
+
+Cheap pure work (validating, the preset catalog) runs in the server. Everything that compiles,
+renders or reads a module runs as a child process of the package's own commands (`json2it.js`,
+`lint.js --json`, `analyze.js`, `adaptive-check.js --json -`, `song-diff.js --json`,
+`loudness.js --json`, `listen.js status --json`, `it2json.js`, `mod-check.js`) or of
+`tools/mcp-worker.js` (the render), in the workspace, with the call's wall clock: a timeout or a
+cancellation kills it, the server keeps answering, and the child's output never reaches the
+server's stdout.
+
+## Tests
+
+`tests/mcp-server.test.js` starts the server in a temporary workspace and speaks to it over
+stdio: the lifecycle and version negotiation in both eras, every tool on a song composed in the
+test, the workspace rules, the bounds, resources and prompts, and that stdout carries only
+protocol messages. It also calls the core handler without a process.
+`tests/package-install.test.js` starts `cozy-mcp` from an installed package.

@@ -59,8 +59,8 @@ npm install github:gandtr/cozy-tracker      # or into one project; run them with
 Each `node tools/<tool>.js` in this README is also a command named `cozy-<tool>`:
 `cozy-json2it`, `cozy-it2json`, `cozy-json2mod`, `cozy-mod-check`, `cozy-json2sid`,
 `cozy-json2midi`, `cozy-lint`, `cozy-render`, `cozy-analyze`, `cozy-adaptive-check`,
-`cozy-loudness`, `cozy-sound-library`, plus `cozy-diff` (`tools/song-diff.js`) and
-`cozy-hosted-build` (`tools/hosted-build-cli.js`). The browser and Godot runtimes are in the
+`cozy-loudness`, `cozy-sound-library`, plus `cozy-diff` (`tools/song-diff.js`),
+`cozy-hosted-build` (`tools/hosted-build-cli.js`) and `cozy-mcp` (`tools/mcp-server.js`). The browser and Godot runtimes are in the
 package too (`import { CozyAdaptive } from 'cozy-tracker/adaptive'`). The prebuilt demos are not:
 a page that embeds `cozy-tracker/jukebox` passes its own playlist,
 `mountJukebox(el, { base: 'music/', tracks: [{ file: 'theme.it', title: 'Theme' }] })`.
@@ -70,6 +70,14 @@ samples, resolve against the working directory, and default outputs go under `./
 The package's own files (the SID driver, the players, the presets) are read from wherever it is
 installed, and nothing is ever written into it. Run from the repository root, as everywhere else
 in this README, the working directory is the repository.
+
+### From an AI assistant (MCP)
+
+`cozy-mcp` (`tools/mcp-server.js`) is a Model Context Protocol server over stdio: an assistant
+that speaks MCP can validate, lint, build, render and measure songs, check adaptive songs and
+read the format guide, inside one project directory. Start it with
+`node tools/mcp-server.js --root <project>`; [docs/mcp.md](docs/mcp.md) lists the tools, the
+workspace rules and limits, and the protocol revisions it implements.
 
 ## The workflow
 
@@ -389,6 +397,7 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
 - `tools/` — `json2it.js` (compiler), `it2json.js` (IT back to JSON), `json2mod.js` and
   `mod-check.js` (Amiga), `json2sid.js` (C64), `json2midi.js`, `lint.js`, `render.js`,
   `analyze.js`, `loudness.js`, `song-diff.js`, `listen.js`, `adaptive-check.js`, `merge.js`, `schema.js`,
+  `mcp-server.js` (the MCP server, with `mcp-core.js` and the other `mcp-*.js`),
   `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
   library), `hosted/` (bounded builds), `serve.py` (dev server)
 - `schema/` — JSON Schemas for songs and adaptive manifests
@@ -405,7 +414,7 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
   [adaptive-check.md](docs/adaptive-check.md) (checking an adaptive song),
   [schema.md](docs/schema.md) (the schemas), [loudness.md](docs/loudness.md),
   [song-diff.md](docs/song-diff.md), [listening.md](docs/listening.md),
-  [lint-instruments.md](docs/lint-instruments.md)
+  [lint-instruments.md](docs/lint-instruments.md), [mcp.md](docs/mcp.md)
 - `vendor/` — itwriter and the cRSID source
 - `tests/` — `npm test` (Node's test runner; nothing is played aloud)
 - `build/` — generated files (not in git)
