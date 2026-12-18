@@ -22,6 +22,7 @@
 // reaches the editor. The compiler's sample budget (PUBLIC_MAX_SAMPLE_BYTES16, 16-bit PCM) is
 // checked from the headers too, though the JSON limit binds first.
 import { itLayout, convertIt } from '../tools/it2json-core.js';
+import { moduleKind } from './module-kind.js';
 
 /** Bytes of saved song JSON per sample value: the estimate, and the least a value takes. */
 export const VALUE_BYTES_ESTIMATE = 14;
@@ -34,22 +35,9 @@ export const CONVERT_TIMEOUT_MS = 30_000;
 export const MAX_REPORT_ITEMS = 200;
 
 const mib = (bytes) => +(bytes / (1024 * 1024)).toFixed(2);
-const text = (bytes, at, n) => String.fromCharCode(...bytes.subarray(at, at + n));
 
-/**
- * The module's format from its first bytes (the name only breaks a tie): 'it', 'xm', 's3m',
- * 'sid', 'mod' or 'unknown', and its name for people.
- */
-export function moduleKind(buf, name = '') {
-  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  if (text(bytes, 0, 4) === 'IMPM') return { kind: 'it', label: 'Impulse Tracker (.it)' };
-  if (/^[PR]SID$/.test(text(bytes, 0, 4)) || /\.sid$/i.test(name)) return { kind: 'sid', label: 'C64 SID (.sid)' };
-  if (text(bytes, 0, 17) === 'Extended Module: ') return { kind: 'xm', label: 'FastTracker II (.xm)' };
-  if (text(bytes, 0x2C, 4) === 'SCRM') return { kind: 's3m', label: 'Scream Tracker 3 (.s3m)' };
-  if (/^(?:M\.K\.|M!K!|FLT[48]|\d\dCH|\dCHN)$/.test(text(bytes, 1080, 4)) || /\.mod$/i.test(name)) return { kind: 'mod', label: 'ProTracker (.mod)' };
-  if (/\.it$/i.test(name)) return { kind: 'it', label: 'Impulse Tracker (.it)' }; // refused by the converter with the reason
-  return { kind: 'unknown', label: 'a format the converter does not read' };
-}
+/** moduleKind lives in ./module-kind.js (the embed player and the share tool use it too); re-exported here. */
+export { moduleKind };
 
 /**
  * Whether an IT module may convert to a song the page can save and reopen. limits: { jsonLimit,

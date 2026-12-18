@@ -42,6 +42,7 @@ import { gridFromSong, updateGridCell } from './pattern-grid.js';
 import { createPreviewCompiler } from './preview-client.js';
 import { prgFromPsid, PUBLIC_MAX_SAMPLE_BYTES16, estimateSeconds } from './compile.js';
 import { moduleKind, planItEdit, createModuleConverter, reportLines } from './module-edit.js';
+import { sidFile } from './module-kind.js';
 import { unpackPattern, noteName, volName } from '../tools/it2json-core.js';
 import { readWav, readWavHeader } from '../tools/wav.js';
 import { MAX_SONG_JSON_BYTES } from './read-bounded.js';
@@ -315,14 +316,6 @@ export function checkRoom(json, def, limit = MAX_SONG_JSON_BYTES) {
 }
 const tooLong = (seconds, limit, fitSeconds = 0) => new Error(`too long to keep in the song (${+seconds.toFixed(1)} s of audio): ` +
   `saved, the song would be over the ${mib(limit)} MiB a song file can have` + (fitSeconds > 0 ? `; about ${fitSeconds} s of it would fit` : ''));
-
-// A PSID file that is not one of ours: no patterns to show, so no position either.
-function sidFile(buf) {
-  const psid = new Uint8Array(buf.slice(0));
-  const text = (at) => latin1(psid.slice(at, at + 32)).replace(/\0.*$/s, '');
-  const tracker = ['PSID', text(0x36), text(0x56)].filter(Boolean).join(' · ');
-  return { psid, org: null, meta: { title: text(0x16), tracker, totalPatterns: 0, totalOrders: 0, song: { channels: [], patterns: [], orders: [] } } };
-}
 
 const CSS = `
 .ct { --panel: #151821; --panel2: #1b1f2b; --text: #d7dae0; --dim: #6b7280; --accent: #4fc1ff; --edit: #e0a458;
