@@ -213,7 +213,7 @@ export async function startPreview({ root, port = 0, song = null, limits = PREVI
     const segs = segments(p);
     if (segs.some((s) => s === '' || s.startsWith('.'))) throw new HttpError(404, 'not found');
     const key = '/' + segs.join('/');
-    const abs = pkg.get(key);
+    const abs = key.startsWith('/sid/') ? undefined : pkg.get(key); // the SID driver is fetched under /project/sid/ only
     if (!abs) throw new HttpError(404, 'not found');
     if (key === '/' + PAGE) return trackerPage(req, res);
     return sendFile(req, res, abs, mimeOf(abs));
