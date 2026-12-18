@@ -48,7 +48,11 @@ const CHECKS = [
 ];
 for (const [name] of CHECKS) diag.checks.set(name, { status: 'not run', detail: '' });
 
-const errText = (e) => (e && (e.name || e.message) ? `${e.name ?? 'Error'}: ${e.message ?? ''}`.trim() : String(e));
+/** An error as one line of text, long URLs (a data: URL can be megabytes) cut. */
+const errText = (e) => {
+  const t = e && (e.name || e.message) ? `${e.name ?? 'Error'}: ${e.message ?? ''}`.trim() : String(e);
+  return t.replace(/(data:[\w/+.-]+;base64,)[A-Za-z0-9+/=]{40,}/g, '$1…').slice(0, 600);
+};
 function check(name, status, detail = '') {
   diag.checks.set(name, { status, detail: String(detail) });
   scheduleDiag();
@@ -622,8 +626,9 @@ function stopPlayback() {
   if (player.mode === 'worklet' && player.node) player.node.port.postMessage({ cmd: 'stop' });
   if (player.source) { try { player.source.stop(); } catch { /* not started */ } player.source = null; }
   if (player.audio) player.audio.pause();
+  const was = player.playing;
   player.playing = false;
-  if (document.getElementById('play')) setPlayState();
+  if (document.getElementById('play')) { setPlayState(); if (was) setStatus('Stopped.'); }
 }
 
 async function jumpTo(order) {

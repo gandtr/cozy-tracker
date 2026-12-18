@@ -34,11 +34,11 @@ input[type="range"] { width: 110px; accent-color: var(--accent); }
 #orders { display: flex; flex-wrap: wrap; gap: 3px; margin: 6px 0; max-height: 64px; overflow-y: auto; padding: 2px; }
 .order { font-family: var(--mono); font-size: 11px; padding: 1px 5px; min-width: 3.2ch; }
 .order.now { background: var(--now); border-color: var(--accent); }
-#grid { font-family: var(--mono); font-size: 11.5px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+#grid { position: relative; font-family: var(--mono); font-size: 11.5px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 #grid:focus-visible { outline-offset: 0; }
-#grid table { border-collapse: collapse; white-space: pre; }
+#grid table { border-collapse: separate; border-spacing: 0; white-space: pre; }
 #grid th, #grid td { padding: 0 6px; text-align: left; font-weight: normal; }
-#grid thead th { position: sticky; top: 0; background: var(--bg2); color: var(--fg2); border-bottom: 1px solid var(--line); font-family: var(--sans); font-size: 11px; }
+#grid thead th { position: sticky; top: 0; z-index: 1; background: var(--bg2); color: var(--fg2); border-bottom: 1px solid var(--line); font-family: var(--sans); font-size: 11px; }
 #grid tbody th { color: var(--fg2); border-right: 1px solid var(--line); }
 #grid td.empty { color: var(--fg2); opacity: 0.55; }
 #grid tr.now td, #grid tr.now th { background: var(--now); }

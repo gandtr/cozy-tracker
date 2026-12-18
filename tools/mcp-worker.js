@@ -167,11 +167,15 @@ function metadata(lib, mod, key) {
   return s;
 }
 
-/** A tracker cell, fixed width: note, instrument, volume column, effect ("C-5 01 v40 J37", "... .. ... ..."). */
+/** A tracker cell, fixed width: note, instrument, volume column, effect ("C-5 01 v40 J37", "... .. ... ..."); the
+ * note, instrument and effect as libopenmpt formats them (instrument and effect parameter in hex). */
 function cell(lib, mod, p, r, c) {
   const part = (cmd) => cstr(lib, lib._openmpt_module_format_pattern_row_channel_command(mod, p, r, c, cmd)).trim();
   const pad = (text, width) => (text && !/^\.+$/.test(text) ? text.padEnd(width) : '.'.repeat(width));
-  return [pad(part(0), 3), pad(part(1), 2), pad(part(2) + part(4), 3), pad(part(3) + part(5), 3)].join(' ');
+  // The volume column in decimal, as the song JSON writes it (v40) and trackers show it; libopenmpt formats it in hex.
+  const volFx = part(2);
+  const vol = volFx && !/^\.+$/.test(volFx) ? volFx + String(lib._openmpt_module_get_pattern_row_channel_command(mod, p, r, c, 4)).padStart(2, '0') : '';
+  return [pad(part(0), 3), pad(part(1), 2), pad(vol, 3), pad(part(3) + part(5), 3)].join(' ');
 }
 
 async function player(job) {

@@ -1,0 +1,490 @@
+// MCP Apps (tools/mcp-app.js, player/mcp-app/, tools/mcp-app-host.js): the player panel prototype.
+//
+// Covers the negotiation in both protocol eras and the unchanged server without it; the ui://
+// resource (listed, readable, self-contained, its worklet bundle evaluated headlessly and playing
+// frames); open_player on a song and a module, its refusals and its size bound; the chunks and
+// their reassembly; the pattern parts; the view's protocol code (bridge.js) driven with fake
+// postMessage traffic; and the local test host's endpoints. No browser: nobody listens here.
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { validate } from './json-schema-lite.js';
+import { createSession, handleMessage, MODERN_VERSION } from '../tools/mcp-core.js';
+import { TOOLS } from '../tools/mcp-tools.js';
+import { APP_TOOLS, UI_EXTENSION, UI_MIME, PLAYER_URI, CHUNK_BYTES, PCM_FORMAT, playerHtml, workletBundle, uiSupported } from '../tools/mcp-app.js';
+import { LIMITS } from '../tools/mcp-workspace.js';
+import { createBridge, structuredOf, fetchChunks, positionAt, frameOfOrder, UI_PROTOCOL_VERSION } from '../player/mcp-app/bridge.js';
+import { compileSong } from '../tools/listen-core.js';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const UI_CAPS = { extensions: { [UI_EXTENSION]: { mimeTypes: [UI_MIME] } } };
+const LEGACY_INIT = (capabilities) => ({ protocolVersion: '2025-11-25', capabilities, clientInfo: { name: 'test', version: '0' } });
+const modernMeta = (caps) => ({ 'io.modelcontextprotocol/protocolVersion': MODERN_VERSION, 'io.modelcontextprotocol/clientCapabilities': caps });
+const APP_NAMES = ['open_player', 'player_chunk', 'player_pattern'];
+
+let tmp, ws, nextId = 1;
+
+/** A session in the workspace, initialized (legacy) with `caps`, or modern when `modern`. */
+async function client(caps, { modern = false, limits = {} } = {}) {
+  const session = createSession({ root: ws, limits });
+  const rq = async (method, params = {}) => {
+    const m = await handleMessage({ jsonrpc: '2.0', id: nextId++, method, params: modern ? { ...params, _meta: modernMeta(caps) } : params }, session);
+    return m;
+  };
+  if (!modern) {
+    const init = await rq('initialize', LEGACY_INIT(caps));
+    assert.ok(init.result, JSON.stringify(init.error));
+    return { session, rq, init: init.result };
+  }
+  return { session, rq };
+}
+const call = async (c, name, args) => {
+  const r = await c.rq('tools/call', { name, arguments: args });
+  assert.ok(r.result, `${name}: ${JSON.stringify(r.error)}`);
+  return r.result;
+};
+const ok = (r) => { assert.ok(!r.isError, r.content?.[0]?.text); return r.structuredContent; };
+
+before(() => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-mcp-app-')));
+  ws = path.join(tmp, 'ws');
+  fs.mkdirSync(path.join(ws, 'songs'), { recursive: true });
+  fs.mkdirSync(path.join(ws, 'build'));
+  fs.mkdirSync(path.join(tmp, 'outside'));
+  fs.copyFileSync(path.join(ROOT, 'songs/lantern_walk.json'), path.join(ws, 'songs/lantern.json'));
+  fs.copyFileSync(path.join(ROOT, 'tests/fixtures/sid_hedgerow_reel.json'), path.join(ws, 'songs/sid.json'));
+  fs.copyFileSync(path.join(ROOT, 'songs/lantern_walk.json'), path.join(tmp, 'outside/secret.json'));
+  fs.symlinkSync(path.join(tmp, 'outside'), path.join(ws, 'link'));
+  fs.writeFileSync(path.join(ws, 'notes.txt'), 'not a song');
+  execFileSync(process.execPath, [path.join(ROOT, 'tools/json2it.js'), path.join(ws, 'songs/lantern.json'), path.join(ws, 'build/lantern.it')], { stdio: 'pipe' });
+  // A wide, long pattern: its grid comes in parts.
+  const channels = Array.from({ length: 40 }, (_, c) => Object.fromEntries(Array.from({ length: 200 }, (_, r) => [r, { note: 'C-5', instrument: 0, vol: 'v20', fx: 'J37' }])));
+  fs.writeFileSync(path.join(ws, 'songs/wide.json'), JSON.stringify({ title: 'wide', bpm: 125, ticks: 6, samples: [{ name: 'sq', synth: { wave: 'square', volume: 10 } }],
+    patterns: [{ rows: 200, channels }], order: [0] }));
+});
+after(() => { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); });
+
+// ---- negotiation ------------------------------------------------------------------------------
+
+describe('negotiation', () => {
+  test('uiSupported: the extension with the HTML profile, nothing else', () => {
+    assert.equal(uiSupported(UI_CAPS), true);
+    assert.equal(uiSupported({}), false);
+    assert.equal(uiSupported(undefined), false);
+    assert.equal(uiSupported({ extensions: { [UI_EXTENSION]: {} } }), false, 'mimeTypes is required');
+    assert.equal(uiSupported({ extensions: { [UI_EXTENSION]: { mimeTypes: ['text/html'] } } }), false);
+    assert.equal(uiSupported({ extensions: { 'io.example/other': { mimeTypes: [UI_MIME] } } }), false);
+  });
+
+  test('a legacy client without the extension sees exactly the server it saw before', async () => {
+    const c = await client({});
+    assert.deepEqual(Object.keys(c.init.capabilities).sort(), ['prompts', 'resources', 'tools']);
+    const tools = (await c.rq('tools/list')).result.tools;
+    assert.deepEqual(tools.map((t) => t.name), TOOLS.map((t) => t.name));
+    assert.ok(tools.every((t) => t._meta === undefined));
+    const resources = (await c.rq('resources/list')).result.resources;
+    assert.ok(!resources.some((r) => r.uri.startsWith('ui://')));
+    assert.equal((await c.rq('resources/read', { uri: PLAYER_URI })).error.code, -32002);
+    for (const name of APP_NAMES) assert.equal((await c.rq('tools/call', { name, arguments: { path: 'songs/lantern.json' } })).error.code, -32602, name);
+  });
+
+  test('a legacy client with the extension gets it in capabilities, the tools linked to the resource, and the resource', async () => {
+    const c = await client(UI_CAPS);
+    assert.deepEqual(c.init.capabilities.extensions, { [UI_EXTENSION]: {} });
+    const tools = (await c.rq('tools/list')).result.tools;
+    assert.deepEqual(tools.map((t) => t.name), [...TOOLS.map((t) => t.name), ...APP_NAMES]);
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    for (const name of APP_NAMES) {
+      assert.equal(byName[name]._meta.ui.resourceUri, PLAYER_URI, name);
+      assert.equal(byName[name]._meta['ui/resourceUri'], PLAYER_URI, `${name}: the deprecated key too`);
+      assert.equal(byName[name].annotations.readOnlyHint, true);
+    }
+    assert.deepEqual(byName.open_player._meta.ui.visibility, ['model', 'app']);
+    assert.deepEqual(byName.player_chunk._meta.ui.visibility, ['app']);
+    assert.deepEqual(byName.player_pattern._meta.ui.visibility, ['app']);
+    assert.ok(TOOLS.every((t) => byName[t.name]._meta === undefined), 'the ordinary tools are unchanged');
+    const res = (await c.rq('resources/list')).result.resources.find((r) => r.uri === PLAYER_URI);
+    assert.equal(res.mimeType, UI_MIME);
+    assert.equal(res.size, Buffer.byteLength(playerHtml()));
+    assert.equal(res._meta.ui.prefersBorder, true);
+    const read = (await c.rq('resources/read', { uri: PLAYER_URI })).result.contents[0];
+    assert.equal(read.mimeType, UI_MIME);
+    assert.deepEqual(read._meta, res._meta);
+    assert.match(read.text, /^<!DOCTYPE html>/);
+  });
+
+  test('2026-07-28: per-request capabilities decide; results that depend on them are private', async () => {
+    const plain = await client({}, { modern: true });
+    const d0 = (await plain.rq('server/discover')).result;
+    assert.equal(d0.capabilities.extensions, undefined);
+    assert.equal(d0.cacheScope, 'public');
+    const l0 = (await plain.rq('tools/list')).result;
+    assert.equal(l0.cacheScope, 'public');
+    assert.ok(!l0.tools.some((t) => APP_NAMES.includes(t.name)));
+    assert.equal((await plain.rq('resources/read', { uri: PLAYER_URI })).error.code, -32602);
+
+    const ui = await client(UI_CAPS, { modern: true });
+    const d1 = (await ui.rq('server/discover')).result;
+    assert.deepEqual(d1.capabilities.extensions, { [UI_EXTENSION]: {} });
+    assert.equal(d1.cacheScope, 'private');
+    const l1 = (await ui.rq('tools/list')).result;
+    assert.equal(l1.cacheScope, 'private');
+    assert.deepEqual(l1.tools.slice(-3).map((t) => t.name), APP_NAMES);
+    const r1 = (await ui.rq('resources/read', { uri: PLAYER_URI })).result;
+    assert.equal(r1.resultType, 'complete');
+    assert.equal(r1.cacheScope, 'private');
+    const guide = (await ui.rq('resources/read', { uri: 'cozy://guide/format' })).result;
+    assert.equal(guide.cacheScope, 'public', 'a resource that does not depend on the capabilities stays public');
+    const op = (await ui.rq('tools/call', { name: 'open_player', arguments: { path: 'songs/lantern.json' } })).result;
+    assert.equal(op.resultType, 'complete');
+    assert.ok(!op.isError, op.content[0].text);
+  });
+});
+
+// ---- the resource -------------------------------------------------------------------------------
+
+describe('the ui:// resource', () => {
+  test('self-contained: nothing it names would be fetched, and its size', () => {
+    const html = playerHtml();
+    for (const m of html.matchAll(/\b(?:src|href|action|poster|srcset)\s*=\s*["']?([^"'\s>]+)/gi))
+      assert.doesNotMatch(m[1], /^(?:https?:)?\/\//i, `an external URL: ${m[0]}`);
+    assert.doesNotMatch(html, /<link\b/i, 'no <link>');
+    assert.doesNotMatch(html, /@import\b/i);
+    assert.doesNotMatch(html, /url\(\s*["']?(?:https?:)?\/\//i);
+    assert.doesNotMatch(html, /<(?:iframe|object|embed|base)\b/i);
+    // The view's own code names no http(s) URL at all; the licence texts (shown, not fetched) do.
+    const own = ['player/mcp-app/bridge.js', 'player/mcp-app/view.js', 'player/mcp-app/view.css', 'player/mcp-app/view.template.html']
+      .map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\/\*\*[\s\S]*?\*\/|^\s*\/\/.*$|^ \* .*$/gm, ''));
+    for (const text of own) assert.doesNotMatch(text, /https?:\/\//);
+    // The specification sets no size limit for a UI resource; this keeps the prototype in check.
+    assert.ok(Buffer.byteLength(html) < 1024 * 1024, `${Buffer.byteLength(html)} bytes`);
+    assert.ok(html.includes('BSD') && html.includes('chiptune3'), 'the licences are in the page');
+  });
+
+  test('the inline script parses as a module, and the worklet bundle inflates to the bundle', () => {
+    const html = playerHtml();
+    const script = html.slice(html.indexOf('<script type="module">') + 22, html.lastIndexOf('</script>'));
+    assert.doesNotMatch(script, /^\s*(?:import|export)\s/m, 'nothing left to import');
+    const file = path.join(tmp, 'view-script.mjs');
+    fs.writeFileSync(file, script);
+    const r = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const b64 = html.match(/<script type="text\/plain" id="cozy-worklet">([A-Za-z0-9+/=]+)<\/script>/)[1];
+    assert.equal(zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8'), workletBundle());
+  });
+
+  test('the worklet bundle runs headlessly: libopenmpt instantiates, a module plays, frames come out', async () => {
+    const registered = {};
+    class AudioWorkletProcessor {
+      constructor() {
+        const port = { posted: [], onmessage: null, postMessage(m) { port.posted.push(m); } };
+        this.port = port;
+      }
+    }
+    const context = vm.createContext({ AudioWorkletProcessor, registerProcessor: (name, cls) => { registered[name] = cls; }, sampleRate: 48000, console, WebAssembly });
+    // An AudioWorklet module is a module (libopenmpt reads import.meta.url); vm runs scripts, so that is given as a string.
+    vm.runInContext(workletBundle().replace(/import\.meta\.url/g, '"blob:test"'), context, { filename: 'cozy-worklet.js' });
+    assert.deepEqual(Object.keys(registered).sort(), ['cozy-libopenmpt-processor', 'libopenmpt-processor']);
+    const p = new registered['cozy-libopenmpt-processor']();
+    const bytes = compileSong(JSON.parse(fs.readFileSync(path.join(ws, 'songs/lantern.json'), 'utf8'))).bytes;
+    // Sent before libopenmpt is ready: queued, not lost.
+    p.port.onmessage({ data: { cmd: 'config', val: { repeatCount: 0, stereoSeparation: 100, interpolationFilter: 0 } } });
+    p.port.onmessage({ data: { cmd: 'play', val: bytes.slice().buffer } });
+    for (let i = 0; i < 200 && !p.port.posted.some((m) => m.cmd === 'cozy-ready'); i++) await new Promise((r) => setTimeout(r, 25));
+    const ready = p.port.posted.find((m) => m.cmd === 'cozy-ready');
+    assert.ok(ready, JSON.stringify(p.port.posted).slice(0, 300));
+    assert.match(String(ready.version), /^0\.8/);
+    const meta = p.port.posted.find((m) => m.cmd === 'meta');
+    assert.ok(meta && meta.meta.dur > 20, 'the queued play ran');
+    let peak = 0;
+    const L = new Float32Array(128), R = new Float32Array(128);
+    for (let i = 0; i < 400; i++) { p.process([], [[L, R]], {}); for (const v of L) peak = Math.max(peak, Math.abs(v)); }
+    const pos = p.port.posted.filter((m) => m.cmd === 'pos');
+    assert.equal(pos.length, 400);
+    assert.ok(pos.at(-1).pos > 1, `rendered ${pos.at(-1).pos} s`);
+    assert.ok(peak > 0.001, `frames are not silent (peak ${peak}); nobody listened to them`);
+  });
+});
+
+// ---- the tools ----------------------------------------------------------------------------------
+
+describe('open_player, player_chunk, player_pattern', () => {
+  let c, schemas;
+  before(async () => {
+    c = await client(UI_CAPS);
+    schemas = Object.fromEntries((await c.rq('tools/list')).result.tools.map((t) => [t.name, t.outputSchema]));
+  });
+  const callFits = async (name, args) => {
+    const r = await call(c, name, args);
+    if (!r.isError) {
+      assert.deepEqual(validate(schemas[name], r.structuredContent), [], `${name} fits its outputSchema`);
+      assert.ok(Buffer.byteLength(JSON.stringify(r.structuredContent)) <= LIMITS.maxInlineResultBytes);
+    }
+    return r;
+  };
+
+  test('open_player on a song: the summary for the model, the data for the view', async () => {
+    const r = await callFits('open_player', { path: 'songs/lantern.json' });
+    const s = ok(r);
+    assert.equal(r.content.length, 2, 'model-visible: text and the JSON text block, like every other tool');
+    assert.equal(s.kind, 'song');
+    assert.equal(s.title, 'Lantern Walk');
+    assert.equal(s.channels, 4);
+    assert.equal(s.channelNames.length, 4);
+    assert.equal(s.rows.length, s.patterns);
+    assert.ok(s.orders.length >= 1 && s.seconds > 20);
+    assert.equal(s.listened, false);
+    assert.equal(s.chunkBytes, CHUNK_BYTES);
+    assert.deepEqual({ ...s.pcm, maxSeconds: undefined }, { ...PCM_FORMAT, maxSeconds: undefined });
+    const text = r.content[0].text;
+    for (const word of ['4 channels', 'patterns', 'orders', 'player', 'not heard anything', 'nobody listened']) assert.ok(text.includes(word), word);
+  });
+
+  test('open_player on a module', async () => {
+    const s = ok(await callFits('open_player', { path: 'build/lantern.it' }));
+    assert.equal(s.kind, 'module');
+    assert.equal(s.format, 'it');
+    assert.equal(s.moduleBytes, fs.statSync(path.join(ws, 'build/lantern.it')).size);
+  });
+
+  test('refusals: the workspace rules, the kinds, a SID song, a changed file', async () => {
+    const refused = async (args, pattern) => {
+      const r = await call(c, 'open_player', args);
+      assert.equal(r.isError, true, JSON.stringify(args));
+      assert.match(r.content[0].text, pattern);
+    };
+    await refused({ path: '/etc/passwd' }, /absolute/);
+    await refused({ path: '../outside/secret.json' }, /leaves the workspace/);
+    await refused({ path: 'link/secret.json' }, /symlink/);
+    await refused({ path: 'notes.txt' }, /is not a song/);
+    await refused({ path: 'songs/missing.json' }, /does not exist/);
+    await refused({ path: 'songs/sid.json' }, /SID song/);
+    await refused({}, /missing path/);
+    const stale = await call(c, 'player_chunk', { path: 'songs/lantern.json', kind: 'module', offset: 0, etag: 'not-this-one' });
+    assert.equal(stale.isError, true);
+    assert.match(stale.content[0].text, /changed since the player opened it/);
+    const past = await call(c, 'player_chunk', { path: 'build/lantern.it', kind: 'module', offset: 10_000_000 });
+    assert.match(past.content[0].text, /past the end/);
+    assert.equal((await call(c, 'player_chunk', { path: 'songs/lantern.json', kind: 'wav', offset: 0 })).isError, true);
+    assert.equal((await call(c, 'player_pattern', { path: 'songs/lantern.json', pattern: 999 })).isError, true);
+  });
+
+  test('the module chunks reassemble to the compiled bytes; an app-only result has no second text block', async () => {
+    const open = ok(await call(c, 'open_player', { path: 'songs/lantern.json' }));
+    const calls = [];
+    const via = async (name, args) => { const r = await callFits(name, args); calls.push(r); return r; };
+    const got = await fetchChunks(via, (b) => new Uint8Array(Buffer.from(b, 'base64')), { path: 'songs/lantern.json', etag: open.etag, kind: 'module' });
+    const expected = compileSong(JSON.parse(fs.readFileSync(path.join(ws, 'songs/lantern.json'), 'utf8'))).bytes;
+    assert.deepEqual(Buffer.from(got.bytes), Buffer.from(expected));
+    assert.ok(calls.every((r) => r.content.length === 1));
+    const file = await fetchChunks(via, (b) => new Uint8Array(Buffer.from(b, 'base64')), { path: 'build/lantern.it', kind: 'module' });
+    assert.deepEqual(Buffer.from(file.bytes), fs.readFileSync(path.join(ws, 'build/lantern.it')));
+  });
+
+  test('the server render: many bounded chunks, reassembled, with its timeline', async () => {
+    const decode = (b) => new Uint8Array(Buffer.from(b, 'base64'));
+    const sizes = [];
+    const via = async (name, args) => { const r = await callFits(name, args); sizes.push(r.structuredContent.length); return r; };
+    const tl = JSON.parse(Buffer.from((await fetchChunks(via, decode, { path: 'songs/lantern.json', kind: 'timeline' })).bytes).toString('utf8'));
+    assert.equal(tl.rate, PCM_FORMAT.rate);
+    assert.ok(tl.rows.length > 100 && tl.rows.every((r) => r.length === 4));
+    sizes.length = 0;
+    const pcm = await fetchChunks(via, decode, { path: 'songs/lantern.json', kind: 'pcm' });
+    assert.equal(pcm.bytes.length, tl.frames * 2, 'mono 16-bit: two bytes a frame');
+    assert.ok(pcm.chunks > 10, `${pcm.chunks} chunks`);
+    assert.ok(sizes.slice(0, -1).every((n) => n === CHUNK_BYTES) && sizes.at(-1) <= CHUNK_BYTES);
+    assert.deepEqual(pcm.format, PCM_FORMAT);
+    // Not silence; nobody listened.
+    const v = new DataView(pcm.bytes.buffer);
+    let peak = 0;
+    for (let i = 0; i < pcm.bytes.length; i += 2) peak = Math.max(peak, Math.abs(v.getInt16(i, true)));
+    assert.ok(peak > 1000, `peak ${peak}`);
+    // The timeline places order 0 at frame 0 and the last order later.
+    assert.equal(frameOfOrder(tl.rows, 0), 0);
+    assert.deepEqual(positionAt(tl.rows, 0), { order: 0, pattern: tl.rows[0][2], row: 0 });
+  });
+
+  test('player_pattern: cells per channel, a long pattern in parts', async () => {
+    const s = ok(await callFits('player_pattern', { path: 'songs/lantern.json', pattern: 0 }));
+    assert.equal(s.rows, 64);
+    assert.equal(s.next, null);
+    assert.equal(s.cells.length, 64);
+    assert.ok(s.cells.every((row) => row.length === 4 && row.every((cell) => cell.length === 14)), JSON.stringify(s.cells[0]));
+    const rows = [];
+    let from = 0, parts = 0;
+    while (from !== null) {
+      const p = ok(await callFits('player_pattern', { path: 'songs/wide.json', pattern: 0, from }));
+      assert.equal(p.from, from);
+      rows.push(...p.cells);
+      from = p.next;
+      parts++;
+    }
+    assert.ok(parts > 1, `${parts} parts`);
+    assert.equal(rows.length, 200);
+    assert.ok(rows.every((r) => r.length === 40 && r[0] === 'C-5 01 v20 J37'), JSON.stringify(rows[0]?.slice(0, 2)));
+  });
+
+  test('every result stays within the limits even when they are small', async () => {
+    const small = await client(UI_CAPS, { limits: { maxInlineResultBytes: 2000, maxTextBytes: 2000 } });
+    for (const [name, args] of [['open_player', { path: 'songs/wide.json' }], ['player_pattern', { path: 'songs/lantern.json', pattern: 0 }]]) {
+      const r = await call(small, name, args);
+      assert.ok(Buffer.byteLength(JSON.stringify(r.structuredContent)) <= 2000, name);
+      assert.ok(Buffer.byteLength(r.content[0].text) <= 2000, name);
+    }
+  });
+});
+
+// ---- the view's protocol code -------------------------------------------------------------------
+
+describe('the view protocol (bridge.js), with fake postMessage traffic', () => {
+  const host = {}, stranger = {};
+  const setup = (opts = {}) => {
+    const out = [];
+    const logs = [];
+    const b = createBridge({ source: host, post: (m) => out.push(m), log: (t) => logs.push(t), ...opts });
+    const from = (data, source = host) => b.handle({ source, data });
+    return { b, out, logs, from };
+  };
+
+  test('the handshake: ui/initialize, then ui/notifications/initialized; host context merged', async () => {
+    const { b, out, from } = setup({ appInfo: { name: 'x', version: '1' } });
+    const done = b.connect();
+    assert.equal(out[0].method, 'ui/initialize');
+    assert.deepEqual(out[0].params, { appInfo: { name: 'x', version: '1' }, appCapabilities: {}, protocolVersion: UI_PROTOCOL_VERSION });
+    assert.equal(from({ jsonrpc: '2.0', id: out[0].id, result: { protocolVersion: '2026-01-26', hostInfo: { name: 'h', version: '2' },
+      hostCapabilities: { logging: {} }, hostContext: { theme: 'dark', styles: { variables: { '--a': '1', '--b': '2' } } } } }), 'response');
+    const state = await done;
+    assert.equal(state.initialized, true);
+    assert.equal(out[1].method, 'ui/notifications/initialized');
+    assert.equal(out[1].id, undefined);
+    from({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { theme: 'light', styles: { variables: { '--b': '3' } } } });
+    assert.deepEqual(state.hostContext, { theme: 'light', styles: { variables: { '--a': '1', '--b': '3' } } });
+  });
+
+  test('a notification before or after the handshake is kept; a wrong source or a non-JSON-RPC message is ignored', async () => {
+    const { b, out, from } = setup();
+    const seen = [];
+    b.on('ui/notifications/tool-result', (r) => seen.push(r));
+    assert.equal(from({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: { path: 'a.json' } } }), 'notification');
+    assert.equal(from({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { etag: 'e' } } }, stranger), 'ignored');
+    assert.equal(from({ method: 'ui/notifications/tool-result' }), 'ignored');
+    assert.equal(from('text'), 'ignored');
+    assert.equal(from(null), 'ignored');
+    assert.equal(b.handle(undefined), 'ignored');
+    assert.equal(b.state.toolResult, null);
+    assert.deepEqual(b.state.toolInput, { path: 'a.json' });
+    assert.deepEqual(b.state.early, ['ui/notifications/tool-input']);
+    const done = b.connect();
+    from({ jsonrpc: '2.0', id: out[0].id, result: { protocolVersion: '2026-01-26' } });
+    await done;
+    from({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { etag: 'e' } } });
+    assert.deepEqual(seen, [{ structuredContent: { etag: 'e' } }]);
+    assert.deepEqual(b.state.toolResult, { structuredContent: { etag: 'e' } });
+    assert.equal(b.state.ignored, 5);
+  });
+
+  test('requests from the host: ping, teardown, an unknown method; unknown notifications never throw', () => {
+    const { b, out, from } = setup();
+    let tornDown = 0;
+    b.on('ui/resource-teardown', () => { tornDown++; });
+    b.on('ui/notifications/tool-input', () => { throw new Error('a listener that throws'); });
+    from({ jsonrpc: '2.0', id: 7, method: 'ping' });
+    assert.deepEqual(out.at(-1), { jsonrpc: '2.0', id: 7, result: {} });
+    from({ jsonrpc: '2.0', id: 'td', method: 'ui/resource-teardown', params: { reason: 'closing' } });
+    assert.deepEqual(out.at(-1), { jsonrpc: '2.0', id: 'td', result: {} });
+    assert.equal(tornDown, 1);
+    assert.equal(b.state.tornDown, true);
+    from({ jsonrpc: '2.0', id: 9, method: 'ui/something-new', params: {} });
+    assert.equal(out.at(-1).error.code, -32601);
+    assert.equal(from({ jsonrpc: '2.0', method: 'ui/notifications/brand-new', params: 5 }), 'notification');
+    assert.equal(from({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: {} } }), 'notification');
+    assert.equal(b.state.seen['ui/notifications/brand-new'], 1);
+    assert.equal(from({ jsonrpc: '2.0', id: 12345, result: {} }), 'ignored', 'a response to nothing');
+  });
+
+  test('requests to the host: results, errors, timeouts; the largest message; the size reported once per change', async () => {
+    const { b, out, from } = setup();
+    const p1 = b.callTool('player_chunk', { path: 'a', kind: 'module', offset: 0 });
+    assert.deepEqual(out.at(-1).params, { name: 'player_chunk', arguments: { path: 'a', kind: 'module', offset: 0 } });
+    from({ jsonrpc: '2.0', id: out.at(-1).id, result: { structuredContent: { data: 'x'.repeat(5000) } } });
+    assert.equal((await p1).structuredContent.data.length, 5000);
+    assert.ok(b.state.largest.bytes > 5000 && /tools\/call/.test(b.state.largest.method));
+    const p2 = b.readResource('cozy://guide/format');
+    from({ jsonrpc: '2.0', id: out.at(-1).id, error: { code: -32602, message: 'Resource not found' } });
+    await assert.rejects(p2, (e) => e.code === -32602 && /not found/.test(e.message));
+    await assert.rejects(b.request('ui/message', {}, { timeoutMs: 20 }), (e) => e.code === 'timeout');
+    assert.equal(b.pendingCount(), 0);
+    assert.equal(b.reportSize(300, 400.2), true);
+    assert.equal(b.reportSize(300, 401), false, 'the same size, rounded up: not sent again');
+    assert.deepEqual(out.at(-1), { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { width: 300, height: 401 } });
+    assert.equal(b.reportSize(300, 500), true);
+  });
+
+  test('a host that never answers the handshake: connect resolves with the error, nothing throws', async () => {
+    const { b } = setup();
+    const state = await b.connect({ timeoutMs: 20 });
+    assert.equal(state.initialized, false);
+    assert.match(state.initError, /no answer/);
+  });
+
+  test('structuredOf and the timeline helpers', () => {
+    assert.deepEqual(structuredOf({ structuredContent: { a: 1 } }), { a: 1 });
+    assert.deepEqual(structuredOf({ content: [{ type: 'text', text: 'hi' }, { type: 'text', text: '{"b":2}' }] }), { b: 2 });
+    assert.equal(structuredOf({ content: [{ type: 'text', text: 'hi' }] }), null);
+    assert.equal(structuredOf(null), null);
+    const rows = [[0, 0, 3, 0], [100, 0, 3, 1], [200, 1, 5, 0], [300, 1, 5, 1]];
+    assert.deepEqual(positionAt(rows, 150), { order: 0, pattern: 3, row: 1 });
+    assert.deepEqual(positionAt(rows, 200), { order: 1, pattern: 5, row: 0 });
+    assert.deepEqual(positionAt(rows, 9999), { order: 1, pattern: 5, row: 1 });
+    assert.equal(positionAt([], 5), null);
+    assert.equal(frameOfOrder(rows, 1), 200);
+    assert.equal(frameOfOrder(rows, 7), null);
+  });
+
+  test('fetchChunks refuses a chunk that does not fit', async () => {
+    const chunks = { 0: { offset: 0, length: 3, total: 6, done: false, data: Buffer.from('abc').toString('base64') },
+      3: { offset: 3, length: 3, total: 6, done: true, data: Buffer.from('dXf').toString('base64') } };
+    const decode = (b) => new Uint8Array(Buffer.from(b, 'base64'));
+    const got = await fetchChunks(async (_, a) => ({ structuredContent: chunks[a.offset] }), decode, { path: 'p', kind: 'module' });
+    assert.equal(Buffer.from(got.bytes).toString(), 'abcdXf');
+    await assert.rejects(fetchChunks(async () => ({ structuredContent: { ...chunks[0], length: 4 } }), decode, { path: 'p', kind: 'module' }), /has 3 bytes, not 4/);
+    await assert.rejects(fetchChunks(async () => ({ isError: true, content: [{ type: 'text', text: 'nope' }] }), decode, { path: 'p', kind: 'module' }), /nope/);
+  });
+});
+
+// ---- the local test host ------------------------------------------------------------------------
+
+describe('the test host (tools/mcp-app-host.js)', { timeout: 60_000 }, () => {
+  for (const strict of [false, true]) {
+    test(`serves the page and the view with the ${strict ? 'strict' : 'normal'} CSP, and guards its proxy`, async () => {
+      const { startHost, CSP } = await import('../tools/mcp-app-host.js');
+      const h = await startHost({ file: 'songs/lantern.json', root: ws, strict });
+      try {
+        assert.match(h.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+        const pageRes = await fetch(h.url);
+        assert.equal(pageRes.status, 200);
+        const pageText = await pageRes.text();
+        assert.ok(pageText.includes(h.token) && pageText.includes('Lantern Walk'));
+        const view = await fetch(`${h.sandboxUrl}?token=${h.token}`);
+        assert.equal(view.headers.get('content-security-policy'), strict ? CSP.strict : CSP.normal);
+        assert.equal(await view.text(), playerHtml());
+        assert.equal((await fetch(h.sandboxUrl)).status, 404, 'the view needs the token');
+        assert.notEqual(new URL(h.sandboxUrl).origin, new URL(h.url).origin, 'the view has its own origin');
+        const rpc = (body, headers = {}) => fetch(new URL('/rpc', h.url), { method: 'POST', headers: { 'x-cozy-token': h.token, ...headers }, body: JSON.stringify(body) });
+        assert.equal((await rpc({ method: 'tools/list' }, { 'x-cozy-token': 'wrong' })).status, 403);
+        assert.equal((await rpc({ method: 'tools/list' }, { origin: 'http://example.com' })).status, 403);
+        const chunk = await (await rpc({ method: 'tools/call', params: { name: 'player_chunk', arguments: { path: 'songs/lantern.json', kind: 'module', offset: 0 } } })).json();
+        assert.equal(chunk.result.structuredContent.kind, 'module');
+        const write = await (await rpc({ method: 'tools/call', params: { name: 'save_song', arguments: { path: 'songs/x.json', song: {} } } })).json();
+        assert.match(write.error.message, /read-only tools only/);
+        assert.equal((await (await rpc({ method: 'prompts/list' })).json()).error.code, -32601);
+      } finally { await h.close(); }
+    });
+  }
+});
