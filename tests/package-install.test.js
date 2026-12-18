@@ -290,6 +290,40 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
     }
   });
 
+  // cozy-preview, as npm installs it (.bin) and as the plugin's skill starts it (node <plugin root>/tools/preview.js,
+  // in the project): it prints its URL, takes the token, lists the project and serves the page and its imports from the
+  // installed copy.
+  for (const [how, cmd, args] of [['the installed bin', () => path.join(project, 'node_modules', '.bin', 'cozy-preview'), []],
+    ['node <package>/tools/preview.js', () => process.execPath, () => [path.join(installed, 'tools/preview.js')]]]) {
+    test(`cozy-preview (${how}) serves the project and the tracker page from the package`, async () => {
+      const child = spawn(cmd(), [...(typeof args === 'function' ? args() : args), 'tone.json'], { cwd: project, env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '', err = '';
+      child.stderr.on('data', (d) => { err += d; });
+      try {
+        const line = await new Promise((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error(`no URL printed\n${err}`)), 30_000);
+          child.stdout.on('data', (d) => { out += d; if (out.includes('\n')) { clearTimeout(t); resolve(out); } });
+          child.on('close', (code) => { clearTimeout(t); reject(new Error(`exited ${code}\n${out}\n${err}`)); });
+        });
+        const url = /open (http:\/\/127\.0\.0\.1:\d+\/\?token=[\w-]+)/.exec(line)?.[1];
+        assert.ok(url, line);
+        const origin = new URL(url).origin;
+        const first = await fetch(url, { redirect: 'manual' });
+        assert.equal(first.status, 200);
+        assert.match(await first.text(), /url=\/player\/\?song=\/project\/tone\.json/);
+        const cookie = first.headers.get('set-cookie').split(';')[0];
+        const index = await fetch(`${origin}/`, { headers: { cookie } });
+        assert.match(await index.text(), /tone\.json/);
+        assert.equal((await fetch(`${origin}/project/samples/tone.wav`, { headers: { cookie } })).status, 200);
+        for (const f of ['/player/', '/player/tracker.js', '/player/vendor/chiptune3/libopenmpt.worklet.js', '/tools/it2json-core.js'])
+          assert.equal((await fetch(origin + f)).status, 200, f);
+      } finally {
+        child.kill('SIGINT');
+        await new Promise((r) => (child.exitCode === null ? child.on('close', r) : r()));
+      }
+    });
+  }
+
   test('every exports entry that loads under Node imports from the installed package', () => {
     // Wildcard entries are tried with one file each.
     const sample = { './player/*': 'player/compile.js', './tools/*': 'tools/synth.js', './schema/*': 'schema/song.schema.json' };
