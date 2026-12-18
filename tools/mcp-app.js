@@ -165,17 +165,19 @@ export function viewLibrary() {
 export const PANEL_FILES = ['player/mcp-app/editor.js', 'player/mcp-app/theme.js', 'player/mcp-app/site.js'];
 
 /**
- * The type the panel embeds: the site's self-hosted WOFF2 files (assets/fonts, SIL OFL 1.1) as
- * data: URLs, under names of their own so a copy installed on the machine is not taken instead.
- * IBM Plex Mono (400, 600) sets the grid, the readouts and the order list; Archivo 700 the
- * title. Text uses the host's font (`--font-sans`), so the panel reads as part of the chat. A
- * sandbox whose CSP has no `font-src` for data: (the specification's default has none) refuses
- * them and the fallbacks apply; the diagnostics say which happened.
+ * The type the panel embeds: copies of the site's self-hosted WOFF2 files (assets/fonts, SIL OFL
+ * 1.1, byte for byte: a test checks) kept beside the panel in player/mcp-app/fonts, because the
+ * package ships player/ and not the site's assets/. They go in as data: URLs, under names of
+ * their own so a copy installed on the machine is not taken instead. IBM Plex Mono (400, 600)
+ * sets the grid, the readouts and the order list; Archivo 700 the title. Text uses the host's
+ * font (`--font-sans`), so the panel reads as part of the chat. A sandbox whose CSP has no
+ * `font-src` for data: (the specification's default has none) refuses them and the fallbacks
+ * apply; the diagnostics say which happened.
  */
 export const EMBEDDED_FONTS = [
-  { family: 'Cozy Plex Mono', weight: 400, file: 'assets/fonts/ibm-plex-mono-latin-400.woff2', licence: 'assets/fonts/OFL-IBMPlexMono.txt' },
-  { family: 'Cozy Plex Mono', weight: 600, file: 'assets/fonts/ibm-plex-mono-latin-600.woff2', licence: 'assets/fonts/OFL-IBMPlexMono.txt' },
-  { family: 'Cozy Archivo', weight: 700, file: 'assets/fonts/archivo-latin-700.woff2', licence: 'assets/fonts/OFL-Archivo.txt' },
+  { family: 'Cozy Plex Mono', weight: 400, file: 'player/mcp-app/fonts/ibm-plex-mono-latin-400.woff2', licence: 'player/mcp-app/fonts/OFL-IBMPlexMono.txt' },
+  { family: 'Cozy Plex Mono', weight: 600, file: 'player/mcp-app/fonts/ibm-plex-mono-latin-600.woff2', licence: 'player/mcp-app/fonts/OFL-IBMPlexMono.txt' },
+  { family: 'Cozy Archivo', weight: 700, file: 'player/mcp-app/fonts/archivo-latin-700.woff2', licence: 'player/mcp-app/fonts/OFL-Archivo.txt' },
 ];
 const fontFaces = () => EMBEDDED_FONTS.map((f) => `@font-face { font-family: "${f.family}"; font-style: normal; font-weight: ${f.weight}; font-display: swap; `
   + `src: url("data:font/woff2;base64,${fs.readFileSync(path.join(PACKAGE_ROOT, f.file)).toString('base64')}") format("woff2"); }`).join('\n');

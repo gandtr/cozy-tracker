@@ -201,8 +201,9 @@ describe('the ui:// resource', () => {
       const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
       assert.doesNotMatch(text, /(?<![\w.])fetch\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|\bimport\(/, f);
     }
-    // The fonts are the site's own files, whole, with their OFL texts in "About and licences".
+    // The fonts are the site's own files (the copies beside the panel are identical), whole, with their OFL texts in "About and licences".
     for (const f of EMBEDDED_FONTS) {
+      for (const rel of [f.file, f.licence]) assert.deepEqual(fs.readFileSync(path.join(ROOT, rel)), fs.readFileSync(path.join(ROOT, 'assets/fonts', path.basename(rel))), `${rel} is the site's file`);
       assert.ok(html.includes(fs.readFileSync(path.join(ROOT, f.file)).toString('base64')), f.file);
       assert.ok(html.includes(fs.readFileSync(path.join(ROOT, f.licence), 'utf8').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')), f.licence);
     }
