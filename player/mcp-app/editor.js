@@ -52,9 +52,14 @@ export function createEditor(song) {
     return {};
   }
 
-  /** The instrument box follows the channel the cursor moved to (the tracker's rule). */
-  function followChannel(at) {
-    const inst = instForChannel(doc.json.patterns?.[at.pattern], doc.json.patterns, at.ch, at.row);
+  /**
+   * The cursor moved from `from` to `to`. As in the tracker, the instrument box adopts a channel's
+   * instrument only when the cursor moves to another channel: never on a move within the channel,
+   * such as the advance after a note, so consecutive notes keep the chosen instrument.
+   */
+  function cursorMoved(from, to) {
+    if (from && from.ch === to.ch) return state.instrument;
+    const inst = instForChannel(doc.json.patterns?.[to.pattern], doc.json.patterns, to.ch, to.row);
     if (inst !== undefined && inst < (doc.json.samples?.length ?? 0)) state.instrument = inst;
     return state.instrument;
   }
@@ -64,7 +69,7 @@ export function createEditor(song) {
     try { fn(doc); return {}; } catch (e) { return { error: e?.message ?? String(e) }; }
   }
 
-  return { doc, state, sid, key, setField, followChannel, structure, event };
+  return { doc, state, sid, key, setField, cursorMoved, structure, event };
 }
 
 /** The text the model gets after saves from the panel: which files changed and that it must read them again. */

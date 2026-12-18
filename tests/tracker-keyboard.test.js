@@ -238,3 +238,24 @@ test('a track edit during playback leaves the playing module\'s mutes alone unti
   await t.play();
   assert.deepEqual(plain(engine.muteCalls.slice(-3)), [[0, false], [1, false], [2, true]]);
 });
+
+// The instrument box follows the track the cursor moves to (a move to another track), not the
+// row a note entry advances to: two notes in a row keep the chosen instrument even when the next
+// row already holds a note with another one. The player panel (player/mcp-app/) follows this rule.
+test('entering notes keeps the chosen instrument; only a move to another track adopts that track\'s', async () => {
+  const song = { ...threeTracks(), samples: [{ name: 'sq', synth: { wave: 'square' } }, { name: 'tri', synth: { wave: 'triangle' } }],
+    patterns: [{ rows: 8, channels: [{ 2: { note: 'C-5', instrument: 0 } }, { 0: { note: 'C-5', instrument: 0 } }, {}] }] };
+  const t = await editing(song);
+  const pat = t.$('pat');
+  await taken(t, 'ArrowDown', 'ArrowDown', pat);
+  t.$('instSel').onchange({ target: { value: '1' } });
+  await taken(t, 'z', 'KeyZ', pat);
+  assert.equal(t.state().cursor.row, 2, 'the entry advanced onto the row with the instrument-1 note');
+  await taken(t, 'x', 'KeyX', pat);
+  const ch0 = plain(t.tracker.doc.json.patterns[0].channels[0]);
+  assert.equal(ch0[1].instrument, 1);
+  assert.equal(ch0[2].instrument, 1, 'the second note keeps the chosen instrument');
+  await taken(t, 'ArrowRight', 'ArrowRight', pat);
+  await taken(t, 'z', 'KeyZ', pat);
+  assert.equal(plain(t.tracker.doc.json.patterns[0].channels[1])[3].instrument, 0, 'a move to another track adopts its instrument');
+});

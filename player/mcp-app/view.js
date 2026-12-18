@@ -665,9 +665,10 @@ function highlightRow(row) {
 
 /** Move the edit cursor: the grid stops following playback (the Follow button turns it back on). */
 function moveCursor(row, ch, { scroll = true } = {}) {
+  const from = { pattern: player.shownPattern, ...player.cursor };
   player.cursor = { row, ch };
   if (player.follow) { if (player.playing && player.pos) player.view = player.pos.order; setFollow(false); }
-  if (player.editor) { player.editor.followChannel({ pattern: player.shownPattern, row, ch }); $('inst').value = String(player.editor.state.instrument); }
+  if (player.editor) { player.editor.cursorMoved(from, { pattern: player.shownPattern, row, ch }); $('inst').value = String(player.editor.state.instrument); }
   placeCursor();
   if (scroll) scrollToRow(player.cursor.row);
 }

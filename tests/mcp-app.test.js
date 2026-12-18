@@ -813,7 +813,7 @@ describe('the view\'s editor (editor.js on the tracker\'s files), headless', () 
       ed.doc.redo();
       assert.equal(ed.event(at).note, 'C-5');
       assert.match(ed.key('z', { pattern: 0, row: 999, ch: 0 }).error, /no cell/);
-      assert.equal(ed.followChannel({ pattern: 0, row: 0, ch: 2 }), 2, 'the instrument follows the channel (bass is instrument 3, index 2)');
+      assert.equal(ed.cursorMoved({ pattern: 0, row: 0, ch: 0 }, { pattern: 0, row: 0, ch: 2 }), 2, 'the instrument follows the channel (bass is instrument 3, index 2)');
       assert.deepEqual({ ...ed.structure((doc) => doc.setTempo({ bpm: 300 })) }.error && 'refused', 'refused');
     });
 
@@ -854,6 +854,31 @@ describe('the view\'s editor (editor.js on the tracker\'s files), headless', () 
       assert.equal(saves.length, 2, 'every save is in the context (each update replaces the last)');
     });
   }
+
+  // Review finding: the panel adopted the instrument of every row the cursor reached, the
+  // automatic advance after a note included, so a second note could take another instrument. The
+  // browser tracker adopts a track's instrument only when the cursor moves to another track
+  // (tests/tracker-keyboard.test.js); the panel now does the same.
+  test('consecutive notes keep the chosen instrument; a move to another channel adopts its instrument', () => {
+    const { createEditor: make } = inline();
+    const s = song();
+    s.patterns[0].channels[0] = { 2: { note: 'C-5', instrument: 0 } };
+    s.patterns[0].channels[1] = { 0: { note: 'C-5', instrument: 0 } };
+    const ed = make(s);
+    ed.state.editMode = true;
+    ed.state.instrument = 1;
+    assert.equal(ed.key('z', { pattern: 0, row: 1, ch: 0 }).advance, true);
+    ed.cursorMoved({ pattern: 0, row: 1, ch: 0 }, { pattern: 0, row: 2, ch: 0 }); // the advance, as the view reports it
+    assert.equal(ed.state.instrument, 1);
+    ed.key('x', { pattern: 0, row: 2, ch: 0 });
+    assert.equal(ed.event({ pattern: 0, row: 2, ch: 0 }).instrument, 1, 'the second note keeps the chosen instrument');
+    ed.cursorMoved({ pattern: 0, row: 3, ch: 0 }, { pattern: 0, row: 3, ch: 1 });
+    assert.equal(ed.state.instrument, 0, 'another channel: its instrument');
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    const move = src.slice(src.indexOf('function moveCursor('), src.indexOf('\n}\n', src.indexOf('function moveCursor(')));
+    assert.match(move, /cursorMoved\(/);
+    assert.doesNotMatch(src, /followChannel/, 'the view adopts an instrument only through cursorMoved');
+  });
 
   test('the mute, row and loop helpers', () => {
     const { mutedChannels, frameOfOrderRow, loopSpan } = inline();
