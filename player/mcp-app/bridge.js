@@ -313,3 +313,34 @@ export function frameOfOrder(rows, order) {
   const hit = Array.isArray(rows) ? rows.find((r) => r[1] === order) : null;
   return hit ? hit[0] : null;
 }
+
+/** The first frame of (order, row) in a timeline, else of the order, else null. */
+export function frameOfOrderRow(rows, order, row = 0) {
+  if (!Array.isArray(rows)) return null;
+  const hit = rows.find((r) => r[1] === order && r[3] === row);
+  return hit ? hit[0] : frameOfOrder(rows, order);
+}
+
+/**
+ * The frames [start, end) the first pass through order position `order` takes in a timeline (the
+ * span a server render loops for "loop this pattern"), or null. `total`: the render's frames.
+ */
+export function loopSpan(rows, order, total) {
+  if (!Array.isArray(rows)) return null;
+  const i = rows.findIndex((r) => r[1] === order);
+  if (i < 0) return null;
+  let j = i + 1;
+  while (j < rows.length && rows[j][1] === order) j++;
+  const end = j < rows.length ? rows[j][0] : total;
+  return end > rows[i][0] ? [rows[i][0], end] : null;
+}
+
+/**
+ * The channels to silence for per-channel `mute` flags and a `solo` channel (or null), as the
+ * tracker decides it: a solo silences every other channel; otherwise the muted ones. Ascending.
+ */
+export function mutedChannels(mute, solo, channels) {
+  const out = [];
+  for (let c = 0; c < channels; c++) if (solo !== null && solo !== undefined ? c !== solo : !!mute[c]) out.push(c);
+  return out;
+}

@@ -130,6 +130,19 @@ registerProcessor('cozy-libopenmpt-processor', CozyProcessor);`,
 /** The tracker's own browser-safe files the view inlines (the editor's document, grid and cell rules). */
 export const SHARED_VIEW_FILES = ['player/tracker-doc.js', 'player/pattern-grid.js', 'player/cell-edit.js'];
 
+/**
+ * A module file as a block of the view's one script: its imports dropped (what it imports is
+ * already in the script: bridge.js first, then these files in order), its body in a function
+ * of its own so its private names cannot collide with another file's, its exports bound.
+ */
+function scoped(rel) {
+  const text = read(rel).replace(/^import [^\n]*\n/gm, '');
+  if (/^\s*import\s/m.test(text)) throw new Error(`${rel}: an import the view cannot inline`);
+  const names = [...text.matchAll(/^export (?:async )?(?:function\*?|class|const|let) ([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
+  if (/^export (?!(?:async )?(?:function|class|const|let) )/m.test(text)) throw new Error(`${rel}: an export form the view cannot inline`);
+  return `// ---- ${rel} ----\nconst { ${names.join(', ')} } = (() => {\n${text.replace(/^export /gm, '')}\nreturn { ${names.join(', ')} };\n})();`;
+}
+
 let htmlCache = null;
 /**
  * The player view: player/mcp-app/view.template.html with its CSS, its scripts and the worklet
@@ -142,11 +155,7 @@ export function playerHtml() {
   if (htmlCache) return htmlCache;
   const bridge = read('player/mcp-app/bridge.js').replace(/^export /gm, '');
   // The editor shares the tracker's document, grid and cell rules: the same files, inlined (no copy of the rules).
-  const shared = SHARED_VIEW_FILES.map((rel) => {
-    const text = read(rel);
-    if (/^\s*import\s/m.test(text)) throw new Error(`${rel} imports something: the player view inlines it whole`);
-    return `// ---- ${rel} ----\n${text.replace(/^export /gm, '')}`;
-  }).join('\n');
+  const shared = [...SHARED_VIEW_FILES, 'player/mcp-app/editor.js'].map(scoped).join('\n');
   const view = read('player/mcp-app/view.js').replace(/^import [^\n]*\n/gm, '');
   const licences = ['player/vendor/chiptune3/LICENSE', 'player/vendor/chiptune3/OPENMPT-LICENSE.txt']
     .map((rel) => `<h3>${rel}</h3><pre>${escapeHtml(read(rel))}</pre>`).join('\n');

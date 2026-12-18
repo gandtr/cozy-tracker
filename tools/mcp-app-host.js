@@ -3,7 +3,7 @@
  * mcp-app-host — a local test host for the player panel (docs/mcp-app.md). A dev tool, zero
  * dependencies, on 127.0.0.1 only.
  *
- * Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern]
+ * Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern] [--no-model-context]
  *
  * It plays the HOST side of MCP Apps (the ext-apps specification 2026-01-26,
  * https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx):
@@ -18,8 +18,11 @@
  * - answers the view's ui/initialize, sends tool-input and tool-result after
  *   ui/notifications/initialized, proxies its tools/call and resources/read to the server
  *   (refusing tools whose visibility lacks "app", as "Visibility" requires of hosts), follows
- *   size-changed, sends host-context-changed (theme) and ui/resource-teardown on request, and shows
- *   the traffic and the view's diagnostics (which the view sends as notifications/message).
+ *   size-changed, offers the inline and fullscreen display modes (ui/request-display-mode: the
+ *   frame grows to the window), takes ui/update-model-context and shows what the model would get
+ *   (--no-model-context answers it as an unknown method, as a host without it would), sends
+ *   host-context-changed (theme, display mode) and ui/resource-teardown on request, and shows the
+ *   traffic and the view's diagnostics (which the view sends as notifications/message).
  *
  * CSP, two modes:
  * - default: the header the ext-apps SDK's own example host builds (examples/basic-host/serve.ts)
@@ -30,7 +33,9 @@
  * What Claude's clients apply is not documented; the panel measures it there.
  *
  * Any web page in the browser can send requests to 127.0.0.1, so the proxy endpoint needs a
- * per-run token, checks Host and Origin, and forwards only read-only tools.
+ * per-run token, checks Host and Origin, and forwards only read-only tools and the app-only tools
+ * of the panel (whose visibility is ["app"]: the panel's Save among them, which writes the song
+ * file the host was started on, or another song the panel reloads, inside --root).
  */
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -57,7 +62,7 @@ export const CSP = {
 };
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms';
 
-const USAGE = 'Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern]';
+const USAGE = 'Usage: node tools/mcp-app-host.js <song or module> [--root <dir>] [--port <n>] [--strict] [--modern] [--no-model-context]';
 
 /** A JSON-RPC client over the server's stdio. */
 function startServer(root, { modern = false } = {}) {
@@ -128,11 +133,12 @@ code { font-size: 11px; }
   <div><h2 style="font-size:14px">View ↔ host traffic</h2><pre id="traffic"></pre></div>
   <div><h2 style="font-size:14px">Host ↔ server traffic</h2><pre id="server"></pre></div>
 </div>
+<h2 style="font-size:14px">Model context from the view (ui/update-model-context${o.noModelContext ? ': refused, --no-model-context' : ''})</h2><pre id="model-context">(none)</pre>
 <h2 style="font-size:14px">Messages the view sent to the chat (ui/message)</h2><pre id="chat">(none)</pre>
 <script>
-const CONFIG = ${JSON.stringify({ token: o.token, sandboxOrigin: o.sandboxOrigin, csp: o.csp, toolArgs: o.toolArgs, toolResult: o.toolResult, tool: o.tool }).replace(/</g, '\\u003c')};
+const CONFIG = ${JSON.stringify({ token: o.token, sandboxOrigin: o.sandboxOrigin, csp: o.csp, toolArgs: o.toolArgs, toolResult: o.toolResult, tool: o.tool, noModelContext: !!o.noModelContext }).replace(/</g, '\\u003c')};
 document.getElementById('csp').textContent = CONFIG.csp;
-let frame = null, theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', initialized = false, nextId = 1;
+let frame = null, theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', initialized = false, nextId = 1, mode = 'inline';
 const waiting = new Map();
 const log = (dir, m) => {
   const t = document.getElementById('traffic');
@@ -146,7 +152,9 @@ const VARS = {
   light: { '--color-background-primary': '#ffffff', '--color-background-secondary': '#f3f2ee', '--color-text-primary': '#1d1c1a', '--color-text-secondary': '#5b5852', '--color-border-primary': '#d8d4cb', '--font-sans': 'system-ui, sans-serif' },
   dark: { '--color-background-primary': '#1f1e1c', '--color-background-secondary': '#2a2926', '--color-text-primary': '#eceae5', '--color-text-secondary': '#b3afa7', '--color-border-primary': '#46433e', '--font-sans': 'system-ui, sans-serif' },
 };
-const context = () => ({ theme, styles: { variables: VARS[theme] }, displayMode: 'inline', availableDisplayModes: ['inline'], containerDimensions: { width: frame.clientWidth, maxHeight: 1200 },
+const fullHeight = () => Math.max(300, innerHeight - 40);
+const dims = () => mode === 'fullscreen' ? { width: frame.clientWidth, height: fullHeight() } : { width: frame.clientWidth, maxHeight: 1200 };
+const context = () => ({ theme, styles: { variables: VARS[theme] }, displayMode: mode, availableDisplayModes: ['inline', 'fullscreen'], containerDimensions: dims(),
   platform: 'web', locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, userAgent: 'cozy-tracker test host', toolInfo: { tool: CONFIG.tool } });
 async function rpc(method, params) {
   const r = await fetch('/rpc', { method: 'POST', headers: { 'content-type': 'application/json', 'x-cozy-token': CONFIG.token }, body: JSON.stringify({ method, params }) });
@@ -162,7 +170,7 @@ async function onMessage(e) {
       case 'ui/initialize':
         return reply(m.id, { protocolVersion: m.params?.protocolVersion === '2026-01-26' ? '2026-01-26' : '2026-01-26',
           hostInfo: { name: 'cozy-tracker test host', version: '0.1.0' },
-          hostCapabilities: { serverTools: {}, serverResources: {}, logging: {}, openLinks: {}, message: {} }, hostContext: context() });
+          hostCapabilities: { serverTools: {}, serverResources: {}, logging: {}, openLinks: {}, message: { text: {} }, ...(CONFIG.noModelContext ? {} : { updateModelContext: { text: {} } }) }, hostContext: context() });
       case 'tools/call': case 'resources/read': case 'resources/list': case 'tools/list': {
         const r = await rpc(m.method, m.params ?? {});
         refreshServer();
@@ -174,8 +182,26 @@ async function onMessage(e) {
         return reply(m.id, {});
       }
       case 'ui/open-link': return reply(m.id, {});
-      case 'ui/request-display-mode': return reply(m.id, { mode: 'inline' });
-      case 'ui/update-model-context': return reply(m.id, {});
+      case 'ui/request-display-mode': {
+        const want = m.params?.mode;
+        if (want === 'inline' || want === 'fullscreen') {
+          mode = want;
+          frame.style.position = mode === 'fullscreen' ? 'fixed' : '';
+          frame.style.inset = mode === 'fullscreen' ? '20px' : '';
+          frame.style.width = mode === 'fullscreen' ? 'calc(100% - 40px)' : '';
+          frame.style.zIndex = mode === 'fullscreen' ? '10' : '';
+          frame.style.background = mode === 'fullscreen' ? 'Canvas' : '';
+          if (mode === 'fullscreen') frame.style.height = fullHeight() + 'px';
+        }
+        reply(m.id, { mode });
+        return send({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { displayMode: mode, containerDimensions: dims() } });
+      }
+      case 'ui/update-model-context': {
+        if (CONFIG.noModelContext) return fail(m.id, -32601, 'Method not found: ui/update-model-context');
+        const text = (Array.isArray(m.params?.content) ? m.params.content : []).map((x) => x?.text ?? JSON.stringify(x)).join('\\n');
+        document.getElementById('model-context').textContent = new Date().toISOString().slice(11, 19) + ' (replaces the previous one)\\n' + text + '\\n\\nstructuredContent: ' + JSON.stringify(m.params?.structuredContent ?? null);
+        return reply(m.id, {});
+      }
       case 'ping': return reply(m.id, {});
       default: return fail(m.id, -32601, 'Method not found: ' + m.method);
     }
@@ -185,7 +211,7 @@ async function onMessage(e) {
       initialized = true;
       send({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: CONFIG.toolArgs } });
       send({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: CONFIG.toolResult });
-    } else if (m.method === 'ui/notifications/size-changed' && Number.isFinite(m.params?.height)) {
+    } else if (m.method === 'ui/notifications/size-changed' && Number.isFinite(m.params?.height) && mode === 'inline') {
       frame.style.height = Math.min(1200, Math.max(80, Math.ceil(m.params.height))) + 'px';
     } else if (m.method === 'notifications/message' && typeof m.params?.data?.diagnostics === 'string') {
       document.getElementById('diagnostics').textContent = m.params.data.diagnostics;
@@ -229,7 +255,7 @@ refreshServer();
 </script></body></html>`;
 
 /** Start the host: resolves to { url, sandboxUrl, close(), reports }. */
-export async function startHost({ file, root = process.cwd(), port = 0, strict = false, modern = false, log = () => {} }) {
+export async function startHost({ file, root = process.cwd(), port = 0, strict = false, modern = false, noModelContext = false, log = () => {} }) {
   const server = startServer(root, { modern });
   const token = crypto.randomBytes(16).toString('hex');
   const csp = strict ? CSP.strict : CSP.normal;
@@ -275,7 +301,7 @@ export async function startHost({ file, root = process.cwd(), port = 0, strict =
       if (req.headers.host !== new URL(origin).host) { res.writeHead(421); res.end(); return; }
       if (req.method === 'GET' && u.pathname === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(page({ file, strict, modern, sandboxOrigin, csp, token, toolArgs, toolResult: call.result, tool }));
+        res.end(page({ file, strict, modern, sandboxOrigin, csp, token, toolArgs, toolResult: call.result, tool, noModelContext }));
         return;
       }
       // Everything else: the page's own requests, with the token, from the page's origin.
@@ -284,7 +310,7 @@ export async function startHost({ file, root = process.cwd(), port = 0, strict =
       if (req.method === 'GET' && u.pathname === '/traffic') { json(200, server.traffic); return; }
       if (req.method === 'POST' && (u.pathname === '/rpc' || u.pathname === '/report')) {
         let body = '';
-        for await (const chunk of req) { body += chunk; if (body.length > 1 << 20) { json(413, { error: 'too large' }); return; } }
+        for await (const chunk of req) { body += chunk; if (body.length > 8 << 20) { json(413, { error: 'too large' }); return; } }
         if (u.pathname === '/report') {
           reports.push(body);
           log(`diagnostics from the view:\n${body}\n`);
@@ -299,8 +325,8 @@ export async function startHost({ file, root = process.cwd(), port = 0, strict =
           const name = m.params?.name;
           // "Host MUST reject tools/call requests from apps for tools that don't include "app"" (Visibility).
           if (!visibility(name).includes('app')) { json(200, { error: { code: -32602, message: `${name} is not visible to apps` } }); return; }
-          // This dev host forwards read-only tools only: any page in the browser can reach 127.0.0.1.
-          if (!readOnly(name)) { json(200, { error: { code: -32602, message: `the test host forwards read-only tools only, not ${name}` } }); return; }
+          // This dev host forwards read-only tools, and the panel's own app-only tools (its Save): any page in the browser can reach 127.0.0.1.
+          if (!readOnly(name) && visibility(name).includes('model')) { json(200, { error: { code: -32602, message: `the test host forwards read-only tools and the panel's app-only tools only, not ${name}` } }); return; }
         }
         const r = await server.request(m.method, m.params ?? {});
         json(200, r.error ? { error: r.error } : { result: r.result });
@@ -322,14 +348,14 @@ export async function startHost({ file, root = process.cwd(), port = 0, strict =
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values: v, positionals } = parseCli(USAGE, {
-    root: { type: 'string' }, port: { type: 'string' }, strict: { type: 'boolean' }, modern: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    root: { type: 'string' }, port: { type: 'string' }, strict: { type: 'boolean' }, modern: { type: 'boolean' }, 'no-model-context': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   });
   if (v.help) { console.error(USAGE); process.exit(0); }
   if (positionals.length !== 1) usageError(USAGE, 'give one song or module, relative to the root');
   const port = v.port === undefined ? 0 : Number(v.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) usageError(USAGE, '--port takes a port number (0 for any free port)');
   try {
-    const h = await startHost({ file: positionals[0], root: v.root ?? process.cwd(), port, strict: Boolean(v.strict), modern: Boolean(v.modern), log: (t) => process.stderr.write(t) });
+    const h = await startHost({ file: positionals[0], root: v.root ?? process.cwd(), port, strict: Boolean(v.strict), modern: Boolean(v.modern), noModelContext: Boolean(v['no-model-context']), log: (t) => process.stderr.write(t) });
     process.stdout.write(`cozy-tracker MCP App test host (${v.strict ? 'strict' : 'normal'} CSP): ${h.url}\n`);
     const stop = () => { h.close().then(() => process.exit(0)); };
     process.on('SIGINT', stop);
