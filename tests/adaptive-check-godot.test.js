@@ -289,3 +289,80 @@ test('a failure inside the profile keeps the web result and is a failed check', 
   assert.deepEqual(r.runtime.findings.map((f) => [f.severity, f.message]), [['fail', 'godot profile failed: boom']]);
   assert.match(formatReport(r), /FAIL {2}godot profile failed: boom/);
 });
+
+// The audio budget (--max-total-seconds) with the profile: the web checks spend it first, in order
+// of importance, and the profile's seek comparisons get what is left.
+const STARTER = fileURLToPath(new URL('../examples/adaptive-starter/song.json', import.meta.url));
+const starter = () => JSON.parse(fs.readFileSync(STARTER, 'utf8'));
+const essential = (r) => new Set([
+  ...r.coverage.filter((c) => c.status === 'checked').map((c) => `pass ${c.section}@${c.level}`),
+  ...r.timing.filter((x) => x.measured).map((x) => `wait ${x.section}`),
+  ...r.wraps.map((w) => `wrap ${w.section}`),
+]);
+
+test('a small total budget: the Godot run checks what the web run checks, with the same exit code', async () => {
+  const run = (...args) => spawnSync(process.execPath, [TOOL, STARTER, '--max-total-seconds', '20', '--json=-', ...args], { encoding: 'utf8' });
+  const w = run(), g = run('--runtime', 'godot');
+  assert.equal(g.status, w.status, g.stderr);
+  assert.equal(w.status, 0, w.stderr);
+  const webR = JSON.parse(w.stdout), godotR = JSON.parse(g.stdout);
+  assert.equal(web(godotR), web(webR), 'the web part of the Godot run is the web run');
+  assert.ok(godotR.summary.renderedSeconds >= webR.summary.renderedSeconds);
+  assert.equal(webR.summary.renderedSeconds, 20);
+  // every section's timed pass comes before any section's other levels
+  assert.deepEqual(webR.timing.map((x) => x.section), ['explore', 'bridge', 'combat']);
+  assert.equal(webR.summary.failed, 0);
+  // the seek comparisons did not fit: not checked, a warning, never a failure
+  assert.equal(godotR.runtime.summary.failed, 0);
+  assert.equal(godotR.runtime.summary.renderedSeconds, 0);
+  assert.ok(godotR.runtime.sections.every((s) => s.seekStart?.status === 'skipped' && /--max-total-seconds 20/.test(s.seekStart.reason)));
+  const skip = godotR.runtime.findings.find((f) => f.rule === 'seek-voices');
+  assert.equal(skip.severity, 'warn');
+  assert.match(skip.message, /3 of 3 seek-voices comparisons were not rendered \(audio budget \(--max-total-seconds 20\)\)/);
+  assert.match(formatReport(godotR), /\n {2}not checked:\n {4}seek-voices explore \(audio budget/);
+  assert.match(formatReport(godotR), /rendered 20 s of audio \(and 0 s for the Godot profile\)/);
+  // --strict counts the profile's warnings, as documented
+  assert.equal(run('--runtime', 'godot', '--strict').status, 1);
+});
+
+test('a budget sweep: the essential checks only grow with the budget, and nothing renders past it', async () => {
+  const s = starter();
+  const full = await checkAdaptive(s, { runtime: 'godot' });
+  let before = new Set();
+  for (const budget of [0, 0.5, 1, 3, 10, 16, 17, 19, 20, 25, 34, 40, 60, 120, 240, 245, 250, 260, 1000]) {
+    const g = await checkAdaptive(s, { runtime: 'godot', maxTotalSeconds: budget });
+    const w = await checkAdaptive(s, { maxTotalSeconds: budget });
+    assert.equal(web(g), web(w), `${budget} s: the profile changes nothing in the web result`);
+    assert.equal(g.runtime.summary.failed, 0, `${budget} s`);
+    const now = essential(g);
+    for (const item of before) assert.ok(now.has(item), `${budget} s: ${item} was checked with less`);
+    before = now;
+    // each total is rounded to 0.1 s
+    assert.ok(g.summary.renderedSeconds + g.runtime.summary.renderedSeconds <= budget + 0.1,
+      `${budget} s: rendered ${g.summary.renderedSeconds} + ${g.runtime.summary.renderedSeconds} s`);
+    // a limit is never a failure by itself: only the run that rendered nothing fails
+    assert.equal(g.summary.failed, g.summary.checked ? 0 : 1, `${budget} s: ${JSON.stringify(g.findings.filter((f) => f.severity === 'fail'))}`);
+    if (budget >= 40) assert.ok(g.timing.every((x) => x.measured), `${budget} s: every section's wait is measured`);
+  }
+  assert.deepEqual(before, essential(full), 'an ample budget checks everything');
+});
+
+test('a budget that is not reached changes nothing but the threshold it reports', async () => {
+  const s = starter();
+  const free = await checkAdaptive(s, { runtime: 'godot' });
+  const ample = await checkAdaptive(s, { runtime: 'godot', maxTotalSeconds: 10000 });
+  assert.equal(ample.thresholds.maxTotalSeconds, 10000);
+  delete ample.thresholds.maxTotalSeconds;
+  assert.equal(web(ample), web(free));
+  assert.deepEqual(ample.runtime, free.runtime);
+  assert.ok(free.runtime.sections.every((x) => typeof x.seekStart.maxDiff === 'number'));
+});
+
+test('a pass cut short by the budget before an order ends is not measured (a warning), not a failure', async () => {
+  const r = await checkAdaptive(starter(), { runtime: 'godot', maxTotalSeconds: 1 });
+  assert.equal(r.summary.failed, 0, JSON.stringify(r.findings));
+  const f = r.findings.find((x) => x.check === 'wait');
+  assert.equal(f.severity, 'warn');
+  assert.match(f.message, /section "explore": its wait was not measured: no order ended before the audio budget \(--max-total-seconds 1\) ran out 1 s into the pass/);
+  assert.equal(r.coverage.find((c) => c.section === 'explore' && c.level === 0.75).status, 'partial');
+});

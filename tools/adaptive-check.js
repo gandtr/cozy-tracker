@@ -374,40 +374,75 @@ export async function checkAdaptive(input, options = {}) {
   };
   const window = Math.round(rate * t.seamMs / 1000);
   let coverageSeconds = 0, skippedCoverage = 0;
-  // The total budget, less what the Godot profile may render after the passes (2 x at most 4 s a section).
-  const totalBudget = t.maxTotalSeconds === null ? Infinity : Math.max(0, t.maxTotalSeconds - (godot ? 8 * names.length : 0));
+  // The total budget is spent in order of importance, each item with what the ones before it left:
+  // the timed pass of every section (its first level), then the other levels, then transitions, then
+  // the Godot profile's seek comparisons. Nothing is reserved ahead for a later item.
+  const totalBudget = t.maxTotalSeconds === null ? Infinity : t.maxTotalSeconds;
   const totalReason = `audio budget (--max-total-seconds ${t.maxTotalSeconds})`;
-  for (const name of playable) {
+  // The passes, in report order: per section, the top level first (every layer sounds, so its wrap
+  // seam is measured there), then the others.
+  const sectionPasses = playable.map((name) => {
     const [first, last] = manifest.sections[name];
-    const used = sectionChannels(songData, first, last);
-    const seen = new Map(); // muted channels that matter -> the level first rendered with them
-    // The top level first: every layer sounds, so its wrap seam is measured there.
-    for (const level of [top, ...levelsList.filter((l) => l !== top)]) {
-      const muted = mutedAt(layers, level, shape.channels);
-      const key = [...muted].filter((c) => !used || used.has(c)).sort((a, b) => a - b).join(',');
-      const row = { section: name, level, muted: [...muted].sort((a, b) => a - b) };
-      if (seen.has(key)) { coverage.push({ ...row, status: 'identical', identicalTo: seen.get(key) }); continue; }
-      if (wallLeft() <= 0) { coverage.push({ ...row, status: 'skipped', reason: 'wall clock' }); skippedCoverage++; continue; }
-      const passCap = Math.round(t.maxPassSeconds * rate) + (level === top ? window + QUANTUM : 0);
-      const budgetFrames = Math.floor((totalBudget - coverageSeconds) * rate);
-      if (budgetFrames <= 0) { coverage.push({ ...row, status: 'skipped', reason: totalReason }); skippedCoverage++; continue; }
-      const budgetCut = budgetFrames < passCap;
-      seen.set(key, level);
-      let pass;
-      // The pass whose order ends are timed (the first rendered) also gives the Godot profile its rows.
-      const rows = godot && !timing.some((x) => x.section === name) ? [] : null;
-      try {
-        pass = await renderPass(bytes, manifest.sections, name, muted, {
-          rate, maxFrames: Math.min(passCap, budgetFrames),
-          tailFrames: level === top ? window + 1 : 0, deadline: wallLeft(), rows });
-      } catch (e) {
-        coverage.push({ ...row, status: 'error', error: e.message });
-        find('fail', 'coverage', `section "${name}" at intensity ${level}: the render failed: ${e.message}`, { section: name, level });
+    return { name, used: sectionChannels(songData, first, last), seen: new Map(), timed: false,
+      levels: [top, ...levelsList.filter((l) => l !== top)].map((level) => ({ level, outcome: null })) };
+  });
+  // Renders one pass, or records why it was not rendered. `seen` (muted channels that matter -> the
+  // level first rendered with them) and `timed` (a pass of the section was rendered) follow the
+  // section's own level order, whatever order the sections are interleaved in.
+  const runPass = async (sp, item) => {
+    const { name, used, seen } = sp, { level } = item;
+    const muted = mutedAt(layers, level, shape.channels);
+    const key = [...muted].filter((c) => !used || used.has(c)).sort((a, b) => a - b).join(',');
+    const row = { section: name, level, muted: [...muted].sort((a, b) => a - b) };
+    if (seen.has(key)) { item.outcome = { row, status: 'identical', identicalTo: seen.get(key) }; return; }
+    if (wallLeft() <= 0) { item.outcome = { row, status: 'skipped', reason: 'wall clock' }; return; }
+    const passCap = Math.round(t.maxPassSeconds * rate) + (level === top ? window + QUANTUM : 0);
+    const budgetFrames = Math.floor((totalBudget - coverageSeconds) * rate);
+    if (budgetFrames <= 0) { item.outcome = { row, status: 'skipped', reason: totalReason }; return; }
+    const budgetCut = budgetFrames < passCap;
+    seen.set(key, level);
+    // The pass whose order ends are timed (the first rendered) also gives the Godot profile its rows.
+    const rows = godot && !sp.timed ? [] : null;
+    try {
+      const pass = await renderPass(bytes, manifest.sections, name, muted, {
+        rate, maxFrames: Math.min(passCap, budgetFrames),
+        tailFrames: level === top ? window + 1 : 0, deadline: wallLeft(), rows });
+      coverageSeconds += pass.audio.frames / rate;
+      sp.timed = true;
+      // Measured now, so the audio is not held until the results are reported.
+      const end = pass.endFrame ?? pass.audio.frames;
+      const seam = level === top && pass.endFrame !== null && pass.audio.frames > pass.endFrame
+        ? seamAt(pass.audio.left, pass.audio.right, pass.endFrame, window, rate, t) : null;
+      const { audio, ...kept } = pass;
+      item.outcome = { row, status: 'rendered', pass: { ...kept, frames: audio.frames }, end, levels: levels(audio.left, audio.right, 0, end), seam, budgetCut, rows };
+    } catch (e) {
+      item.outcome = { row, status: 'error', error: e.message };
+    }
+  };
+  // Essential first: each section's timed pass, so a later section's wait and wrap are never starved
+  // by an earlier section's other levels. A pass that failed to render hands the timing to the next.
+  for (const sp of sectionPasses) {
+    for (const item of sp.levels) {
+      await runPass(sp, item);
+      if (item.outcome.status !== 'error') break;
+    }
+  }
+  for (const sp of sectionPasses) for (const item of sp.levels) if (!item.outcome) await runPass(sp, item);
+
+  // The results, in report order (the same order, findings included, as rendering them in turn).
+  for (const sp of sectionPasses) {
+    const { name } = sp;
+    for (const { level, outcome } of sp.levels) {
+      const { row } = outcome;
+      if (outcome.status === 'identical') { coverage.push({ ...row, status: 'identical', identicalTo: outcome.identicalTo }); continue; }
+      if (outcome.status === 'skipped') { coverage.push({ ...row, status: 'skipped', reason: outcome.reason }); skippedCoverage++; continue; }
+      if (outcome.status === 'error') {
+        coverage.push({ ...row, status: 'error', error: outcome.error });
+        find('fail', 'coverage', `section "${name}" at intensity ${level}: the render failed: ${outcome.error}`, { section: name, level });
         continue;
       }
-      const end = pass.endFrame ?? pass.audio.frames;
-      coverageSeconds += pass.audio.frames / rate;
-      const { peak, rms, clipped } = levels(pass.audio.left, pass.audio.right, 0, end);
+      const { pass, end, budgetCut, rows } = outcome;
+      const { peak, rms, clipped } = outcome.levels;
       const silent = dB(rms) < t.silenceDb;
       coverage.push({ ...row, status: pass.timedOut || (budgetCut && pass.endFrame === null) ? 'partial' : 'checked', ended: pass.endFrame !== null, seconds: round(end / rate),
         peak: round(peak, 4), peakDb: round(dB(peak), 1), rmsDb: round(dB(rms), 1), clipped, silent });
@@ -419,13 +454,13 @@ export async function checkAdaptive(input, options = {}) {
         // itself, or the render stopped first) still has an order playing when it stopped: that
         // order has lasted at least until then, so the wait is a lower bound, never a pass.
         const ended = pass.endFrame !== null;
-        const stoppedAt = round(pass.audio.frames / rate, 1);
+        const stoppedAt = round(pass.frames / rate, 1);
         if (ended) passFrames.set(name, pass.endFrame);
         if (rows) godotPasses.set(name, { rows, ended, wrapSeek: pass.wrapSeek, firstOrderSeconds: pass.ends.length ? pass.ends[0].frame / rate : null });
         const marks = [0, ...pass.ends.map((e) => e.frame)];
         const secs = pass.ends.map((e, i) => (e.frame - marks[i]) / rate);
         const done = secs.reduce((a, b) => Math.max(a, b), 0);
-        const open = ended ? null : (pass.audio.frames - marks.at(-1)) / rate;
+        const open = ended ? null : (pass.frames - marks.at(-1)) / rate;
         const worst = ended ? done : Math.max(done, open);
         const exact = pass.ends.every((e) => e.exact);
         timing.push({ section: name, ended, measured: ended, orders: secs.length, distinctOrders: new Set(pass.ends.map((e) => e.order)).size,
@@ -439,15 +474,19 @@ export async function checkAdaptive(input, options = {}) {
             ? `section "${name}": the longest order lasts ${round(done, 2)} s, over --max-wait ${t.maxWait} s: a game can wait that long for a change`
             : `section "${name}": an order has lasted at least ${round(worst, 2)} s, over --max-wait ${t.maxWait} s (${why} ${stoppedAt} s into the pass, ` +
               'with an order still playing): a game can wait at least that long for a change', { section: name });
-        } else if (!ended && !secs.length) {
+        } else if (!ended && !secs.length && !pass.timedOut && !budgetCut) {
           find('fail', 'wait', `section "${name}": no order ended within ${stoppedAt} s (${why}), so a game's request for a change would wait at least that long`, { section: name });
+        } else if (!ended && !secs.length) {
+          // Cut short by a limit, not by the song: not measured, like everything else a limit skips.
+          find('warn', 'wait', `section "${name}": its wait was not measured: no order ended before ${why} ${stoppedAt} s into the pass; ` +
+            'transitions out of it were not rendered', { section: name });
         } else if (!ended) {
           find('warn', 'wait', `section "${name}": its wait was not measured, at least ${round(worst, 2)} s: ${why} ${stoppedAt} s into the pass, ` +
             'with an order still playing; transitions out of it were not rendered', { section: name });
         }
       }
-      if (level === top && pass.endFrame !== null && pass.audio.frames > pass.endFrame) {
-        const seam = seamAt(pass.audio.left, pass.audio.right, pass.endFrame, window, rate, t);
+      if (outcome.seam) {
+        const { seam } = outcome;
         wraps.push({ section: name, exact: pass.wrapExact, ...seam, levelJump: false });
         ownJump.set(name, seam.jumpDb);
         noteSeam(name, name, `${name} wrapping to its start`, seam, pass.wrapExact);
@@ -553,7 +592,9 @@ export async function checkAdaptive(input, options = {}) {
   // A failure inside the profile is its own failed check: the web result above is kept whole.
   let runtime = null;
   if (godot) {
-    try { runtime = await godotProfile({ bytes, manifest, names, godotPasses, rate, fps: t.fps }); } catch (e) { runtime = godotFailure(t.fps, e); }
+    // Last in the budget: the seek comparisons get what the web checks left, and never take from them.
+    const limits = { seconds: Math.max(0, totalBudget - coverageSeconds - transitionSeconds), reason: totalReason, wallLeft };
+    try { runtime = await godotProfile({ bytes, manifest, names, godotPasses, rate, fps: t.fps, limits }); } catch (e) { runtime = godotFailure(t.fps, e); }
   }
   return {
     title, rate, thresholds: { silenceDb: t.silenceDb, jumpDb: t.jumpDb, seamMs: t.seamMs, clickMin: t.clickMin, clickRatio: t.clickRatio,
@@ -578,7 +619,7 @@ export async function checkAdaptive(input, options = {}) {
  * wrapper (engines/godot/cozy_adaptive.gd) does with the rows each section's timed pass played.
  * Its findings stay here, apart from the web checks' findings and summary.
  */
-async function godotProfile({ bytes, manifest, names, godotPasses, rate, fps }) {
+async function godotProfile({ bytes, manifest, names, godotPasses, rate, fps, limits }) {
   godotHooks.beforeProfile?.();
   const sections = [], found = [];
   const add = (list) => { for (const f of list) found.push(f); };
@@ -598,9 +639,18 @@ async function godotProfile({ bytes, manifest, names, godotPasses, rate, fps }) 
   }
   const firstOrders = Object.fromEntries([...godotPasses].map(([n, p]) => [n, p.firstOrderSeconds]));
   const measured = Object.fromEntries(names.filter((n) => godotPasses.has(n)).map((n) => [n, manifest.sections[n]]));
-  const { starts, rendered } = await seekStarts(bytes, measured, firstOrders, rate);
-  for (const s of sections) if (Object.hasOwn(starts, s.section)) s.seekStart = starts[s.section];
+  const { starts, skipped, rendered } = await seekStarts(bytes, measured, firstOrders, rate, limits);
+  for (const s of sections) {
+    if (Object.hasOwn(starts, s.section)) s.seekStart = starts[s.section];
+    const skip = skipped.find((x) => x.section === s.section);
+    if (skip) s.seekStart = { status: 'skipped', reason: skip.reason };
+  }
   add(seekVoiceFindings(starts));
+  // Not checked is a warning, as for the web checks' skipped passes and paths, never a failure.
+  if (skipped.length) {
+    found.push({ severity: 'warn', check: 'godot', rule: 'seek-voices', message: `${skipped.length} of ${Object.keys(measured).length} seek-voices comparisons were not rendered ` +
+      `(${[...new Set(skipped.map((x) => x.reason))].join('; ')}): ${skipped.map((x) => x.section).join(', ')}; they are listed under "not checked"` });
+  }
   const frameMs = round(1000 / fps, 1);
   if (sections.some((s) => s.measured)) {
     found.push({ severity: 'note', check: 'godot', rule: 'latency', message: `every change lands up to ${frameMs} ms (one frame at ${fps} fps) after its order boundary, ` +
@@ -714,7 +764,7 @@ export function formatReport(r, { source } = {}) {
     lines.push('');
   }
   lines.push(`summary: checked ${s.checked}, failed ${s.failed}, warnings ${s.warnings}, notes ${s.notes}, skipped ${s.skipped}; ` +
-    `rendered ${s.renderedSeconds} s of audio in ${s.wallSeconds} s`);
+    `rendered ${s.renderedSeconds} s of audio${r.runtime ? ` (and ${r.runtime.summary.renderedSeconds} s for the Godot profile)` : ''} in ${s.wallSeconds} s`);
   lines.push('Measured from renders only: nothing was listened to, and these numbers do not judge the music.');
   if (r.runtime) lines.push(`Godot: derived from the wrapper's source (${r.runtime.wrapper}); not run in Godot.`);
   return lines.join('\n');

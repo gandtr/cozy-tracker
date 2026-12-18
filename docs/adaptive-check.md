@@ -81,8 +81,9 @@ bridges of `demos/siege_to_night.it`), so they are checked in this order and sto
 3. every other pair of sections, direct;
 4. every other path through a bridge (`from -> bridge -> to`, three different sections).
 
-A path stops being rendered when the audio rendered for transitions would pass `--max-seconds`,
-or when the wall clock passes `--max-wall`. Every path that was not rendered is listed under
+A path stops being rendered when the audio rendered for transitions would pass `--max-seconds`
+(or what the section passes left of `--max-total-seconds`), or when the wall clock passes
+`--max-wall`. Every path that was not rendered is listed under
 **not checked** with the reason, and a warning counts them. An unchecked path never disappears
 from the report.
 
@@ -94,7 +95,7 @@ from the report.
 | `--via <section>` | none | Also route transitions through this section (repeatable). |
 | `--max-seconds <s>` | 1800 | Audio rendered for transitions before the rest are skipped. |
 | `--max-wall <s>` | 120 | Wall clock for the whole check; passes and paths after it are skipped. |
-| `--max-total-seconds <s>` | none | All audio the check renders (section passes, transitions and the Godot profile's seek renders); what does not fit is skipped and listed under **not checked**, and a pass cut short by it is `partial`. The MCP server sets it. |
+| `--max-total-seconds <s>` | none | All audio the check renders (section passes, transitions and the Godot profile's seek renders), spent in order of importance ([below](#how-the-limits-are-spent)); what does not fit is skipped and listed under **not checked**, and a pass cut short by it is `partial`. The MCP server sets it. |
 | `--silence-db <dB>` | -70 | A pass whose RMS is below this is effectively silent. |
 | `--jump-db <dB>` | 12 | A transition seam whose level change goes this far beyond the `from` section's own wrap is flagged. |
 | `--click <amount>` | 0.05 | The smallest discontinuity at a seam sample that is flagged as a click. |
@@ -102,6 +103,27 @@ from the report.
 | `--fps <n>` | 60 | The Godot profile's frame rate (with `--runtime godot` only): the wrapper reads the position once per frame. |
 | `--json [file]` | | The full result as JSON, to a file, or to stdout with `-` or no value (then no text report). Put it after the input, or write `--json=-`. |
 | `--strict` | | Warnings fail too, the Godot profile's included. |
+
+### How the limits are spent
+
+Nothing is reserved ahead. Each item gets what the items before it left, in this order:
+
+1. the timed pass of every section (its top intensity level), in manifest order: the wait, the
+   wrap and, with `--runtime godot`, the rows the profile reads;
+2. the other intensity levels of every section;
+3. transitions, in [the order above](#which-transitions-and-in-what-order), within `--max-seconds`
+   as well;
+4. with `--runtime godot`, the profile's seek comparisons (`seek-voices`), section by section. One
+   that does not fit is skipped and the next is still tried.
+
+So a Godot run spends the budget on the same web checks as a web run, with the same result, and
+its seek comparisons only use what is left. The wall clock (`--max-wall`) stops whatever is
+running when it runs out and skips the rest; each skipped item names the limit that stopped it. The
+audio rendered is `summary.renderedSeconds` plus, with `--runtime godot`,
+`runtime.summary.renderedSeconds`; together they stay within `--max-total-seconds`. A limit never
+fails the check by itself: what it skips is a warning (a failure with `--strict`), and a pass it cut
+short before any order ended is a wait not measured. Only a check in which nothing at all was
+rendered fails.
 
 Rendering runs at roughly 400 to 500 times real time on the demos (`demos/iron_lantern.it`:
 1317 s of audio in under 3 s), so the default budget of 30 minutes of audio is a few seconds of
@@ -166,11 +188,11 @@ Measured from renders only: nothing was listened to, and these numbers do not ju
 
 What fails: clipped samples in a pass, a pass or transition that could not be rendered, a
 transition whose target never starts, an order over `--max-wait` (finished, or still playing
-when the render stopped), a section in which no order ends before the render stops, a section no
+when the render stopped), a section in which no order ends before the pass stops at 300 s, a section no
 rendered path reached, and a check in which nothing ran. What warns: a silent pass, a level jump
 or click at a seam, a switch that was not exact, orders in no section, a wait that was not
-measured, and paths or passes left unchecked (a route that did not arrive within its limit
-included).
+measured (a pass the audio budget or the wall clock cut short included), and paths, passes or
+Godot seek comparisons left unchecked (a route that did not arrive within its limit included).
 
 ### The JSON result
 
@@ -271,7 +293,7 @@ the JSON's `shortestRow.exact` says which. `P` is one poll interval, `1 / fps`.
 | `invisible-end` | warning | 277-283; README 106-112 | an order end on which the order stays and the row does not go down; and, without rendering, every row of a section whose own jump leads back to it (the web scheduler's `restarts` fact) | a self-jumping row or a jump forward in the same order: never seen; a queued change waits (never starts, when the section has no boundary the poll can see). A self-jumping row the pass from row 0 never plays is reported "reached only by a jump": a jump from another section can land the module there (the wrapper adopts row 0 or 1 of a first order), and it stays |
 | `pattern-loop` | warning | 277-283, 298; README 97-104 | a row going back in an order without an order end (the web scheduler counted a loop) | a queued request can fire mid-order; on the section's last order the wrapper seeks back to the section's first order instead of playing the loop |
 | `adopt-row-1` | note | 254-259 | the module arriving by itself at row 1 of the section's first order | the web runtime seeks to row 0; the wrapper adopts row 1 |
-| `seek-voices` | note | 32-34, 94-95, 106-108; README 53-59 | the section's first order (at most 4 s) after a seek differing by 0.001 or more between sample sync on and off | rendered both ways with this repository's libopenmpt, every channel sounding: the most the two differ, and the RMS of the difference |
+| `seek-voices` | note | 32-34, 94-95, 106-108; README 53-59 | the section's first order (at most 4 s) after a seek differing by 0.001 or more between sample sync on and off | rendered both ways with this repository's libopenmpt, every channel sounding: the most the two differ, and the RMS of the difference. Rendered last, with the audio the web checks left: a comparison that does not fit is listed under `not checked` with one warning |
 
 Where the rule needs to know whether the module loops a section by its own jump, it uses what the
 web scheduler did at the end of the timed pass: a section start without a seek. The `rows01Ms`,
@@ -285,7 +307,8 @@ arrives at by a jump keeps the speed the order before set, which can differ.
 `wrapperLines`, `readmeLines` where the README states it, `threshold`, `severity` and the number of
 `findings`, so a clean result still says what was checked), `sections` (per section: `wrap`
 `adopted` or `seek`, `shortestRow`, `rowsUnderFrame`, `latency`, `firstOrderMs`, `lastOrderMs`,
-`rows01Ms`, `invisibleEnds`, `loopBacks`, `seekStart`), `findings` (`severity`, `check: "godot"`,
+`rows01Ms`, `invisibleEnds`, `loopBacks`, `seekStart`: `{ seconds, maxDiff, diffRmsDb }`, or
+`{ status: "skipped", reason }` when the comparison did not fit the audio budget or the wall clock), `findings` (`severity`, `check: "godot"`,
 `rule`, `message`), `unknowns`, and `summary` (`warnings`, `notes`, `renderedSeconds` for the
 seek renders). The web `findings` and `summary` do not include the profile's. If the profile itself
 fails, the web result is kept whole and `runtime` carries `error` and one failed check
