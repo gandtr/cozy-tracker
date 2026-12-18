@@ -11,7 +11,7 @@
 // Skipped where there is no `npm` on PATH, and on Windows (the .bin shims are .cmd files there).
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -258,6 +258,36 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
     assert.match(r.stderr, /refusing to overwrite the input/);
     assert.deepEqual(fs.readFileSync(song), fs.readFileSync(path.join(project, 'song.json')));
     assert.deepEqual(fs.readdirSync(path.dirname(song)), ['report.json']);
+  });
+
+  test('cozy-mcp answers initialize and tools/list over stdio, and builds a song in the project', async () => {
+    const child = spawn(path.join(project, 'node_modules', '.bin', 'cozy-mcp'), [], { cwd: project, env: ENV, stdio: ['pipe', 'pipe', 'pipe'] });
+    const replies = new Map();
+    let buf = '', stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => {
+      buf += d;
+      for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) { const m = JSON.parse(buf.slice(0, i)); if (m.id !== undefined) replies.get(m.id)?.(m); }
+    });
+    const ask = (id, method, params) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`no reply to ${method}\n${stderr}`)), 30_000);
+      replies.set(id, (m) => { clearTimeout(t); resolve(m); });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    try {
+      const init = await ask(1, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'install-check', version: '0' } });
+      assert.equal(init.result.serverInfo.name, 'cozy-tracker');
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      const list = await ask(2, 'tools/list', {});
+      assert.ok(list.result.tools.some((t) => t.name === 'build_song'));
+      const built = await ask(3, 'tools/call', { name: 'build_song', arguments: { path: 'tone.json', output: 'build/mcp-tone.it' } });
+      assert.ok(!built.result.isError, built.result.content[0].text);
+      assert.deepEqual(built.result.structuredContent.files.map((f) => f.path), ['build/mcp-tone.it']);
+      wrote('build/mcp-tone.it');
+    } finally {
+      child.stdin.end();
+      await new Promise((r) => child.on('close', r));
+    }
   });
 
   test('every exports entry that loads under Node imports from the installed package', () => {
