@@ -9,6 +9,7 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 - [Home](https://tracker.coze.org/): what Cozy Tracker is, the adaptive manifest and a live demo
 - [Listen](https://tracker.coze.org/listen/): a jukebox of example songs playing in the browser
 - [Player](https://tracker.coze.org/player/): a browser tracker that plays and inspects IT, MOD, XM, S3M and SID modules and edits JSON songs; an Impulse Tracker module can be converted to an editable song in the page (the other formats play only)
+- [Embed player](https://github.com/gandtr/cozy-tracker/blob/main/docs/share.md): `https://tracker.coze.org/embed/?song=<url>` plays one module or song JSON in an iframe; share pages under `/s/` carry it for posted links
 
 ## Command-line tools
 
@@ -27,6 +28,7 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 - `cozy-sound-library`: instrument presets and auditions
 - `cozy-hosted-build`: a bounded build of an untrusted song, as the hosted studio builds it
 - `cozy-preview`: a local server (127.0.0.1 only) that opens the browser tracker on the songs and modules of your own project, to play, edit and save them
+- `cozy-share`: a static share page for a song (Open Graph and X player tags, oEmbed, a waveform card) that plays it in the embed player where the link is posted
 - `cozy-mcp`: a Model Context Protocol server that gives an AI assistant these tools, the format guide and the examples, inside one project directory
 
 ## Plugin

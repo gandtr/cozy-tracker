@@ -64,7 +64,8 @@
     "cozy-diff": "tools/song-diff.js",
     "cozy-listen": "tools/listen.js",
     "cozy-mcp": "tools/mcp-server.js",
-    "cozy-preview": "tools/preview.js"
+    "cozy-preview": "tools/preview.js",
+    "cozy-share": "tools/share.js"
   },
   "exports": {
     "./adaptive": "./player/cozy-adaptive.js",

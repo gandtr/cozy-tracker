@@ -13,6 +13,7 @@ const BROWSER_SAFE = [
   'tools/synth.js', 'tools/synth-presets.js', 'tools/validate-song.js', 'tools/analysis-core.js',
   'tools/sample-overrides.js', 'tools/wav.js', 'tools/render-core.js',
   'tools/sid-compile.js', 'tools/asm6502.js', 'tools/sid-data.js', 'tools/sid-tracks.js', 'tools/validate-sid.js',
+  'tools/pixel-font.js',
 ];
 const listJs = (dir) => fs.existsSync(path.join(ROOT, dir))
   ? fs.readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith('.js')).map((f) => `${dir}/${f}`) : [];
@@ -26,7 +27,7 @@ const NODE_ONLY = new RegExp(`^(?:node:|(?:${builtins.map((m) => m.replace(/[.*+
 const IMPORT = /\b(?:(?:import|export)\s+(?:[\w*{}\s,$]+?\s+from\s+)?|import\s*\(\s*)['"]([^'"]+)['"]/g;
 
 test('browser modules import nothing Node-only', () => {
-  const roots = [...BROWSER_SAFE, ...listJs('tools/hosted'), ...listJs('player')]
+  const roots = [...BROWSER_SAFE, ...listJs('tools/hosted'), ...listJs('player'), ...listJs('embed')]
     .filter((rel) => fs.existsSync(path.join(ROOT, rel)));
   const seen = new Set(), problems = [];
   const visit = (rel) => {
@@ -45,6 +46,7 @@ test('browser modules import nothing Node-only', () => {
   };
   roots.forEach(visit);
   assert.ok(seen.has('tools/analysis-core.js') && seen.has('tools/hosted/admit.js'), 'the hosted core is scanned');
+  assert.ok(seen.has('embed/embed.js') && seen.has('player/module-kind.js'), 'the embed player is scanned');
   assert.deepEqual(problems, []);
 });
 

@@ -392,6 +392,10 @@ MIDI cannot carry.
   visualizers), embedded on the landing page too.
 - `player/cozy-score.js` (CozyScore) is for a soundtrack of separate modules: it cues the next
   module on the playing one's bar line and crossfades.
+- `embed/` is a small player for one song in an iframe (`embed/?song=<url>`), and `cozy-share`
+  (`tools/share.js`) writes a static share page for a song, with the tags X and others read, a
+  waveform card and an oEmbed file, so a posted link can play the song. See
+  [docs/share.md](docs/share.md).
 
 `cozy-preview` (`tools/preview.js`) opens this tracker on your own project: run it in the
 project directory (`cozy-preview songs/theme.json`) and open the URL it prints. It lists the
@@ -427,6 +431,7 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
 - `player/` — the browser tracker, the adaptive and score runtimes, vendored chiptune3 +
   libopenmpt and the cRSID build
 - `listen/` — the jukebox
+- `embed/` and `s/`: the embed player, and the share pages of the jukebox's tracks
 - `engines/godot/` — CozyAdaptive for Godot 4
 - `demos/` — prebuilt modules and manifests
 - `docs/` — [composing.md](docs/composing.md) (the starter composing guide),
@@ -435,7 +440,7 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
   [adaptive-check.md](docs/adaptive-check.md) (checking an adaptive song),
   [schema.md](docs/schema.md) (the schemas), [loudness.md](docs/loudness.md),
   [song-diff.md](docs/song-diff.md), [listening.md](docs/listening.md),
-  [lint-instruments.md](docs/lint-instruments.md), [mcp.md](docs/mcp.md)
+  [lint-instruments.md](docs/lint-instruments.md), [mcp.md](docs/mcp.md), [share.md](docs/share.md)
 - `vendor/` — itwriter and the cRSID source
 - `tests/` — `npm test` (Node's test runner; nothing is played aloud)
 - `build/` — generated files (not in git)

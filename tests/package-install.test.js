@@ -151,7 +151,7 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
       'vendor/itwriter/LICENSE', 'player/vendor/chiptune3/LICENSE', 'player/vendor/chiptune3/OPENMPT-LICENSE.txt',
       'player/vendor/crsid/crsid.wasm', 'sid/driver.s', 'songs/lib.js', 'schema/song.schema.json'])
       assert.ok(fs.existsSync(path.join(installed, f)), `${f} is in the package`);
-    for (const f of ['tests', 'demos', 'assets', 'index.html', '.github', '.claude', 'build'])
+    for (const f of ['tests', 'demos', 'assets', 'index.html', '.github', '.claude', 'build', 'embed', 's'])
       assert.ok(!fs.existsSync(path.join(installed, f)), `${f} is not in the package`);
     for (const bin of Object.keys(PKG.bin)) {
       const p = path.join(project, 'node_modules', '.bin', bin);
@@ -210,6 +210,13 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
     assert.equal(back.samples[0].file, 'wavs/01.wav');
     run('cozy-json2it', ['back.json']);
     wrote('build/back.it');
+  });
+
+  test('cozy-share writes a share page under the project, card included, and --check agrees', () => {
+    const args = ['song.json', '--url', 'http://localhost:8123/s/song/', '--out', 'share/song'];
+    run('cozy-share', args);
+    wrote('share/song/index.html', 'share/song/oembed.json', 'share/song/card.png', 'share/song/song.it');
+    assert.match(run('cozy-share', [...args, '--check']), /up to date/);
   });
 
   test('cozy-adaptive-check', () => {
