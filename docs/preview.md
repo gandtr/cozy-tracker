@@ -118,14 +118,23 @@ requests, though without CORS it cannot read the answers. The preview defends ag
   `JSON.stringify(song, null, 1)`, the format of ⬇ json. The destination must end in `.json` (not
   `.cozy.json`), lie inside the workspace with no symlink anywhere on its path and no dot file or
   dot directory in it, and be either a song this run served (the song you opened, or one you saved
-  earlier) or a file that does not exist yet, created exclusively. Any other existing file is
-  never replaced. A song with a generator beside it (`<name>.gen.js`) is refused, as the MCP
-  server's `save_song` refuses it: the generator is the song's source; edit it and run it. A
-  replacement is written to a temporary file in the same directory and renamed over the old one.
-  `If-Match` with the ETag the page loaded refuses a save over a file that changed since
-  (`412`). There is no delete and no other method (`405`).
+  earlier) or a file that does not exist yet. Any other existing file is never replaced. A song
+  with a generator beside it (`<name>.gen.js`) is refused, as the MCP server's `save_song`
+  refuses it: the generator is the song's source; edit it and run it. There is no delete and no
+  other method (`405`).
+- **A save lands only on the version it checked** (`tools/preview-write.js`). Saves run one at a
+  time. The page sends `If-Match` with the ETag of the response its song was loaded from, and a
+  file that changed since is refused (`412`); without `If-Match` the server compares with the
+  version it found when the save began. The new text goes to a temporary file in the same
+  directory; then the file's ETag is read once more and must still match, and the temporary file
+  is renamed over it. A new file is created by hard-linking the temporary file to its name, which
+  fails if anything is there by then (`412`; on a file system without hard links, an exclusive
+  copy). **What remains:** another program that writes the file in the instant between that last
+  ETag read and the rename is replaced, and the preview reports the save as done. The ETag is the
+  file's size, modification time in nanoseconds and inode, so on a file system with coarse
+  timestamps an in-place edit of the same size within one timestamp tick is not seen either.
 - **Limits.** Headers at most 16 KiB and within 10 s; a whole request within 60 s; 32
-  connections at once; idle sockets close after 2 minutes; one save at a time.
+  connections at once; idle sockets close after 2 minutes; saves one at a time.
 
 What this does not cover:
 
@@ -155,6 +164,11 @@ nothing changes and nothing extra is requested.
 - A module (`.it`) opens and plays as usual; ✎ edit converts it to a song with the existing
   flow. Saving the converted song asks for a name (the module's, with `.json`, beside it) and
   writes a new file; the module itself is never written.
+- A save belongs to the song it was started for: the file it goes to and the ETag it checks
+  against are kept with that song, taken from the load that opened it (never from an older load
+  that finished later). While a save is in flight, no other song opens (the status says to wait),
+  and no save starts while a song is opening. If a song opened some other way meanwhile, the
+  save's answer changes nothing about it.
 - The status next to the buttons says what was saved, or the server's reason when it refused
   (an invalid song, a generator, a file that exists, a file that changed on disk). The song
   stays unsaved until a save succeeds; the "discard unsaved edits?" question works as before.

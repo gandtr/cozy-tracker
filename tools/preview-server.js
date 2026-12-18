@@ -21,7 +21,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { PACKAGE_ROOT, ToolError, resolvePath, writeOut, workspaceRoot } from './mcp-workspace.js';
+import { PACKAGE_ROOT, ToolError, resolvePath, workspaceRoot } from './mcp-workspace.js';
+import { etagOf, writeChecked, WriteConflict } from './preview-write.js';
 import { validateSong } from './validate-song.js';
 import { MAX_SONG_JSON_BYTES } from '../player/read-bounded.js';
 import { PAGE, packageFiles, mimeOf, workspaceKind, scanWorkspace, inlineScript, scriptHash } from './preview-files.js';
@@ -76,23 +77,20 @@ function cookies(req) {
   return out;
 }
 
-/** A file's validator: size, modification time in nanoseconds and inode. */
-export function etagOf(abs) {
-  const st = fs.statSync(abs, { bigint: true });
-  return `"${st.size.toString(16)}-${st.mtimeNs.toString(16)}-${st.ino.toString(16)}"`;
-}
+export { etagOf };
 
 /**
  * Start a server. options: { root (the workspace), port (0: a free one), song (a workspace-
- * relative path to open first, already vetted), limits, log }. Resolves { server, port, origin,
- * url, token, close }.
+ * relative path to open first, already vetted), limits, log, beforeCommit (tests: runs just
+ * before a save's last check) }. Resolves { server, port, origin, url, token, close }.
  */
-export async function startPreview({ root, port = 0, song = null, limits = PREVIEW_LIMITS, log = () => {} } = {}) {
+export async function startPreview({ root, port = 0, song = null, limits = PREVIEW_LIMITS, log = () => {}, beforeCommit } = {}) {
   root = workspaceRoot(root);
   const token = crypto.randomBytes(32).toString('base64url'); // 256 bits, per run
   const pkg = packageFiles(PACKAGE_ROOT);
   const opened = new Set(); // real paths of the songs this run served: the files a save may replace
-  let saving = false;
+  let writes = Promise.resolve(); // saves run one at a time: each checks and writes after the last one finished
+  const serialized = (fn) => { const run = writes.then(fn); writes = run.catch(() => {}); return run; };
   let cookieName = 'cozy_preview';
   let allowedHosts = new Set();
 
@@ -324,16 +322,16 @@ ${rows}
     if (req.headers[SAVE_HEADER] !== SAVE_HEADER_VALUE) throw new HttpError(403, `refused: a save needs the ${SAVE_HEADER} header`);
     if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'refused: a save sends application/json');
     if (!/\.json$/i.test(rel) || /\.cozy\.json$/i.test(rel)) throw new HttpError(400, 'refused: only a song file (.json, not .cozy.json) is saved');
-    if (saving) throw new HttpError(503, 'another save is in progress; try again');
-    saving = true;
-    try {
-      const body = await readBody(req, limits.maxBodyBytes);
-      let song;
-      try { song = JSON.parse(body.toString('utf8')); } catch (e) { throw new HttpError(400, `not saved: the body is not JSON (${e.message})`); }
-      if (!song || typeof song !== 'object' || Array.isArray(song)) throw new HttpError(422, 'not saved: a song is a JSON object');
-      const errors = validateSong(song, { sid: song.sid !== undefined });
-      if (errors.length) throw new HttpError(422, `not saved: the song is invalid (${errors.length} error${errors.length === 1 ? '' : 's'})\n` +
-        errors.slice(0, 20).map((e) => `  ${e}`).join('\n') + (errors.length > 20 ? `\n  … and ${errors.length - 20} more` : ''));
+    const body = await readBody(req, limits.maxBodyBytes);
+    let song;
+    try { song = JSON.parse(body.toString('utf8')); } catch (e) { throw new HttpError(400, `not saved: the body is not JSON (${e.message})`); }
+    if (!song || typeof song !== 'object' || Array.isArray(song)) throw new HttpError(422, 'not saved: a song is a JSON object');
+    const errors = validateSong(song, { sid: song.sid !== undefined });
+    if (errors.length) throw new HttpError(422, `not saved: the song is invalid (${errors.length} error${errors.length === 1 ? '' : 's'})\n` +
+      errors.slice(0, 20).map((e) => `  ${e}`).join('\n') + (errors.length > 20 ? `\n  … and ${errors.length - 20} more` : ''));
+    const text = JSON.stringify(song, null, 1);
+    // From here to the write, one save at a time: the checks and the write see the same file.
+    return serialized(() => {
       let out;
       try { out = resolvePath(root, rel, { kind: 'output', label: 'path' }); } catch (e) { if (e instanceof ToolError) throw new HttpError(403, `not saved: ${e.message}`); throw e; }
       if (out.rel.split('/').some((s) => s.startsWith('.'))) throw new HttpError(403, 'not saved: a path with a dot file or directory');
@@ -344,27 +342,25 @@ ${rows}
         'edit the generator and run it, or save this version under another name.');
       const exists = fs.existsSync(out.abs);
       if (exists && req.headers['if-none-match'] === '*') throw new HttpError(412, `not saved: ${out.rel} exists; save under a new name`);
+      let expect = null; // the version the write must still find: null, a new file
       if (exists) {
         if (!opened.has(out.abs)) throw new HttpError(409, `not saved: ${out.rel} exists and is not the song opened in this preview; it is never replaced. Save under a new name.`);
+        expect = etagOf(out.abs);
         const want = req.headers['if-match'];
-        if (want !== undefined && want !== '*' && want !== etagOf(out.abs))
-          throw new HttpError(412, `not saved: ${out.rel} changed on disk since it was opened`);
+        if (want !== undefined && want !== '*' && want !== expect) throw new HttpError(412, `not saved: ${out.rel} changed on disk since it was opened`);
       } else if (req.headers['if-match'] !== undefined && req.headers['if-match'] !== '*') {
         throw new HttpError(412, `not saved: ${out.rel} no longer exists`);
       }
-      const text = JSON.stringify(song, null, 1);
       let file;
-      try { file = writeOut(root, out.rel, text, { exclusive: !exists, label: 'path' }); } catch (e) {
-        if (e instanceof ToolError) throw new HttpError(exists ? 403 : 409, `not saved: ${exists ? e.message : `${out.rel} was created meanwhile; save under a new name`}`);
+      try { file = writeChecked(root, out.rel, text, { expect, beforeCommit }); } catch (e) {
+        if (e instanceof WriteConflict) throw new HttpError(412, `not saved: ${e.message}`);
+        if (e instanceof ToolError) throw new HttpError(403, `not saved: ${e.message}`);
         throw e;
       }
       opened.add(out.abs);
-      const etag = etagOf(out.abs);
       log(`cozy-preview: saved ${file.path} (${file.bytes} bytes)`);
-      send(req, res, exists ? 200 : 201, JSON.stringify({ path: file.path, bytes: file.bytes, created: !exists }), 'application/json; charset=utf-8', { ETag: etag });
-    } finally {
-      saving = false;
-    }
+      send(req, res, exists ? 200 : 201, JSON.stringify({ path: file.path, bytes: file.bytes, created: !exists }), 'application/json; charset=utf-8', { ETag: file.etag });
+    });
   }
 
   function readBody(req, limit) {

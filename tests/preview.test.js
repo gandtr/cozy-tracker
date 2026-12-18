@@ -15,7 +15,7 @@ import { startPreview, PREVIEW_LIMITS } from '../tools/preview-server.js';
 import { packageFiles, inlineScript, scriptHash } from '../tools/preview-files.js';
 import { validateSong } from '../tools/validate-song.js';
 import { jsTokens } from './js-tokens.js';
-import { trackerPage, flushTasks } from './tracker-page-harness.js';
+import { trackerPage, flushTasks, deferred } from './tracker-page-harness.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const SONG = JSON.parse(fs.readFileSync(path.join(ROOT, 'songs/lantern_walk.json'), 'utf8'));
@@ -363,6 +363,62 @@ describe('cozy-preview: saving', () => {
   });
 });
 
+describe('cozy-preview: a save never lands on content it did not check', () => {
+  // A second server over the same workspace whose saves call `hook` just before their last check:
+  // it stands in for another program (an editor, the assistant) writing at that moment.
+  async function withHook(hook, fn) {
+    const q = await startPreview({ root: ws, port: 0, beforeCommit: (abs) => hook(abs) });
+    const ask = (method, target, headers, body) => new Promise((resolve, reject) => {
+      const r = http.request({ host: '127.0.0.1', port: q.port, method, path: target, agent: false,
+        headers: { Host: `127.0.0.1:${q.port}`, Cookie: `${q.cookieName}=${q.token}`, ...headers } }, (res) => {
+        let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: b }));
+      });
+      r.on('error', reject);
+      r.end(body);
+    });
+    try { await fn(ask); } finally { await q.close(); }
+  }
+  const leftovers = (dir) => fs.readdirSync(path.join(ws, dir)).filter((f) => f.startsWith('.cozy-preview-'));
+
+  test('an edit made between the check and the rename is kept, and the save is refused', async () => {
+    put('race/edited.json', JSON.stringify(small('original'), null, 1));
+    let once = true;
+    await withHook((abs) => { if (once) { once = false; fs.writeFileSync(abs, JSON.stringify(small('from an editor'), null, 1)); } }, async (ask) => {
+      const opened = await ask('GET', '/project/race/edited.json');
+      const r = await ask('PUT', '/project/race/edited.json', saveHeaders({ 'If-Match': opened.headers.etag }), JSON.stringify(small('from the page')));
+      assert.equal(r.status, 412, r.text);
+      assert.match(r.text, /changed on disk/);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(ws, 'race/edited.json'), 'utf8')).title, 'from an editor');
+      // Without If-Match too: the server compares with the version it found when the save began.
+      once = true;
+      const again = await ask('PUT', '/project/race/edited.json', saveHeaders(), JSON.stringify(small('from the page')));
+      assert.equal(again.status, 412, again.text);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(ws, 'race/edited.json'), 'utf8')).title, 'from an editor');
+    });
+    assert.deepEqual(leftovers('race'), []);
+  });
+
+  test('a new file someone else creates first is never replaced', async () => {
+    await withHook((abs) => { if (!fs.existsSync(abs)) fs.writeFileSync(abs, JSON.stringify(small('theirs'), null, 1)); }, async (ask) => {
+      const r = await ask('PUT', '/project/race/new.json', saveHeaders({ 'If-None-Match': '*' }), JSON.stringify(small('ours')));
+      assert.equal(r.status, 412, r.text);
+      assert.match(r.text, /created meanwhile/);
+    });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ws, 'race/new.json'), 'utf8')).title, 'theirs');
+    assert.deepEqual(leftovers('race'), []);
+  });
+
+  test('two saves of one version at once: one lands, the other is refused', async () => {
+    put('race/twice.json', JSON.stringify(small('first'), null, 1));
+    await get('/project/race/twice.json');
+    const etag = (await request('HEAD', '/project/race/twice.json')).headers.etag;
+    const [a, b] = await Promise.all(['A', 'B'].map((who) => putSong('race/twice.json', small(who), { 'If-Match': etag })));
+    assert.deepEqual([a.status, b.status].sort(), [200, 412], `${a.text} / ${b.text}`);
+    const winner = a.status === 200 ? 'A' : 'B';
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ws, 'race/twice.json'), 'utf8')).title, winner);
+  });
+});
+
 describe('cozy-preview: limits', () => {
   test('a slow request is dropped, and connections past the limit are not served', async () => {
     const q = await startPreview({ root: ws, port: 0, limits: { ...PREVIEW_LIMITS, headersTimeoutMs: 300, requestTimeoutMs: 600, maxConnections: 2 } });
@@ -558,6 +614,80 @@ describe('the tracker page under cozy-preview', () => {
     assert.equal(saves[1].url, '/project/build/walk.json');
     assert.equal(saves[1].headers['If-Match'], '"new"');
     assert.equal(t.prompts.length, 1);
+  });
+
+  test('no song opens while a save is in flight, and a save stays with the song it was started for', async () => {
+    const files = { '/project/songs/a.json': { body: small('A'), etag: '"a1"' }, '/project/songs/b.json': { body: small('B'), etag: '"b1"' } };
+    const held = [];
+    const { t, saves } = previewPage({ search: '?muted=1&song=/project/songs/a.json', files, promptAnswer: 'songs/a_copy.json',
+      putReply: () => { const d = deferred(); held.push(d); return d.promise; } });
+    await settle(t);
+    const $ = (id) => t.document.getElementById(id);
+    const docA = t.tracker.doc;
+    $('previewSaveAs').onclick(); // "save as" A: its answer is held
+    await settle(t);
+    assert.equal(held.length, 1);
+    await t.load('/project/songs/b.json'); // refused while the save is in flight
+    assert.equal(t.tracker.doc, docA);
+    assert.match($('previewStatus').textContent, /a save is in progress/);
+    assert.ok(!t.requests.some((r) => r.url === '/project/songs/b.json'));
+    // Something else opens B meanwhile (the tracker's own path): the save's answer is then A's alone.
+    await t.tracker.load(small('B elsewhere'), { name: 'b.json' });
+    await settle(t);
+    const docB = t.tracker.doc;
+    assert.notEqual(docB, docA);
+    held[0].resolve(new Response(JSON.stringify({ created: true }), { status: 201, headers: { ETag: '"copy"' } }));
+    await settle(t);
+    assert.ok(!t.replaced.some((u) => u.includes('a_copy')), 'the address bar never names A\'s copy for B');
+    // B saved now is not written to A's copy: it has no file of its own yet, so it asks for a name.
+    t.document.getElementById('previewSave').onclick();
+    await settle(t);
+    assert.equal(t.prompts.length, 2, 'B asks for its own name');
+    // And A's ordinary saves keep A's ETag across a switch of songs.
+    const page = previewPage({ search: '?muted=1&song=/project/songs/a.json', files: { ...files } });
+    await settle(page.t);
+    page.t.document.getElementById('previewSave').onclick();
+    await settle(page.t);
+    page.t.serve('/project/songs/b.json', small('B'));
+    await page.t.load('/project/songs/b.json');
+    await settle(page.t);
+    page.t.document.getElementById('previewSave').onclick();
+    await settle(page.t);
+    assert.deepEqual(page.saves.map((x) => [x.url, x.headers['If-Match']]), [['/project/songs/a.json', '"a1"'], ['/project/songs/b.json', '"b1"']]);
+    assert.equal(saves.length, 2);
+    assert.equal(saves[1].headers['If-None-Match'], '*', 'as a new file, which the server never puts over A\'s copy');
+  });
+
+  test('a superseded load never lends its ETag to the content that opened', async () => {
+    const answers = [];
+    let n = 0;
+    const handler = (url, init = {}) => {
+      if (url === '/__cozy/hello') return json({ preview: 1, prefix: '/project/', workspace: 'project' });
+      if (init.method === 'PUT') { answers.push(init.headers); return new Response('{}', { status: 200, headers: { ETag: '"saved"' } }); }
+      if (url !== '/project/songs/a.json' || init.method === 'HEAD') return new Response(null, { status: 200, headers: { ETag: '"v1"' } });
+      const d = deferred();
+      (n++ === 0 ? (first = d) : (second = d));
+      return d.promise;
+    };
+    let first, second;
+    const t = trackerPage({ search: '?muted=1', preview: true, handler });
+    await settle(t);
+    t.document.getElementById('url').value = '/project/songs/a.json';
+    t.document.getElementById('loadUrl').onclick(); // the first load (superseded below)
+    t.document.getElementById('loadUrl').onclick(); // the second, newest load
+    await settle(t);
+    t.holdCompiles(true);
+    second.resolve(new Response(JSON.stringify(small('old')), { headers: { ETag: '"v1"' } })); // the newest load reads the old version…
+    await settle(t);
+    first.resolve(new Response(JSON.stringify(small('new')), { headers: { ETag: '"v2"' } })); // …and the superseded one the new
+    await settle(t);
+    for (const c of t.compileRequests) c.release();
+    await settle(t);
+    assert.equal(t.tracker.doc.json.title, 'old');
+    t.document.getElementById('previewSave').onclick();
+    await settle(t);
+    assert.equal(answers.length, 1);
+    assert.equal(answers[0]['If-Match'], '"v1"', 'the ETag of the response whose content opened');
   });
 
   test('without the token the page says so and offers no save', async () => {
