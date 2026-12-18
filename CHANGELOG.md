@@ -100,6 +100,16 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Fixed
 
+- The tracker page: an Impulse Tracker module opened by URL shows its first pattern, order list
+  and names at load, without playing (other formats say their patterns show once they play);
+  edit mode keeps at least sixteen rows of grid; volume and pan read as decimal in the grid and
+  the box, as the song format writes them; channel meters fall to zero when playback stops; a
+  song's length is its labelled estimate and follows edits; the Load box and the address bar
+  agree. What the page computes at load is capped, so a crafted module cannot stall it.
+- The adaptive starter: Stop returns every readout to idle and a new Start shows what was
+  requested; shapes drift past the lantern instead of converging on it, a touch always brings
+  combat, and a transition is not countermanded before it has arrived; the page links to its
+  sources and fits a phone screen. The cue is unchanged.
 - `hosted-build-cli` no longer deletes its own input: a song, assets manifest or asset file that is
   one of the files it writes in `--out` (for example a song saved as
   `build/hosted/report/report.json`, whose default `--out` owns `report.json`) is refused before
