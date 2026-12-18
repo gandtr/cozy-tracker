@@ -30,9 +30,10 @@ there is no option to make it.
 
 The workspace is `--root` or the working directory, as for the MCP server ([mcp.md](mcp.md)); a
 song or module named on the command line is relative to it and must be inside it. With the plugin
-installed ([plugin.md](plugin.md)) the assistant can start the preview for you: the skill runs
-`node "${CLAUDE_PLUGIN_ROOT}/tools/preview.js" <song>` in the background from the project
-directory and gives you the URL. Installed from npm, the command is `cozy-preview`.
+installed ([plugin.md](plugin.md)) the assistant can start the preview for you when it has a
+shell: the skill runs `node <plugin folder>/tools/preview.js <song>` (the plugin folder is two
+levels above the skill file) in the background from the project directory and gives you the URL.
+Installed from npm, the command is `cozy-preview`.
 
 ## What it serves
 

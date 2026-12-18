@@ -10,6 +10,23 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- The plugin as a skills-only package for OpenAI's plugin directory: `node tools/pack-plugin.js
+  openai [--out <file>] [--check]` writes a deterministic ZIP (one top-level folder; the Agent
+  Plugins manifest made from `.codex-plugin/plugin.json`, the one source of the listing; the
+  skill; the MCP server's guides copied beside it as `references/`; the icons) after checking
+  it against the directory's documented limits, and writes nothing when a check fails. See
+  [docs/plugin-submission.md](docs/plugin-submission.md).
+- The skill works in three modes: with the MCP tools; with the command-line tools in a shell
+  (from the plugin folder or an installed package; it never installs them itself); and with
+  neither, when it writes the song JSON from the guides, checks it by hand, hands it over as a
+  file or one code block and points to the browser tracker, saying every time that no tool
+  validated, built or measured it. It names no client. See [docs/plugin.md](docs/plugin.md).
+- `cozy-listen status --no-history`: the report from the ledger and the current build alone, with
+  no git history read and no earlier version compiled. The MCP server's `listening_status` uses it.
+- `cozy-mcp --root-from-env <NAME>`: the workspace is the directory the environment variable
+  holds, and the server refuses to start when it is unset, empty or not a directory. The plugin
+  manifest starts the server with `--root-from-env CLAUDE_PROJECT_DIR`, so its arguments carry no
+  variable but the plugin root.
 - `cozy-preview` (`tools/preview.js`): the browser tracker on your own project, served on
   127.0.0.1 only behind a per-run token, with save and reload-from-disk controls on the page
   when it is served this way. `mountTracker` takes `fetchBase`. See [docs/preview.md](docs/preview.md).
@@ -103,6 +120,20 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Fixed
 
+- MCP server: `import_module` checks the song and every sample destination before writing
+  anything (an existing sample is replaced only with `overwrite`) and refuses a song that a
+  generator owns, as `save_song` does; one song-path rule for reading, saving and importing; one
+  size rule for every result (the structured result and the text each bounded, a cut result
+  keeping its required properties and saying what was omitted); one deadline per call, shared by
+  its child processes, after which nothing is published, and a failed call removes only the files
+  it created; `build_song` reports a MOD that fails mod-check as an error. The `revise_song`
+  prompt no longer sends a SID song to `render_song`, which refuses it.
+- adaptive-check: the audio budget is spent in order of importance (timed passes, other levels,
+  transitions, then Godot seek comparisons), so `--runtime godot` with a small
+  `--max-total-seconds` no longer renders nothing and fails.
+- Tracker: a jump back into rows not yet played no longer reads as an endless loop; opening a
+  local file clears `?song=`; song URLs with a query or fragment open as songs, and `.cozy.json`
+  manifests are refused.
 - The tracker page: an Impulse Tracker module opened by URL shows its first pattern, order list
   and names at load, without playing (other formats say their patterns show once they play);
   edit mode keeps at least sixteen rows of grid; volume and pan read as decimal in the grid and

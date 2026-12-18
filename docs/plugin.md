@@ -4,16 +4,19 @@ This repository is also a plugin for AI coding assistants. Installed, it gives t
 cozy-tracker MCP server ([mcp.md](mcp.md)) and a skill that teaches it the compose, build and
 check loop. Everything runs on your computer, inside the project you work in. Nothing is
 published to a package registry and nothing is hosted: the plugin is this repository, and the
-server runs from the plugin's own copy with `node`.
+server runs from the plugin's own copy with `node`. Where no server can run, as in OpenAI's
+plugin directory, the skill travels alone and writes songs without the checks
+([what the skill does in each mode](#what-the-skill-does-in-each-mode)).
 
 ## What it contains
 
 | File | What it is |
 |---|---|
-| [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) | The plugin manifest. It declares the MCP server `cozy-tracker`, started as `node ${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js --root ${CLAUDE_PROJECT_DIR}`. |
+| [`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json) | The plugin manifest. It declares the MCP server `cozy-tracker`, started as `node ${CLAUDE_PLUGIN_ROOT}/tools/mcp-server.js --root-from-env CLAUDE_PROJECT_DIR`: the arguments carry no variable but the plugin root, and the server reads the project directory from the environment variable `CLAUDE_PROJECT_DIR` (see [The project directory](#the-project-directory)). |
 | [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json) | A marketplace named `cozy-audio` with one plugin, `cozy-tracker`, whose source is the repository root (`./`). |
-| [`skills/cozy-tracker/SKILL.md`](../skills/cozy-tracker/SKILL.md) | The skill: when to use the tools, the loop (read the guides, write, `validate_song`, `lint_song`, `build_song`, `render_song`, `check_adaptive`, `diff_songs`, `compare_loudness`, `listening_status`), the rule that nobody listened, and what to report. |
-| [`.codex-plugin/plugin.json`](../.codex-plugin/plugin.json) | The manifest Codex reads instead of the Claude one: the skill only (see [Codex](#codex)). |
+| [`skills/cozy-tracker/SKILL.md`](../skills/cozy-tracker/SKILL.md) | The skill, one file for every client: the loop (read the guides, write, `validate_song`, `lint_song`, `build_song`, `render_song`, `check_adaptive`, `diff_songs`, `compare_loudness`, `listening_status`) with the MCP tools, the same loop with the command-line tools, and what it does with neither; the rule that nobody listened; and what to report. |
+| [`.codex-plugin/plugin.json`](../.codex-plugin/plugin.json) | The manifest Codex reads instead of the Claude one: the skill only (see [Codex](#codex)). It is also the one source of the OpenAI directory listing (name, descriptions, category, prompts, icons, URLs). |
+| [`tools/pack-plugin.js`](../tools/pack-plugin.js) | Packs the skills-only ZIP for OpenAI's plugin directory from that manifest, the skill and the guides (see [OpenAI's plugin directory](#openais-plugin-directory-and-chatgpt)). |
 | `tools/`, `player/`, `vendor/`, `docs/`, `schema/`, `songs/`, `examples/`, ... | The rest of the repository. The server needs `tools/`, the vendored players and the docs and examples it serves. |
 
 The server offers fifteen tools, and the skill says when to use each: besides the loop above,
@@ -34,7 +37,8 @@ server. There are no npm dependencies and nothing to install or build.
 | Claude Cowork, in a session on your computer | from this repository's marketplace, on your claude.ai plugins page | yes, documented for local servers; not tested here | yes |
 | Claude Desktop, chat | `claude_desktop_config.json` with a cloned checkout | yes | no |
 | OpenAI Codex (CLI, ChatGPT desktop app) | from this repository's marketplace, plus an entry in each project's `.codex/config.toml` | yes, through that entry | yes |
-| claude.ai chat (web, mobile), ChatGPT chat and the ChatGPT plugin directory | not supported | no | no |
+| ChatGPT and Codex through OpenAI's plugin directory | the skills-only package, once it is listed ([below](#openais-plugin-directory-and-chatgpt)) | no | yes: the command-line tools where a shell has them, otherwise songs without checks |
+| claude.ai chat (web, mobile) | from this repository's marketplace, on your claude.ai plugins page | no | yes, without checks |
 
 ## Claude Code
 
@@ -84,9 +88,9 @@ or the same page in the Claude desktop app), choose **Add > Add marketplace**, e
 plugin's local MCP server only when the Cowork session runs on your computer, and a plugin you
 install on your account also reaches Claude Code as a synced plugin. Remove it from the same page.
 
-Not documented: whether Cowork substitutes `${CLAUDE_PROJECT_DIR}` in the server's arguments as
-Claude Code does. This route has not been tested; if the server does not start in Cowork, use
-Claude Code.
+Not documented: whether Cowork sets `CLAUDE_PROJECT_DIR` in the environment of a plugin's server
+as Claude Code does. The server refuses to start without it, rather than guess a directory. This
+route has not been tested; if the server does not start in Cowork, use Claude Code.
 
 ## Claude Desktop (chat)
 
@@ -156,7 +160,11 @@ tool_timeout_sec = 180   # Codex's default is 60 s; a render or an adaptive chec
 ```
 
 `--root` is the absolute path of the project whose `.codex/config.toml` this is. The tools work
-only in that directory. Codex loads a project's `.codex/config.toml` only for a trusted project,
+only in that directory. Both paths are specific to one machine and one checkout: the entry is not
+portable. If the project is cloned elsewhere, or the file is copied into another project or
+committed and checked out on another computer, the copy keeps the old `--root` and the old
+cozy-tracker path, and the server works in the old directory or fails to start. Keep
+`.codex/config.toml` out of version control, or write the entry again on each machine. Codex loads a project's `.codex/config.toml` only for a trusted project,
 and only when you work in that project, so each project gets a server that works in it; repeat
 the entry, with its own `--root`, in every project. Do not put this entry in `~/.codex/config.toml`,
 and do not add it with `codex mcp add`, which writes to that global file: a global entry with a
@@ -171,22 +179,64 @@ names the project.
 plain route works without the plugin too, and in any MCP client that starts a stdio server from
 a command.
 
-## Not supported: claude.ai chat and ChatGPT
+## OpenAI's plugin directory and ChatGPT
 
-ChatGPT's public plugin directory, ChatGPT chat and chat on claude.ai accept only an MCP server
-hosted at a public HTTPS address. This plugin's server runs on your computer, on your files, and
-there is no hosted version, so those surfaces are out of scope. Adding the plugin on claude.ai
-gives chat the skill but not the tools, and the skill cannot build or render anything without
-them. The Codex IDE extension does not support plugins.
+OpenAI's plugin directory is shared by ChatGPT (web, desktop, mobile) and Codex. As OpenAI's
+submission pages stand (read 2026-12-18), a plugin reaches it by one of three routes:
+
+- **Skills only**: a ZIP with skills and no MCP server, from a verified individual or business.
+  This is the standard route and the one this repository packs: `node tools/pack-plugin.js
+  openai` (see [plugin-submission.md](plugin-submission.md)). The listing carries the skill and
+  the guides it reads, and no server. OpenAI does not support adding an MCP server to a
+  skills-only plugin later.
+- **A local (stdio) MCP server**: limited to approved partners, whose organization OpenAI has
+  allowlisted; such plugins are marked desktop-only. This project is not on that route.
+- **A hosted MCP server**: a public HTTPS server with domain verification, test cases and a demo
+  video. This project offers no hosted server: its tools work on your files, on your computer.
+
+So in ChatGPT and in Codex installed from the directory, the skill works without the server. In
+Codex, or the ChatGPT desktop app working on your computer, with a shell and the command-line
+tools, it runs the same loop with them. In a chat on the web or on a phone it writes the song and
+you check it in the browser tracker. The package does not set OpenAI's desktop-only flag, since
+that mode needs nothing on your computer. To get the tools and checks in Codex, install this
+repository's marketplace and add the server to the project ([Codex](#codex)).
+
+On claude.ai, chat (web, mobile) ignores a plugin's local MCP server: adding the plugin there
+gives chat the skill, which then works without the tools. The Codex IDE extension does not
+support plugins.
+
+## What the skill does in each mode
+
+The skill decides at the start which of three modes it is in, and says so.
+
+| Mode | When | What it can do | What it cannot do |
+|---|---|---|---|
+| A: tools connected | The MCP server is connected (Claude Code, Codex with a project entry, Claude Desktop, any MCP client) | The whole loop: validate, lint, build (`it`, `mod`, `sid`, `midi`), render and measure, the adaptive check, the diff, loudness, listening status; the preview page with a shell | Render a SID song (the renderer refuses it); listen |
+| B: command line | No server, but a shell where `node` 24 runs the cozy-tracker tools: this checkout or plugin folder (two levels above the skill file), an installed package (`node_modules/.bin/cozy-*`), or `cozy-*` commands on the `PATH` | The same loop with the commands, and for a SID song `cozy-json2sid --measure` and `--wav` with `cozy-loudness`; `cozy-listen review` for excerpts; the preview page | Listen. It never installs, downloads or clones the tools: when none is there, it tells you how to get them (this page) and works in mode C |
+| C: neither | No tools and no shell, such as a chat on the web or on a phone | Write the song JSON from the guides beside the skill (`references/` in the OpenAI package; the plugin folder's files elsewhere), check it by hand against the format rules, give it to you as a file or as one code block to save as `<name>.json`, and send you to [tracker.coze.org/player/](https://tracker.coze.org/player/) | Validate, lint, build, render or measure anything with a tool; it says so every time; use `file` samples (the page cannot fetch WAVs from your computer) |
+
+In mode C the browser tracker is where the song first meets the validator. Opened there (the file
+chooser, or dropped on the page), a song is compiled in your browser: one the format validator
+rejects is refused with its errors, as the command-line build would refuse it, and a SID song goes
+through the SID compiler. The page then plays it, steps through patterns and orders, mutes tracks,
+edits cells, patterns, the order list, tracks and tempo, and downloads the song as JSON, as an
+Impulse Tracker module, and a SID song as `.sid` or `.prg`. It does not lint, export MOD or MIDI,
+measure levels or loudness, or exercise adaptive layers and sections: it plays the order list
+straight through. Nothing leaves the browser.
+
+In every mode the skill keeps the rule that nobody listened: measurements are not listening, and
+only a person who heard a build records a verdict.
 
 ## The project directory
 
 The server works in one directory, the workspace, and never outside it:
 
-- **Claude Code** passes the project root: the manifest gives the server
-  `--root ${CLAUDE_PROJECT_DIR}`, which Claude Code replaces with the project's path when it
-  starts a plugin's server. `claude mcp list`, run in a project, shows the command with the path
-  filled in.
+- **Claude Code** gives the server the project root in its environment: the manifest starts it
+  with `--root-from-env CLAUDE_PROJECT_DIR`, and Claude Code sets `CLAUDE_PROJECT_DIR` to the
+  project's path when it starts a plugin's server. The arguments name the variable and carry no
+  path, so no variable but `${CLAUDE_PLUGIN_ROOT}` appears in them. The server refuses to start
+  when the variable is unset or empty or is not an existing directory; it never falls back to its
+  working directory or to the plugin's folder.
 - **Claude Desktop and Codex** get the directory you write after `--root`: for Codex, the
   project whose `.codex/config.toml` holds the entry; for Claude Desktop, one project for every
   chat until you change it.
@@ -200,9 +250,10 @@ full rules and the limits on time, input and rendered audio.
 
 ## Listening: the preview page
 
-The assistant cannot hear a song; you can. When you want to, the skill starts `cozy-preview`
-from the plugin's own copy (`node "${CLAUDE_PLUGIN_ROOT}/tools/preview.js" <song>`, in the
-project directory, in the background) and gives you the URL it prints. The page is the browser
+The assistant cannot hear a song; you can. When you want to, and when it has a shell, the skill
+starts `cozy-preview` from the plugin's own copy (`node <plugin folder>/tools/preview.js <song>`,
+the plugin folder being two levels above the skill file, in the project directory, in the
+background) or as `cozy-preview` from an installed package, and gives you the URL it prints. The page is the browser
 tracker on your project: play, step through patterns, mute tracks, edit, and save the song back
 to its file. It listens on 127.0.0.1 only, needs the token in that URL, and is not part of the MCP
 server, which still listens on no port and starts nothing. The plugin has no `bin/` directory,
@@ -215,4 +266,5 @@ The plugin collects nothing and sends nothing anywhere. The privacy page is
 [tracker.coze.org/privacy/](https://tracker.coze.org/privacy/) ([source](../privacy/index.html)).
 Questions and bugs: [github.com/gandtr/cozy-tracker/issues](https://github.com/gandtr/cozy-tracker/issues).
 
-For listing the plugin in Anthropic's directory, see [plugin-submission.md](plugin-submission.md).
+For listing the plugin in Anthropic's and OpenAI's directories, see
+[plugin-submission.md](plugin-submission.md).
