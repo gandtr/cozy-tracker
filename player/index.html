@@ -187,6 +187,9 @@ const say = (text) => { if (PREVIEW) $('previewStatus').textContent = text; };
 const inProject = (url) => !!PREVIEW && typeof url === 'string' && url.startsWith(PREVIEW.prefix);
 const relOf = (url) => url.slice(PREVIEW.prefix.length).split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } }).join('/');
 const urlOf = (rel) => PREVIEW.prefix + rel.split('/').map(encodeURIComponent).join('/');
+// The project file a URL names: its path, without a query or fragment (the server reads a file by
+// its path, and refuses a save with a query). Saves, the watch and reload all use this URL.
+const fileUrl = (url) => url.replace(/[?#].*$/s, '');
 function savePending() {
   if (!saveBusy) return false;
   say('a save is in progress: open another song once it is done');
@@ -206,7 +209,7 @@ async function saveToDisk(json, { markSaved }, { as = false } = {}) {
   const d = tracker.doc; // the document this save is for: everything it updates is bound to it
   if (!d) return;
   const src = sources.get(d);
-  let url = !as && src && kindOf(pathOf(src.url)) === 'song' ? src.url : null, create = false;
+  let url = !as && src && kindOf(pathOf(src.url)) === 'song' ? fileUrl(src.url) : null, create = false;
   if (!url) {
     const name = prompt('Save the song as a new file in the project (a path ending in .json):', suggestName());
     if (name === null) { say('not saved'); return; }
@@ -250,7 +253,7 @@ function saveCurrent(as) {
 function hideNotice() { $('previewNotice').hidden = true; $('previewNoticeText').textContent = ''; noticeFor = null; }
 // A load committed: its source belongs to the document (or module) it opened.
 function previewOpened(src) {
-  const project = inProject(src.url) ? { url: src.url, etag: src.etag, notice: null } : null;
+  const project = inProject(src.url) ? { url: fileUrl(src.url), etag: src.etag, notice: null } : null;
   if (tracker.doc) { if (project) sources.set(tracker.doc, project); moduleSource = null; } else moduleSource = project;
   hideNotice();
 }

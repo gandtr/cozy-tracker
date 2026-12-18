@@ -550,6 +550,25 @@ describe('the tracker page under cozy-preview', () => {
     assert.ok(t.tracker.doc.dirty);
   });
 
+  test('a song opened by a URL with a query saves to, and is watched at, its file\'s path', async () => {
+    const file = { body: SONG, etag: '"v1"' };
+    const { t, saves } = previewPage({ search: '?muted=1&song=/project/songs/walk.json?v=1#top',
+      files: { '/project/songs/walk.json?v=1#top': file, '/project/songs/walk.json': file },
+      putReply: (url) => (url.includes('?') || url.includes('#') ? new Response('refused: a save takes no query', { status: 400 }) : undefined) });
+    await settle(t);
+    assert.equal(t.tracker.doc.json.title, 'Lantern Walk');
+    t.tracker.doc.setCell(0, 1, 0, { note: 'D-5', instrument: 0 });
+    t.document.getElementById('previewSave').onclick();
+    await settle(t);
+    assert.deepEqual(saves.map((s) => s.url), ['/project/songs/walk.json']);
+    assert.equal(saves[0].headers['If-Match'], '"v1"');
+    assert.ok(!t.tracker.doc.dirty, t.document.getElementById('previewStatus').textContent);
+    assert.equal(t.document.getElementById('previewStatus').textContent, 'saved songs/walk.json');
+    await t.runTimers();
+    const heads = t.requests.filter((r) => r.init?.method === 'HEAD').map((r) => r.url);
+    assert.ok(heads.length && heads.every((u) => u === '/project/songs/walk.json'), heads.join(' '));
+  });
+
   test('a change on disk shows the notice; reload asks before discarding edits', async () => {
     const files = { '/project/songs/walk.json': { body: SONG, etag: '"v1"' } };
     const { t } = previewPage({ search: '?muted=1&song=/project/songs/walk.json', files, confirmAnswer: false });
