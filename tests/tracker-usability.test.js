@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import { trackerPage, pageSong, plain } from './tracker-page-harness.js';
 import { itToSong } from '../tools/it2json-core.js';
 import { gridFromSong } from '../player/pattern-grid.js';
+import { compileSong } from '../player/compile.js';
+import { renderTimeline } from '../tools/listen-render.js';
 
 const demoBytes = (name) => fs.readFileSync(new URL(`../demos/${name}`, import.meta.url));
 const demoBuffer = (name) => { const b = demoBytes(name); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
@@ -330,6 +332,67 @@ test('a song whose flow jumps back says it loops instead of a time, and a cell e
   assert.equal(lengthOf(t), '~0:16 estimated length', 'a break goes on to the next order');
 });
 
+// The page's verdict on a song's flow, checked against libopenmpt: the song is compiled with one
+// more order (a sentinel pattern) after its order list, and libopenmpt plays it once; a song that
+// ends reaches the sentinel, one that loops forever comes back to a row it played first.
+const flowSong = (patterns, order) => ({ title: 'flow', bpm: 120, ticks: 6, samples: [{ name: 'sq', synth: { wave: 'square' } }],
+  patterns: patterns.map((channels) => ({ rows: 8, channels })), order });
+const N = { note: 'C-5', instrument: 0 };
+const FLOW_CASES = [
+  ['B and C on one row, to a later row of the same order: ends', flowSong([[{ 0: N, 1: { fx: 'B00' } }, { 1: { fx: 'C04' } }]], [0]), '~0:01 estimated length'],
+  ['B alone, back to the same order: endless', flowSong([[{ 0: N, 1: { fx: 'B00' } }]], [0]), 'loops forever: order 0 jumps back to order 0'],
+  ['two orders jumping to each other: endless', flowSong([[{ 0: N, 7: { fx: 'B01' } }], [{ 0: N, 7: { fx: 'B00' } }]], [0, 1]), 'loops forever: order 1 jumps back to order 0'],
+  ['a jump forward: ends', flowSong([[{ 0: N, 3: { fx: 'B02' } }], [{ 0: N }], [{ 0: N }]], [0, 1, 2]), '~0:03 estimated length'],
+  ['a break only: ends', flowSong([[{ 0: N, 3: { fx: 'C02' } }], [{ 0: N }]], [0, 1]), '~0:02 estimated length'],
+  ['a pattern loop (SBx) in a song that ends: ends', flowSong([[{ 0: N, 1: { fx: 'SB0' }, 3: { fx: 'SB2' } }], [{ 0: N }]], [0, 1]), '~0:02 estimated length'],
+  ['a pattern loop (SBx) in a song that jumps back: endless', flowSong([[{ 0: N, 1: { fx: 'SB0' }, 3: { fx: 'SB2' } }], [{ 0: N, 7: { fx: 'B00' } }]], [0, 1]), 'loops forever: order 1 jumps back to order 0'],
+  ['B and C back to a row played before: endless', flowSong([[{ 0: N, 5: { fx: 'B00' } }, { 5: { fx: 'C02' } }]], [0]), 'loops forever: order 0 jumps back to order 0, row 2'],
+  ['B and C back to an earlier order\'s last row, then on again: endless', flowSong([[{ 0: N }], [{ 0: N, 2: { fx: 'B00' } }, { 2: { fx: 'C07' } }]], [0, 1]), 'loops forever: order 1 jumps back to order 0, row 7'],
+];
+
+test('a jump back that enters an order at a row not played from before can end: the length shows, not a loop', async () => {
+  const t = trackerPage({ search: '?muted=1' });
+  await t.tracker.load(FLOW_CASES[0][1], { name: 'f.json' });
+  assert.equal(lengthOf(t), '~0:01 estimated length');
+  assert.doesNotMatch(t.$('meta').textContent, /loops forever/);
+});
+
+test('the page says a song loops exactly when libopenmpt never reaches the end of its order list', async () => {
+  for (const [name, song, text] of FLOW_CASES) {
+    const t = trackerPage({ search: '?muted=1' });
+    await t.tracker.load(structuredClone(song), { name: 'f.json' });
+    assert.equal(lengthOf(t), text, name);
+    const probe = structuredClone(song);
+    probe.patterns.push({ rows: 8, channels: [{ 0: N }] });
+    probe.order.push(probe.patterns.length - 1);
+    const r = await compileSong(probe, { mode: 'public' });
+    assert.ok(r.ok, `${name}: ${r.errors}`);
+    const played = await renderTimeline(new Uint8Array(r.it), { maxSeconds: 30 });
+    assert.equal(played.truncated, false, name);
+    const ends = [...played.rows.keys()].some((k) => k.startsWith(`${song.order.length}:`));
+    assert.equal(ends, !text.startsWith('loops forever'), `${name}: libopenmpt ${ends ? 'reaches the end' : 'loops'}`);
+  }
+});
+
+test('the longest flow walk within the row limit, a position a row, stays quick', async () => {
+  // Every row of a 256-row pattern breaks into the next order one row further on (row 255 to
+  // row 0), and the last of 4,095 orders jumps back to order 0 the same way: each pass enters
+  // every order one row earlier than the last, so playback comes back to where it began only
+  // after 256 passes, 1,048,320 positions of one row each (the song is 1,048,320 rows, within
+  // PREVIEW.rows).
+  const next = (r) => 'C' + ((r + 1) % 256).toString(16).toUpperCase().padStart(2, '0');
+  const diagonal = {}, back = {}, breaks = {};
+  for (let r = 0; r < 256; r++) { diagonal[r] = { fx: next(r) }; back[r] = { fx: 'B00' }; breaks[r] = { fx: next(r) }; }
+  const song = { title: 'walk', samples: [{ name: 's', synth: { wave: 'square' } }],
+    patterns: [{ rows: 256, channels: [diagonal] }, { rows: 256, channels: [back, breaks] }], order: [...new Array(4094).fill(0), 1] };
+  const t = trackerPage({ search: '?muted=1' });
+  const started = performance.now();
+  assert.equal(await t.tracker.load(song), true);
+  const ms = performance.now() - started;
+  assert.match(lengthOf(t), /^loops forever: order 4094 jumps back to order 0(, row \d+)?$/);
+  assert.ok(ms < 2000, `${ms.toFixed(0)} ms`);
+});
+
 test('a module\'s length is the engine\'s once it plays; a module that jumps back says so', async () => {
   const t = trackerPage({ modulePatterns: true });
   t.serve('a.it', demoBuffer('lantern_walk.it'));
@@ -405,20 +468,96 @@ test('declining "discard unsaved edits?" puts the box back to the song that is o
   assert.deepEqual(t.replaced, ['/player/?song=a.json']);
 });
 
-test('a dropped or picked file never goes into the address bar, and empties the box', async () => {
-  const t = trackerPage();
+test('a dropped or picked file takes ?song= out of the address bar, keeps the other parameters, and empties the box', async () => {
+  const t = trackerPage({ search: '?muted=1' });
   t.serve('a.json', pageSong('A'));
   await t.load('a.json');
+  assert.deepEqual(t.replaced, ['/player/?muted=1&song=a.json']);
   const bytes = new TextEncoder().encode(JSON.stringify(pageSong('F')));
   const file = { name: 'f.json', size: bytes.length, arrayBuffer: async () => bytes.buffer };
   await t.windowEvent('drop', { dataTransfer: { files: [file] } });
   await t.settled();
   assert.equal(t.tracker.doc.json.title, 'F');
-  assert.deepEqual(t.replaced, ['/player/?song=a.json'], 'the file name is not a URL');
+  assert.equal(t.replaced.at(-1), '/player/?muted=1', 'a reload or a shared link does not open A for F; the file name is not a URL');
   assert.equal(t.$('url').value, '', 'the box names no URL the open song did not come from');
   const g = { name: 'g.json', size: bytes.length, arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(pageSong('G'))).buffer };
   await t.$('file').onchange({ target: { files: [g] } });
   await t.settled();
   assert.equal(t.tracker.doc.json.title, 'G');
-  assert.deepEqual(t.replaced, ['/player/?song=a.json']);
+  assert.equal(t.replaced.at(-1), '/player/?muted=1');
+  assert.ok(!t.replaced.some((u) => /[fg]\.json/.test(u)));
+  // Opened from a deep link, the same: and with no other parameter, the address has no query.
+  const deep = trackerPage({ search: '?song=a.json', routes: { 'a.json': { body: pageSong('A') } } });
+  await deep.settled();
+  assert.equal(deep.tracker.doc.json.title, 'A');
+  await deep.$('file').onchange({ target: { files: [file] } });
+  await deep.settled();
+  assert.equal(deep.tracker.doc.json.title, 'F');
+  assert.equal(deep.replaced.at(-1), '/player/');
+  // A local file that fails to open leaves the address bar and the box as they were.
+  const bad = { name: 'bad.json', size: 3, arrayBuffer: async () => new TextEncoder().encode('{x').buffer };
+  await t.load('a.json');
+  const before = t.replaced.length;
+  await t.$('file').onchange({ target: { files: [bad] } });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'A');
+  assert.equal(t.replaced.length, before);
+  assert.equal(t.$('url').value, 'a.json');
+});
+
+test('under cozy-preview, a local file takes ?song= out of the address too; saving it asks for a new file', async () => {
+  const saves = [];
+  const handler = (url, init = {}) => {
+    if (url === '/__cozy/hello') return new Response(JSON.stringify({ preview: 1, prefix: '/project/', workspace: 'project' }));
+    if (init.method === 'PUT') { saves.push(url); return new Response('{}', { status: 201, headers: { ETag: '"n"' } }); }
+    if (url === '/project/songs/walk.json') return new Response(JSON.stringify(pageSong('W')), { headers: { ETag: '"w"' } });
+    return new Response('not found', { status: 404 });
+  };
+  const t = trackerPage({ search: '?muted=1&song=/project/songs/walk.json', preview: true, handler, promptAnswer: 'songs/f.json' });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'W');
+  const bytes = new TextEncoder().encode(JSON.stringify(pageSong('F')));
+  await t.$('file').onchange({ target: { files: [{ name: 'f.json', size: bytes.length, arrayBuffer: async () => bytes.buffer }] } });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'F');
+  assert.equal(t.replaced.at(-1), '/player/?muted=1');
+  t.document.getElementById('previewSave').onclick();
+  await t.settled();
+  assert.equal(t.prompts.length, 1, 'not saved over walk.json: a new file is asked for');
+  assert.deepEqual(saves, ['/project/songs/f.json']);
+  assert.equal(t.replaced.at(-1), '/player/?muted=1&song=/project/songs/f.json', 'the file it was saved to');
+});
+
+test('song JSON and modules are told apart by the URL\'s path: a query, a fragment or upper case do not change it', async () => {
+  const t = trackerPage({ search: '?muted=1' });
+  for (const [url, title] of [['a.json?v=1', 'A'], ['../songs/B.JSON', 'B'], ['c.json#top', 'C'], ['d.json?x=y.it', 'D'], ['e%20f.json?v=2#x', 'EF']]) {
+    t.serve(url, pageSong(title));
+    await t.load(url);
+    assert.equal(t.tracker.doc?.json.title, title, `${url}: an editable song`);
+    assert.equal(t.$('url').value, url);
+    assert.doesNotMatch(t.$('meta').textContent, /press ▶ to play/, url);
+  }
+  // A module stays a module whatever its query says.
+  const m = trackerPage();
+  m.serve('x.it?format=.json', new Uint8Array(demoBytes('lantern_walk.it')).buffer);
+  await m.load('x.it?format=.json');
+  assert.equal(m.tracker.doc, null);
+  assert.match(m.$('meta').textContent, /^x\.it loaded — press ▶ to play/);
+});
+
+test('a .cozy.json build manifest is not opened as a song: the page says what it is', async () => {
+  const t = trackerPage({ search: '?muted=1' });
+  t.serve('a.json', pageSong('A'));
+  await t.load('a.json');
+  t.serve('../build/walk.cozy.json', { layers: [], sections: {} });
+  await t.load('../build/walk.cozy.json');
+  assert.equal(t.tracker.doc.json.title, 'A', 'the open song stays');
+  assert.match(t.$('meta').textContent, /walk\.cozy\.json is a build manifest, not a song/);
+  assert.ok(!t.fetched.includes('../build/walk.cozy.json'), 'not even fetched');
+  assert.equal(t.$('url').value, 'a.json');
+  const bytes = new TextEncoder().encode('{}');
+  await t.$('file').onchange({ target: { files: [{ name: 'Walk.COZY.JSON', size: 2, arrayBuffer: async () => bytes.buffer }] } });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'A');
+  assert.match(t.$('meta').textContent, /Walk\.COZY\.JSON is a build manifest, not a song/);
 });

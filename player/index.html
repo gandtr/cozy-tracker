@@ -94,21 +94,36 @@ async function fetchOk(url, src) {
 // Unsaved edits are confirmed away when a load begins, and again when it is ready if the song
 // was edited meanwhile (the tracker calls confirmDiscard then).
 const confirmDiscard = () => !tracker.doc?.dirty || confirm('Discard unsaved edits?');
+// What a URL names, from its path alone (a query or fragment is not part of the file name).
+function pathOf(url) {
+  try { return new URL(url, 'http://page.invalid/').pathname.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } }).join('/'); }
+  catch { return url; }
+}
+// Whether a file name or path (pathOf for a URL) is a song ('song': .json), a build manifest
+// ('manifest': .cozy.json, which json2it writes beside a module and is not a song) or a module
+// ('module': anything else), case aside. Every place the page tells them apart asks this.
+const kindOf = (path) => /\.cozy\.json$/i.test(path) ? 'manifest' : /\.json$/i.test(path) ? 'song' : 'module';
+const notASong = (name) => new Error(`${name} is a build manifest, not a song: open the song's .json (or the module) instead`);
 function loadUrl(url, src) {
   if (!url) return;
+  const path = pathOf(url), name = path.split('/').pop(), kind = kindOf(path);
+  if (kind === 'manifest') return tracker.load(Promise.reject(notASong(name)), { name, confirmDiscard });
   const res = fetchOk(url, src);
-  if (/\.json$/i.test(url)) return tracker.load(res.then((r) => readSongJson(r)), { name: url.split('/').pop(), confirmDiscard });
-  return tracker.loadModule(res.then((r) => readBounded(r, MAX_MODULE_BYTES, 'module')).then((b) => b.buffer), url, { confirmDiscard });
+  if (kind === 'song') return tracker.load(res.then((r) => readSongJson(r)), { name, confirmDiscard });
+  return tracker.loadModule(res.then((r) => readBounded(r, MAX_MODULE_BYTES, 'module')).then((b) => b.buffer), name, { confirmDiscard });
 }
 function loadFile(f) {
-  const json = /\.json$/i.test(f.name), limit = json ? MAX_SONG_JSON_BYTES : MAX_MODULE_BYTES;
+  const kind = kindOf(f.name), limit = kind === 'module' ? MAX_MODULE_BYTES : MAX_SONG_JSON_BYTES;
+  if (kind === 'manifest') return tracker.load(Promise.reject(notASong(f.name)), { name: f.name, confirmDiscard });
   const buf = f.size > limit ? Promise.reject(tooLarge(f.name, limit)) : f.arrayBuffer();
-  if (json) return tracker.load(buf.then((b) => JSON.parse(new TextDecoder().decode(b))), { name: f.name, confirmDiscard });
+  if (kind === 'song') return tracker.load(buf.then((b) => JSON.parse(new TextDecoder().decode(b))), { name: f.name, confirmDiscard });
   return tracker.loadModule(buf, f.name, { confirmDiscard });
 }
 // The song box and the address bar name the song that is open. A URL that loads goes into ?song=
-// (history.replaceState, so the page can be shared and reloaded); a local file never does, and
-// empties the box. A load that is cancelled or fails puts the box back to the open song's URL.
+// (history.replaceState, so the page can be shared and reloaded); a local file never does: it
+// empties the box and takes ?song= out of the address (every other parameter stays), so a reload
+// or a shared link does not open the song that was open before it. A load that is cancelled or
+// fails puts the box back to the open song's URL.
 // `opened`: that URL ('' for a local file; undefined while nothing is open, when the box keeps
 // what was typed). Only the newest load decides (`loads`).
 let opened, loads = 0, loading = 0;
@@ -125,11 +140,10 @@ function settleBox(gen, p, url, src = { url, etag: null }) {
 }
 function showOpened(url) {
   opened = url;
-  if (url) {
-    const q = new URLSearchParams(location.search);
-    q.set('song', url);
-    window.history?.replaceState(null, '', `${location.pathname}?${q.toString().replace(/%2F/gi, '/')}${location.hash ?? ''}`);
-  }
+  const q = new URLSearchParams(location.search);
+  if (url) q.set('song', url); else q.delete('song');
+  const query = q.toString().replace(/%2F/gi, '/');
+  window.history?.replaceState(null, '', `${location.pathname}${query ? '?' + query : ''}${location.hash ?? ''}`);
   $('url').value = url;
 }
 function openUrl(url) {
@@ -173,6 +187,9 @@ const say = (text) => { if (PREVIEW) $('previewStatus').textContent = text; };
 const inProject = (url) => !!PREVIEW && typeof url === 'string' && url.startsWith(PREVIEW.prefix);
 const relOf = (url) => url.slice(PREVIEW.prefix.length).split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } }).join('/');
 const urlOf = (rel) => PREVIEW.prefix + rel.split('/').map(encodeURIComponent).join('/');
+// The project file a URL names: its path, without a query or fragment (the server reads a file by
+// its path, and refuses a save with a query). Saves, the watch and reload all use this URL.
+const fileUrl = (url) => url.replace(/[?#].*$/s, '');
 function savePending() {
   if (!saveBusy) return false;
   say('a save is in progress: open another song once it is done');
@@ -183,7 +200,7 @@ function suggestName() {
   const from = sources.get(tracker.doc)?.url ?? moduleSource?.url;
   if (!inProject(from)) return `${title}.json`;
   const rel = relOf(from);
-  return /\.json$/i.test(rel) ? rel.replace(/\.json$/i, '_edited.json') : rel.replace(/\.[^./]+$/, '') + '.json';
+  return kindOf(rel) === 'song' ? rel.replace(/\.json$/i, '_edited.json') : rel.replace(/\.[^./]+$/, '') + '.json';
 }
 async function saveToDisk(json, { markSaved }, { as = false } = {}) {
   if (!previewReady) { say('not saved: this page was opened without the preview\'s token; open the URL cozy-preview printed'); return; }
@@ -192,12 +209,12 @@ async function saveToDisk(json, { markSaved }, { as = false } = {}) {
   const d = tracker.doc; // the document this save is for: everything it updates is bound to it
   if (!d) return;
   const src = sources.get(d);
-  let url = !as && src && /\.json$/i.test(src.url) ? src.url : null, create = false;
+  let url = !as && src && kindOf(pathOf(src.url)) === 'song' ? fileUrl(src.url) : null, create = false;
   if (!url) {
     const name = prompt('Save the song as a new file in the project (a path ending in .json):', suggestName());
     if (name === null) { say('not saved'); return; }
     const rel = name.trim().replace(/^(\.\/)+/, '');
-    if (!/\.json$/i.test(rel) || /\.cozy\.json$/i.test(rel)) { say('not saved: give a file name ending in .json'); return; }
+    if (kindOf(rel) !== 'song') { say('not saved: give a file name ending in .json'); return; }
     url = urlOf(rel); create = true;
   }
   const rel = relOf(url), text = JSON.stringify(json, null, 1);
@@ -236,7 +253,7 @@ function saveCurrent(as) {
 function hideNotice() { $('previewNotice').hidden = true; $('previewNoticeText').textContent = ''; noticeFor = null; }
 // A load committed: its source belongs to the document (or module) it opened.
 function previewOpened(src) {
-  const project = inProject(src.url) ? { url: src.url, etag: src.etag, notice: null } : null;
+  const project = inProject(src.url) ? { url: fileUrl(src.url), etag: src.etag, notice: null } : null;
   if (tracker.doc) { if (project) sources.set(tracker.doc, project); moduleSource = null; } else moduleSource = project;
   hideNotice();
 }

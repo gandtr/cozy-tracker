@@ -661,7 +661,18 @@ function bigSong(seed = 1) {
   return { title: 'big', samples, patterns, order: patterns.map((_, i) => i) };
 }
 
-test('a 128-pattern, 32-channel, 256-row song diffs well under a second', () => {
+// The CPU time this process spends on fn, in ms (user and system). Unlike the wall clock it does
+// not count the time a loaded machine keeps the test waiting for a core, so the bound below
+// measures the diff's own work: it takes about 130 ms; a quadratic walk of its million cells
+// would take many seconds of CPU on any machine.
+function cpuMs(fn) {
+  const start = process.cpuUsage();
+  const value = fn();
+  const { user, system } = process.cpuUsage(start);
+  return { value, ms: (user + system) / 1000 };
+}
+
+test('a 128-pattern, 32-channel, 256-row song diffs well under a second of CPU time', () => {
   const a = bigSong();
   let b = insertPatternFront(a, marker(64));
   b.patterns.pop(); // stays within 254 patterns either way; the last pattern goes
@@ -669,10 +680,8 @@ test('a 128-pattern, 32-channel, 256-row song diffs well under a second', () => 
   b = insertSampleFront(b, { name: 'new', synth: { wave: 'noise' } });
   b.patterns[10].channels[5][100].note = 'C-2';
   b.patterns[60].channels[31][0].vol = 'v01';
-  const t0 = performance.now();
-  const r = diffSongs(a, b);
-  const ms = performance.now() - t0;
-  assert.ok(ms < 1000, `took ${ms.toFixed(0)} ms`);
+  const { value: r, ms } = cpuMs(() => diffSongs(a, b));
+  assert.ok(ms < 1000, `took ${ms.toFixed(0)} ms of CPU time`);
   assert.deepEqual(r.patterns.added.map((p) => p.index), [0]);
   assert.deepEqual(r.patterns.removed.map((p) => p.index), [127]);
   assert.deepEqual(r.patterns.changed.map((p) => [p.from, p.to]), [[9, 10], [59, 60]]);
@@ -681,9 +690,8 @@ test('a 128-pattern, 32-channel, 256-row song diffs well under a second', () => 
   assert.deepEqual([r.order.inserted.length, r.order.removed.length], [1, 1]);
   // Everything changed at once (no pattern matches by content) is bounded too.
   const c = bigSong(2);
-  const t1 = performance.now();
-  diffSongs(a, c);
-  assert.ok(performance.now() - t1 < 3000, 'a full rewrite stays bounded');
+  const full = cpuMs(() => diffSongs(a, c)).ms;
+  assert.ok(full < 3000, `a full rewrite stays bounded: ${full.toFixed(0)} ms of CPU time`);
 });
 
 // ------------------------------------------------------------------ the CLI
