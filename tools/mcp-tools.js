@@ -22,6 +22,8 @@ import {
 /** The sentence every result that describes audio ends with. */
 export const AUDIO_NOTE = 'These are measurements from a render: nothing was listened to.';
 const STATIC_NOTE = 'Read from the data, not from listening: nothing was listened to.';
+const LINT_NOTE = 'Checked from the song source by simulation, not from a render: nothing was listened to.';
+const LISTEN_NOTE = 'Only a person who listened records a verdict (cozy-listen record, outside this server).';
 
 const MODULE_EXTS = ['.it', '.mod', '.xm', '.s3m', '.mptm', '.669', '.mtm', '.stm', '.med', '.okt'];
 const FORMATS = { it: '.it', mod: '.mod', sid: '.sid', midi: '.mid' };
@@ -168,7 +170,8 @@ const lint_song = {
     notes: arr(str(''), 'Informational notes.'),
     limitations: arr(str(''), 'What the simulation did not model: the lint is partial where these apply.'),
     metrics: { type: 'object', description: 'Timeline metrics: seconds, rows, orders, patterns, the most pitched voices at once, rows per beat.' },
-  }, ['path', 'errors', 'warnings', 'limitations']),
+    note: str('The closing sentence: what these numbers are, and that nobody listened.'),
+  }, ['path', 'errors', 'warnings', 'limitations', 'note']),
   annotations: { title: 'Lint a song', ...RO },
   async run(a, ctx) {
     const s = songInput(ctx, a.path);
@@ -177,14 +180,14 @@ const lint_song = {
     if (a.max_voices !== undefined) args.push('--max-voices', String(a.max_voices));
     const r = await run(ctx, 'lint.js', args);
     const rep = childJson('lint.js', r);
-    const structured = { path: s.rel, title: rep.title ?? '', errors: rep.errors ?? [], warnings: rep.warnings ?? [], notes: rep.notes ?? [], limitations: rep.limitations ?? [], metrics: rep.metrics ?? {} };
+    const structured = { path: s.rel, title: rep.title ?? '', errors: rep.errors ?? [], warnings: rep.warnings ?? [], notes: rep.notes ?? [], limitations: rep.limitations ?? [], metrics: rep.metrics ?? {}, note: LINT_NOTE };
     const lines = [];
     for (const e of structured.errors) lines.push(`ERROR: ${e}`);
     for (const w of structured.warnings) lines.push(`  O${w.order} P${w.pattern} r${w.row}: ${w.message}`);
     for (const n of structured.notes) lines.push(`  NOTE: ${n}`);
     for (const n of structured.limitations) lines.push(`  PARTIAL: ${n}`);
     if (!structured.errors.length) lines.push(`${s.rel}: ${structured.warnings.length} warning(s), ${structured.metrics.seconds}s source timeline${structured.limitations.length ? ' (partial simulation)' : ''}`);
-    lines.push('Checked from the song source by simulation, not from a render: nothing was listened to.');
+    lines.push(LINT_NOTE);
     return finish(ctx, 'lint_song', lines.join('\n'), structured);
   },
 };
@@ -303,7 +306,8 @@ const render_song = {
     wav: { type: ['string', 'null'], description: 'The WAV written, or null.' },
     files: FILES,
     listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
-  }, ['path', 'seconds', 'peak', 'rms', 'clippedSamples', 'loudness', 'files', 'listened']),
+    note: str('The closing sentence: what these numbers are, and that nobody listened.'),
+  }, ['path', 'seconds', 'peak', 'rms', 'clippedSamples', 'loudness', 'files', 'listened', 'note']),
   annotations: { title: 'Render and measure', ...WRITES },
   async run(a, ctx) {
     if (a.solo && a.mute) throw new ToolError('give solo or mute, not both');
@@ -329,7 +333,7 @@ const render_song = {
     if (m.error) throw new ToolError(m.error);
     const files = wav ? [{ path: wav.rel, bytes: m.wav.bytes }] : [];
     const structured = { path: inFile.rel, seconds: m.seconds, rate: m.rate, peak: m.peak, peakDbfs: m.peakDbfs, rms: m.rms, rmsDbfs: m.rmsDbfs,
-      clippedSamples: m.clippedSamples, loudness: m.loudness, truncated: m.truncated, timedOut: m.timedOut, wav: wav?.rel ?? null, files, listened: false };
+      clippedSamples: m.clippedSamples, loudness: m.loudness, truncated: m.truncated, timedOut: m.timedOut, wav: wav?.rel ?? null, files, listened: false, note: AUDIO_NOTE };
     const only = a.solo ? ` (solo ${a.solo.join(',')})` : a.mute ? ` (muted ${a.mute.join(',')})` : '';
     const lvl = (x, u) => (x === null ? `-inf ${u}` : `${x} ${u}`);
     const L = m.loudness;
@@ -365,7 +369,8 @@ const analyze_module = {
     analysis: { type: 'object', description: 'Structure and statistics (without pattern).' },
     pattern: int('The pattern decoded (with pattern).'),
     grid: str('The decoded pattern grid (with pattern).'),
-  }, ['path']),
+    note: str('The closing sentence: what these numbers are, and that nobody listened.'),
+  }, ['path', 'note']),
   annotations: { title: 'Analyze a module', ...RO },
   async run(a, ctx) {
     requireExt(a.path ?? '', MODULE_EXTS);
@@ -376,11 +381,11 @@ const analyze_module = {
       const analysis = childJson('analyze.js', r);
       const t = `${f.rel}: "${analysis.title ?? ''}", ${analysis.format}, ${analysis.duration} s, tempo ${analysis.tempo} speed ${analysis.speed}, `
         + `${analysis.channels} channels, ${analysis.patterns} patterns, order length ${analysis.orders}, ${analysis.samples} samples, ${analysis.instruments} instruments`;
-      return finish(ctx, 'analyze_module', withNote(t, STATIC_NOTE), { path: f.rel, analysis });
+      return finish(ctx, 'analyze_module', withNote(t, STATIC_NOTE), { path: f.rel, analysis, note: STATIC_NOTE });
     }
     const r = await run(ctx, 'analyze.js', [f.rel, '--pattern', String(a.pattern)]);
     if (r.code !== 0) throw new ToolError(`analyze failed: ${printed(r)}`);
-    return finish(ctx, 'analyze_module', `${f.rel} pattern ${a.pattern}:\n${r.stdout.trimEnd()}`, { path: f.rel, pattern: a.pattern, grid: r.stdout });
+    return finish(ctx, 'analyze_module', withNote(`${f.rel} pattern ${a.pattern}:\n${r.stdout.trimEnd()}`, STATIC_NOTE), { path: f.rel, pattern: a.pattern, grid: r.stdout, note: STATIC_NOTE });
   },
 };
 
@@ -409,7 +414,8 @@ const check_adaptive = {
     passed: bool('True when no check failed.'),
     result: { type: 'object', description: 'The full structured result (docs/adaptive-check.md, resource cozy://docs/adaptive-check).' },
     listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
-  }, ['path', 'summary', 'passed', 'listened']),
+    note: str('The closing sentence: what these numbers are, and that nobody listened.'),
+  }, ['path', 'summary', 'passed', 'listened', 'note']),
   annotations: { title: 'Check an adaptive song', ...RO },
   async run(a, ctx) {
     if (a.fps !== undefined && a.runtime !== 'godot') throw new ToolError('fps is the Godot profile\'s frame rate: give it with runtime "godot"');
@@ -435,7 +441,7 @@ const check_adaptive = {
     const result = childJson('adaptive-check.js', r);
     const { formatReport } = await import('./adaptive-check.js');
     const failed = (result.summary?.failed ?? 0) + (result.runtime?.summary?.failed ?? 0);
-    const structured = { path: source, summary: result.summary, passed: failed === 0, result, listened: false };
+    const structured = { path: source, summary: result.summary, passed: failed === 0, result, listened: false, note: AUDIO_NOTE };
     return finish(ctx, 'check_adaptive', withNote(formatReport(result, { source }), AUDIO_NOTE), structured);
   },
 };
@@ -484,7 +490,8 @@ const compare_loudness = {
     cues: arr({ type: 'object' }, 'One row per cue: name, integrated, shortTermMax, range, truePeak, seconds, status, delta, gain, outlier.'),
     outliers: arr(str(''), 'The cues outside the tolerance.'),
     listened: { type: 'boolean', const: false, description: 'Always false: these are measurements; nobody listened.' },
-  }, ['reference', 'cues', 'outliers', 'listened']),
+    note: str('The closing sentence: what these numbers are, and that nobody listened.'),
+  }, ['reference', 'cues', 'outliers', 'listened', 'note']),
   annotations: { title: 'Compare loudness', ...RO },
   async run(a, ctx) {
     if (a.paths.length > ctx.limits.maxPaths) throw new ToolError(`at most ${ctx.limits.maxPaths} paths in one call`);
@@ -496,7 +503,7 @@ const compare_loudness = {
     const r = await run(ctx, 'loudness.js', args);
     const result = childJson('loudness.js', r);
     const { formatTable } = await import('./loudness.js');
-    return finish(ctx, 'compare_loudness', withNote(formatTable(result), AUDIO_NOTE), { ...result, listened: false });
+    return finish(ctx, 'compare_loudness', withNote(formatTable(result), AUDIO_NOTE), { ...result, listened: false, note: AUDIO_NOTE });
   },
 };
 
@@ -521,6 +528,7 @@ const list_presets = {
   inputSchema: input({ family: { type: 'string', enum: FAMILIES, description: 'Only this family.' } }),
   outputSchema: output({
     count: int('Presets listed.'),
+    note: str('What the descriptions are.'),
     families: arr({ type: 'object', properties: { family: str(''), title: str(''), presets: arr(PRESET, '') } }, 'Families in catalog order.'),
   }, ['count', 'families']),
   annotations: { title: 'List the sound library', ...RO },
@@ -535,7 +543,7 @@ const list_presets = {
       for (const p of f.presets) lines.push(`${p.name} [${p.mode}, ${p.range[0] === p.range[1] ? p.range[0] : `${p.range[0]}–${p.range[1]}`}]: ${p.about}`);
     }
     lines.push(`${count} presets. ${STATIC_NOTE}`);
-    return { text: lines.join('\n'), structured: { count, families } };
+    return { text: lines.join('\n'), structured: { count, families, note: STATIC_NOTE } };
   },
 };
 
@@ -577,7 +585,8 @@ const listening_status = {
     ledger: str('The ledger read.'),
     songs: arr({ type: 'object', properties: { song: str(''), build: str(''), state: str('heard, stale, issue, unheard or unbuildable.') } }, 'One row per song.'),
     summary: { type: 'object', description: 'Counts: songs, heard, stale, issue, unheard, unbuildable.' },
-  }, ['ledger', 'songs', 'summary']),
+    note: str('Who records a verdict.'),
+  }, ['ledger', 'songs', 'summary', 'note']),
   annotations: { title: 'Has a person listened?', ...RO },
   async run(a, ctx) {
     const paths = (a.paths ?? []).map((p, i) => resolvePath(ctx.root, p, { kind: 'path', label: `paths[${i}]` }).rel);
@@ -588,8 +597,8 @@ const listening_status = {
     const lines = result.songs.map((s) => `${s.state.padEnd(8)} ${s.song}${s.build ? `  build ${s.build.slice(0, 12)}` : ''}${s.error ? `: ${s.error}` : ''}`);
     const m = result.summary;
     lines.push(`summary: ${m.heard} heard, ${m.stale} heard an earlier build, ${m.issue} with an open issue, ${m.unheard} never heard (${m.songs} song(s))`);
-    lines.push('Only a person who listened records a verdict (cozy-listen record, outside this server).');
-    return finish(ctx, 'listening_status', lines.join('\n'), result);
+    lines.push(LISTEN_NOTE);
+    return finish(ctx, 'listening_status', lines.join('\n'), { ...result, note: LISTEN_NOTE });
   },
 };
 

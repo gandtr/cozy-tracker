@@ -8,7 +8,8 @@ directory, the workspace. The server has no npm dependencies, opens no network c
 listens on no port: it speaks JSON-RPC on its stdin and stdout.
 
 Nothing here plays audio aloud. Every result that describes audio is a measurement from a render
-and says so. Lint results and levels do not establish musical quality, and the server cannot
+and says so, at the end of its text and as `note` in its structured result (some clients show the
+model only the structured result). Lint results and levels do not establish musical quality, and the server cannot
 record that a person listened: only a person who heard a build records a verdict, with
 [`cozy-listen record`](listening.md).
 

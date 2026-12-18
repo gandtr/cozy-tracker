@@ -242,6 +242,7 @@ describe('the stdio server', { timeout: 60_000 }, () => {
     assert.equal(typeof m.loudness.integratedLufs, 'number');
     assert.deepEqual(m.files, []);
     assert.ok(r.content[0].text.endsWith(AUDIO_NOTE));
+    assert.equal(m.note, AUDIO_NOTE, 'the sentence is in the structured result too: some clients show only that');
     const w = ok(await call('render_song', { path: 'build/a.it', wav: true, solo: [0] }));
     assert.equal(w.wav, 'build/a.wav');
     assert.ok(fs.statSync(path.join(ws, 'build/a.wav')).size > 44);
@@ -260,6 +261,7 @@ describe('the stdio server', { timeout: 60_000 }, () => {
     const c = ok(r);
     assert.ok(c.summary.checked > 0);
     assert.equal(c.listened, false);
+    assert.equal(c.note, AUDIO_NOTE);
     assert.ok(r.content[0].text.endsWith(AUDIO_NOTE));
     const g = ok(await call('check_adaptive', { path: 'build/adaptive.it', runtime: 'godot', fps: 30 }));
     assert.ok(g.result.runtime, 'the Godot profile is in the result');
@@ -277,6 +279,7 @@ describe('the stdio server', { timeout: 60_000 }, () => {
     const r = await call('compare_loudness', { paths: ['build/a.it', 'build/a.wav'], tolerance: 30 });
     const c = ok(r);
     assert.equal(c.cues.length, 2);
+    assert.equal(c.note, AUDIO_NOTE);
     assert.ok(r.content[0].text.endsWith(AUDIO_NOTE));
   });
 
