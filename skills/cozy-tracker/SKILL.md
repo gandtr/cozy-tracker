@@ -82,8 +82,15 @@ guides and this loop.
   run Node 24; modes A and B): it imports helpers from `songs/lib.js` and ends with
   `writeSong(import.meta.url, song)`, which writes `songs/<name>.json` beside it. The helpers must
   be importable from the generator: a copy of `lib.js` beside it, or the installed package
-  (`cozy-tracker/songs/lib.js`). Run it with `node songs/<name>.gen.js`. A song with a generator
-  is edited in the generator, never by hand-patching its JSON; keep both.
+  (`cozy-tracker/songs/lib.js`). If the project has neither, copy the helpers into it as
+  `songs/lib.js` first (the "Generator helpers" row of the table above; the file needs only
+  Node), or write a generator that imports nothing. Run it with `node songs/<name>.gen.js`. A
+  song with a generator is edited in the generator, never by hand-patching its JSON; keep both.
+- **Any script that writes a song is that song's generator.** It belongs in the project as
+  `songs/<name>.gen.js`, beside the JSON it writes. Never leave it in a temporary or scratch
+  folder: the JSON would outlive its source, and the next revision would have to patch the JSON
+  by hand. If you wrote one elsewhere, move it into the project and run it from there before you
+  report.
 - **As JSON**: write the file with your own file tools, or in mode A with `save_song`, which
   validates first and refuses an invalid song, an existing file without `overwrite: true`, and a
   song that has a generator beside it. In mode C the JSON goes in your reply.

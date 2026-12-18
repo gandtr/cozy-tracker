@@ -99,7 +99,7 @@ export const PROMPTS = [
           + 'grid (a row lasts ticks × 2.5 / bpm seconds), length, form, and what each channel does; prevent clashes by construction with a chord '
           + 'progression per bar, and give each voice its own register.',
         `Then work in this loop until it is clean:
-1. Write the song. If you have file and shell tools, write a generator (songs/<name>.gen.js, starting from a copy of the Lantern Walk generator) and run it; otherwise save the JSON with save_song${a.path ? ` at ${a.path}` : ''}.
+1. Write the song. If you have file and shell tools, write a generator in the project (songs/<name>.gen.js, starting from a copy of the Lantern Walk generator, with the helpers copied to songs/lib.js if the project lacks them) and run it there, never from a temporary folder; otherwise save the JSON with save_song${a.path ? ` at ${a.path}` : ''}.
 2. validate_song: fix every error.
 3. lint_song: read every warning, and the limitations (what the simulation could not model).
 4. build_song${format === 'it' ? '' : ` with format "${format}"`}: read the converter's report.
