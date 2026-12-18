@@ -10,7 +10,9 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateSong } from '../tools/validate-song.js';
 import { renderRoute } from '../tools/hosted/route.js';
-import { musicFor, steer, TUNING } from '../examples/adaptive-starter/starter.js';
+import {
+  musicFor, mayRequest, arrive, steer, TUNING, SCENE, newRun, advance, sectionStarted, readout, describe,
+} from '../examples/adaptive-starter/starter.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const DIR = 'examples/adaptive-starter';
@@ -104,28 +106,253 @@ test('a game route (explore, bridge, combat, explore) switches on bar lines with
 });
 
 test('musicFor maps game state to intensity and section', () => {
-  const far = TUNING.far, near = TUNING.near;
+  const far = TUNING.far, near = TUNING.near, calm = TUNING.calmSeconds;
   const table = [
-    // [nearest, sinceTouch] -> [intensity, section]
-    [[Infinity, Infinity], [0, 'explore']], // no shapes, never touched
-    [[2, Infinity], [0, 'explore']],
-    [[far, Infinity], [0, 'explore']],
-    [[(far + near) / 2, Infinity], [0.5, 'explore']],
-    [[near, Infinity], [1, 'explore']],
-    [[0, Infinity], [1, 'explore']],
-    [[0.3, 10], [0.45, 'explore']], // rounded to the 0.05 step
-    [[0.301, 10], [0.45, 'explore']], // a small move makes no new value
-    [[0.4, 0], [1, 'combat']], // just touched
-    [[0.4, TUNING.calmSeconds - 0.01], [1, 'combat']],
-    [[0.4, TUNING.calmSeconds], [0.2, 'explore']], // clear for calmSeconds: back to explore
-    [[NaN, Infinity], [0, 'explore']],
+    // [nearest, fleeing, calm] -> [intensity, section]
+    [[Infinity, 0, Infinity], [0, 'explore']], // no shapes, never touched
+    [[2, 0, Infinity], [0, 'explore']],
+    [[far, 0, Infinity], [0, 'explore']],
+    [[(far + near) / 2, 0, Infinity], [0.5, 'explore']],
+    [[near, 0, Infinity], [1, 'explore']],
+    [[0, 0, Infinity], [1, 'explore']],
+    [[0.3, 0, 10], [0.45, 'explore']], // rounded to the 0.05 step
+    [[0.301, 0, 10], [0.45, 'explore']], // a small move makes no new value
+    [[0.4, 1, 0], [1, 'combat']], // a touched shape is being driven off
+    [[Infinity, 2, 0], [1, 'combat']],
+    [[0.4, 0, 0], [TUNING.combatFloor, 'combat']], // it has left: combat winds down at the floor
+    [[0.1, 0, calm - 0.01], [0.9, 'combat']], // ...or higher when a shape is near
+    [[0.4, 0, calm], [0.2, 'explore']], // calm for calmSeconds: back to explore
+    [[NaN, 0, Infinity], [0, 'explore']],
   ];
-  for (const [[nearest, sinceTouch], [intensity, section]] of table)
-    assert.deepEqual(musicFor({ nearest, sinceTouch }), { intensity, section }, `nearest ${nearest}, sinceTouch ${sinceTouch}`);
+  for (const [[nearest, fleeing, c], [intensity, section]] of table)
+    assert.deepEqual(musicFor({ nearest, fleeing, calm: c }), { intensity, section }, `nearest ${nearest}, fleeing ${fleeing}, calm ${c}`);
+  assert.deepEqual(musicFor({ nearest: Infinity }), { intensity: 0, section: 'explore' }, 'fleeing and calm default to none and never');
   for (let d = 0; d <= 1; d += 0.01) {
-    const { intensity } = musicFor({ nearest: d, sinceTouch: Infinity });
+    const { intensity } = musicFor({ nearest: d });
     assert.ok(intensity >= 0 && intensity <= 1 && Number.isInteger(Math.round(intensity * 100)), `intensity ${intensity}`);
   }
+});
+
+// ---------- the anti-flap rule ----------
+
+const HOLD = TUNING.holdSeconds;
+
+test('mayRequest: one change at a time, never the section playing or pending, and only after the hold', () => {
+  const combat = { playing: 'combat', pending: null, arrivedAt: 50 };
+  assert.equal(mayRequest('combat', combat, 80), false, 'combat is already playing');
+  assert.equal(mayRequest('explore', combat, 50 + HOLD - 0.01), false, 'combat has not had its hold');
+  assert.equal(mayRequest('explore', combat, 50 + HOLD), true);
+  const pending = { ...combat, pending: 'explore' };
+  assert.equal(mayRequest('explore', pending, 90), false, 'explore is already pending');
+  assert.equal(mayRequest('combat', pending, 90), false, 'a contrary request waits for the pending one to arrive');
+  assert.equal(mayRequest('combat', { playing: 'bridge', pending: 'combat', arrivedAt: 60 }, 90), false, 'combat is on its way through the bridge');
+  assert.equal(mayRequest('explore', { playing: 'bridge', pending: 'combat', arrivedAt: 60 }, 90), false);
+  assert.equal(mayRequest('combat', { playing: 'explore', pending: null, arrivedAt: 0 }, HOLD), true, 'from the start, after the hold');
+});
+
+test('arrive: a new section starts the hold and settles the pending request; a loop or the bridge does not', () => {
+  let track = { playing: 'explore', pending: 'combat', arrivedAt: 10 };
+  track = arrive(track, 'explore', 12); // explore looping
+  assert.deepEqual(track, { playing: 'explore', pending: 'combat', arrivedAt: 10 });
+  track = arrive(track, 'bridge', 14);
+  assert.deepEqual(track, { playing: 'bridge', pending: 'combat', arrivedAt: 14 });
+  track = arrive(track, 'combat', 16);
+  assert.deepEqual(track, { playing: 'combat', pending: null, arrivedAt: 16 });
+  assert.equal(arrive(track, 'combat', 18), track);
+});
+
+// The sequences a browser check of the old page logged: explore requested, then combat again
+// 0.1 to 1.1 s later, before explore could arrive; and a route of combat, bridge, combat.
+test('the logged flaps cannot happen: the contrary request is held until the first has arrived and held', () => {
+  for (const [explore, combat] of [[59.8, 59.9], [73.5, 73.8], [78.4, 78.9], [90.2, 91.3]]) {
+    let track = { playing: 'combat', pending: null, arrivedAt: explore - HOLD - 1 };
+    assert.equal(mayRequest('explore', track, explore), true, `explore at ${explore}`);
+    track = { ...track, pending: 'explore' };
+    assert.equal(mayRequest('combat', track, combat), false, `combat at ${combat}, explore pending since ${explore}`);
+    // explore arrives at the next bar line (2 s bars); combat stays held for the hold after that
+    const bar = Math.ceil(explore / 2) * 2;
+    track = arrive(track, 'explore', bar);
+    assert.equal(track.pending, null);
+    assert.equal(mayRequest('combat', track, bar + HOLD - 0.01), false, `combat held until ${bar + HOLD}`);
+    assert.equal(mayRequest('combat', track, bar + HOLD), true);
+  }
+  // combat -> bridge -> combat: a combat request while combat plays (or while explore is pending) is never sent
+  assert.equal(mayRequest('combat', { playing: 'combat', pending: null, arrivedAt: 0 }, 100), false);
+  assert.equal(mayRequest('combat', { playing: 'combat', pending: 'explore', arrivedAt: 0 }, 100), false);
+});
+
+// ---------- the scene, simulated ----------
+
+// The runtime as the page sees it: transitionTo replaces the plan, which starts at the next
+// 2-second bar line, the bridge for one bar on the way. Each call is checked against the rule.
+function simMusic(run, check = true) {
+  let queue = [], playing = 'explore';
+  const calls = [];
+  return {
+    calls,
+    setIntensity(x) { calls.push({ t: run.game.time, call: 'setIntensity', x }); },
+    transitionTo(name, opts = {}) {
+      assert.ok(Object.hasOwn(manifest.sections, name) && (!opts.via || Object.hasOwn(manifest.sections, opts.via)));
+      if (check) {
+        assert.notEqual(name, playing, `${run.game.time.toFixed(2)} s: requested ${name}, which is playing`);
+        assert.ok(!queue.includes(name), `${run.game.time.toFixed(2)} s: requested ${name}, which is pending`);
+      }
+      calls.push({ t: run.game.time, call: 'transitionTo', name });
+      queue = opts.via ? [opts.via, name] : [name];
+    },
+    bar() { if (queue.length) { playing = queue.shift(); sectionStarted(run, playing); } },
+    get playing() { return playing; },
+  };
+}
+
+// Play a run for `seconds` at 60 frames a second; `steer(game)` gives the player's direction.
+function simulate(seed, seconds, steerFn = () => ({ x: 0, y: 0 })) {
+  const run = newRun(seed);
+  const music = simMusic(run);
+  const dt = 1 / 60, spans = [], intensities = [], exploring = [];
+  let nextBar = 2, current = 'explore', since = 0;
+  for (let f = 0; f < seconds * 60; f++) {
+    advance(run, dt, steerFn(run.game), music);
+    if (run.game.time >= nextBar - 1e-9) {
+      nextBar += 2;
+      music.bar();
+      if (run.track.playing !== current) { spans.push({ section: current, seconds: run.game.time - since }); current = run.track.playing; since = run.game.time; }
+    }
+    intensities.push(run.asked.intensity);
+    if (run.track.playing === 'explore') exploring.push(run.asked.intensity);
+  }
+  return { run, music, spans, intensities, exploring };
+}
+
+test('a visitor who does nothing hears explore first, then combat that comes and goes, without flapping', () => {
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    const { music, spans, intensities, exploring } = simulate(seed, 300);
+    const where = `seed ${seed}`;
+    const transitions = music.calls.filter((c) => c.call === 'transitionTo');
+    // explore for a while before anything turns toward the lantern
+    assert.ok(transitions[0].t >= SCENE.firstSeek, `${where}: first combat request at ${transitions[0].t}`);
+    assert.equal(spans[0].section, 'explore');
+    assert.ok(spans[0].seconds >= SCENE.firstSeek, `${where}: first explore ${spans[0].seconds} s`);
+    // sections alternate explore, bridge, combat, explore ...
+    const order = ['explore', 'bridge', 'combat'];
+    spans.forEach((s, i) => assert.equal(s.section, order[i % 3], `${where}: span ${i}`));
+    for (const s of spans) {
+      const bounds = { explore: [14, 40], bridge: [2, 2], combat: [HOLD, 20] }[s.section];
+      assert.ok(s.seconds >= bounds[0] - 1e-6 && s.seconds <= bounds[1] + 1e-6, `${where}: ${s.section} lasted ${s.seconds.toFixed(1)} s`);
+    }
+    const combats = spans.filter((s) => s.section === 'combat').length;
+    assert.ok(combats >= 5, `${where}: ${combats} combats in 5 minutes`);
+    // the intensity moves: it is not pinned at 1 and it covers the range
+    const atOne = intensities.filter((x) => x === 1).length / intensities.length;
+    assert.ok(atOne < 0.4, `${where}: intensity 1 for ${(atOne * 100).toFixed(0)}% of the time`);
+    assert.ok(new Set(intensities).size >= 12, `${where}: ${new Set(intensities).size} intensity values`);
+    assert.ok(intensities.includes(0));
+    // explore's own intensity rises and falls as shapes drift past, through the middle layers
+    const middle = new Set(exploring.filter((x) => x >= 0.25 && x < 0.75));
+    assert.ok(middle.size >= 6, `${where}: explore reached ${[...middle]}`);
+    let swings = 0;
+    for (let i = 1; i < exploring.length; i++) if ((exploring[i] >= 0.5) !== (exploring[i - 1] >= 0.5)) swings++;
+    assert.ok(swings >= 10, `${where}: explore crossed 0.5 only ${swings} times`);
+    // no two contrary requests closer than the hold (and simMusic refused any for the section playing or pending)
+    for (let i = 1; i < transitions.length; i++)
+      assert.ok(transitions[i].t - transitions[i - 1].t >= HOLD, `${where}: requests at ${transitions[i - 1].t.toFixed(2)} and ${transitions[i].t.toFixed(2)}`);
+  }
+});
+
+test('a visitor who keeps clear of the shapes stays in explore: the turned shape gives up', () => {
+  // step away from the nearest shape, and from the walls
+  const dodge = (game) => {
+    let x = 0, y = 0;
+    for (const s of game.shapes) {
+      if (s.wait > 0) continue;
+      const dx = game.lantern.x - s.x, dy = game.lantern.y - s.y, d = Math.hypot(dx, dy);
+      if (d < 0.4) { x += dx / d / d; y += dy / d / d; }
+    }
+    x += (0.75 - game.lantern.x) * 4; y += (0.5 - game.lantern.y) * 4;
+    const len = Math.hypot(x, y);
+    return len > 1 ? { x: x / len, y: y / len } : { x, y };
+  };
+  for (const seed of [1, 2, 3]) {
+    const { music } = simulate(seed, 120, dodge);
+    assert.deepEqual(music.calls.filter((c) => c.call === 'transitionTo'), [], `seed ${seed}: a dodging visitor was touched`);
+  }
+});
+
+test('combat ends by the stated rule: the driven-off shape leaves, then 4 calm seconds', () => {
+  const run = newRun(3);
+  const music = simMusic(run);
+  let touched = null, left = null, wantedExplore = null;
+  for (let f = 0; f < 60 * 120 && wantedExplore === null; f++) {
+    advance(run, 1 / 60, { x: 0, y: 0 }, music);
+    const fleeing = run.game.shapes.some((s) => s.kind === 'flee');
+    if (touched === null && fleeing) touched = run.game.time;
+    if (touched !== null && left === null && !fleeing) left = run.game.time;
+    if (left !== null && run.wanted.section === 'explore') wantedExplore = run.game.time;
+  }
+  assert.ok(touched !== null && left !== null && wantedExplore !== null);
+  assert.ok(Math.abs(wantedExplore - left - TUNING.calmSeconds) < 0.05, `explore wanted ${(wantedExplore - left).toFixed(2)} s after the shape left`);
+});
+
+// ---------- the readout ----------
+
+const IDLE = readout(null, manifest);
+
+test('the idle readout: nothing playing, every layer silent, no intensity', () => {
+  assert.deepEqual(IDLE, {
+    section: 'not playing', next: '', intensity: '0.00', meter: 0,
+    layers: [
+      { text: 'bed (above 0): not playing', on: false }, { text: 'bass (above 0.25): not playing', on: false },
+      { text: 'drums (above 0.5): not playing', on: false }, { text: 'lead (above 0.75): not playing', on: false },
+    ],
+    sounding: '', where: 'The lantern waits in the middle of the field. Press Start to play.',
+  });
+});
+
+test('Start, play, Stop, Start: Stop returns every readout to idle and a new Start shows what was requested from its first frame', () => {
+  const START_WHERE = 'The lantern is in the middle centre of the field. No shape is on the field.';
+  const fresh = {
+    section: 'explore', next: '', intensity: '0.00', meter: 0,
+    layers: [
+      { text: 'bed (above 0): sounding', on: true }, { text: 'bass (above 0.25): muted', on: false },
+      { text: 'drums (above 0.5): muted', on: false }, { text: 'lead (above 0.75): muted', on: false },
+    ],
+    sounding: 'bed', where: START_WHERE,
+  };
+  // first run: into combat, so every value is far from its starting point
+  let run = newRun(1);
+  assert.deepEqual(readout(run, manifest), fresh);
+  let music = simMusic(run);
+  for (let f = 0; f < 60 * 32; f++) { advance(run, 1 / 60, { x: 0, y: 0 }, music); if (f % 120 === 119) music.bar(); }
+  const busy = readout(run, manifest);
+  assert.notEqual(busy.section, 'explore');
+  assert.notEqual(busy.intensity, '0.00');
+  assert.ok(busy.layers.some((l) => l.on && l.text.startsWith('drums')));
+  assert.notEqual(busy.where, START_WHERE);
+  assert.equal(busy.where, describe(run.game));
+  // Stop: the page drops the run and writes readout(null)
+  run = null;
+  assert.deepEqual(readout(run, manifest), IDLE);
+  // Start again: create(..., { intensity: 0 }) and no setIntensity yet
+  run = newRun(2);
+  assert.deepEqual(readout(run, manifest), fresh);
+  music = simMusic(run);
+  advance(run, 0, { x: 0, y: 0 }, music); // the first frame (dt 0)
+  assert.deepEqual(music.calls, [], 'the first frame makes no call: shapes start outside the field');
+  assert.deepEqual(readout(run, manifest), fresh);
+});
+
+test('the readout says what a held change waits for', () => {
+  const run = newRun(1);
+  run.wanted = { intensity: 1, section: 'combat' };
+  run.game.time = 2;
+  assert.equal(readout(run, manifest).next, `combat wanted: held until explore has played ${HOLD} s (4 s more)`);
+  run.track = { playing: 'explore', pending: 'combat', arrivedAt: 0 };
+  assert.match(readout(run, manifest).next, /^combat requested: the bridge, then combat/);
+  run.track = { playing: 'bridge', pending: 'combat', arrivedAt: 4 };
+  assert.equal(readout(run, manifest).next, 'combat, after this bridge bar');
+  run.track = { playing: 'combat', pending: 'explore', arrivedAt: 6 };
+  assert.equal(readout(run, manifest).next, 'explore requested, from the next bar line');
+  assert.equal(readout(run, manifest).section, 'combat');
 });
 
 test('steer makes only the calls that changed, with the sections of the manifest', () => {
