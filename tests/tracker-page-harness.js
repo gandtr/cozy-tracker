@@ -8,7 +8,8 @@ import { readWav, readWavHeader } from '../tools/wav.js';
 import { report as sidReport } from '../tools/sid-compile.js';
 import { gridFromSong, updateGridCell } from '../player/pattern-grid.js';
 import { TrackerDoc } from '../player/tracker-doc.js';
-import { resolvePreviewSample, compileSong, prgFromPsid, hostedAdmission, PUBLIC_MAX_SAMPLE_BYTES16 } from '../player/compile.js';
+import { resolvePreviewSample, compileSong, prgFromPsid, hostedAdmission, PUBLIC_MAX_SAMPLE_BYTES16, estimateSeconds } from '../player/compile.js';
+import { unpackPattern, noteName, volName } from '../tools/it2json-core.js';
 import { moduleKind, planItEdit, reportLines, handleConvertMessage } from '../player/module-edit.js';
 import { readBounded, readSongJson, tooLarge, MAX_SONG_JSON_BYTES, MAX_MODULE_BYTES } from '../player/read-bounded.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
@@ -42,22 +43,30 @@ const displayMeta = (j) => ({ title: j.title, song: {
 const moduleMeta = { title: 'Module', tracker: 'Impulse Tracker', song: { channels: ['a', 'b'], orders: [{ pat: 0 }], patterns: [{ rows: [['C-5 01 .. ...', '']] }] } };
 
 // routes: what the server answers before the page script runs ({ body } or { pending }).
+// Also recorded: every fillText the canvases draw (`drawn`: { text, x, y }), the animation frames
+// the page asks for (frame() runs the pending ones) and history.replaceState's URLs (`replaced`).
+// modulePatterns: give the page the IT pattern reader (tools/it2json-core.js), so an .it module
+// shows its patterns when it loads, as in a browser. Off by default: the older tests open a module
+// as one whose grid comes only from the engine, which is what the page falls back to without it.
+// engineMeta: the metadata the engine reports for a module it plays (default: a two-track module).
 // spyStringify: record the length of every value the page passes to JSON.stringify (strings
 // and arrays by length, objects by key count) in `stringified`.
 // Module conversions run handleConvertMessage in this realm, as the worker would, after a task;
 // holdConversions(true) keeps each one pending until its release(). `conversions` lists them
 // ({ options, cancelled, release }).
 export function trackerPage({ confirmAnswer = true, search = '', routes: initialRoutes = {}, jsonLimit = MAX_SONG_JSON_BYTES,
-  moduleLimit = MAX_MODULE_BYTES, policy, spyStringify = false } = {}) {
+  moduleLimit = MAX_MODULE_BYTES, policy, spyStringify = false, modulePatterns = false, engineMeta } = {}) {
   const elements = new Map(), listeners = new Map(), engines = [], confirms = [], downloads = [], fetched = [], sources = [];
   const sampleRequests = [], stringified = [], conversions = [];
+  const drawn = [], replaced = [];
+  let frames = [];
   let holdConversions = false, holdCompiles = false;
   const compileRequests = [];
   let lastBlob = null; // the Blob of the newest download link
   let holdSamples = false;
   const routes = new Map(Object.entries(initialRoutes));
   const gradient = { addColorStop() {} };
-  const drawing = new Proxy({}, { get: (target, key) => key in target ? target[key]
+  const drawing = new Proxy({ fillText: (text, x, y) => { drawn.push({ text: String(text), x, y }); } }, { get: (target, key) => key in target ? target[key]
     : key === 'measureText' ? () => ({ width: 7 }) : String(key).startsWith('create') ? () => gradient : () => {} });
   class Node {
     constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.style = {}; this.value = ''; this.textContent = ''; this.title = ''; this.classes = new Set(); }
@@ -133,7 +142,7 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
       this.plays.push(module);
       this.calls.push('play');
       this.paused = false;
-      const meta = module.meta ?? (page.tracker.doc ? displayMeta(page.tracker.doc.json) : moduleMeta);
+      const meta = module.meta ?? (page.tracker.doc ? displayMeta(page.tracker.doc.json) : engineMeta ?? moduleMeta);
       if (this.autoMeta) queueMicrotask(() => this.fire('onMetadata', meta));
     }
     stop() { this.calls.push('stop'); }
@@ -207,12 +216,14 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
     PUBLIC_MAX_SAMPLE_BYTES16, moduleKind, planItEdit, reportLines, createModuleConverter,
     gainFromPos, posFromGain, VOLUME_DEFAULT_POS,
     readBounded, readSongJson: (r) => readSongJson(r, jsonLimit), tooLarge, MAX_SONG_JSON_BYTES: jsonLimit, MAX_MODULE_BYTES: moduleLimit,
-    window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } } },
+    window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } },
+      history: { replaceState: (state, title, url) => { replaced.push(String(url)); } } },
+    estimateSeconds, ...(modulePatterns ? { unpackPattern, noteName, volName } : {}),
     document: doc,
     location: { origin: 'http://localhost', search, host: 'localhost', pathname: '/player/' },
     addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); },
     removeEventListener(type, fn) { listeners.set(type, (listeners.get(type) ?? []).filter((f) => f !== fn)); },
-    requestAnimationFrame: () => 0, cancelAnimationFrame() {}, devicePixelRatio: 1,
+    requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; }, cancelAnimationFrame() {}, devicePixelRatio: 1,
     setTimeout: (fn) => { timers.set(nextTimer, fn); return nextTimer++; }, clearTimeout: (id) => { timers.delete(id); },
     confirm: (text) => { confirms.push(text); return confirmAnswer; },
     fetch, URL: class extends URL { static createObjectURL(blob) { lastBlob = blob; return 'blob:test'; } static revokeObjectURL() {} },
@@ -246,7 +257,9 @@ export function trackerPage({ confirmAnswer = true, search = '', routes: initial
   const mousedown = (node, ev = {}) => { node.dispatch('mousedown', ev); node.focus(); };
   // An event on the window (drop, dragover...): runs the page's listeners for `type`.
   const windowEvent = async (type, ev = {}) => Promise.all((listeners.get(type) ?? []).map((fn) => fn({ type, preventDefault() {}, ...ev })));
-  return { tracker: page.tracker, state, $, key, document: doc, mousedown, windowEvent, engines, serve, load, play, settled, confirms, downloads, mount, fetched,
+  // Runs the animation frames the page asked for (each asks for the next): `n` frames.
+  const frame = (n = 1) => { for (let i = 0; i < n; i++) { const due = frames; frames = []; for (const fn of due) fn(); } };
+  return { drawn, replaced, frame, tracker: page.tracker, state, $, key, document: doc, mousedown, windowEvent, engines, serve, load, play, settled, confirms, downloads, mount, fetched,
     runTimers, sources, sampleRequests, stringified, holdSamples: (on) => { holdSamples = on; },
     conversions, holdConversions: (on) => { holdConversions = on; },
     compileRequests, holdCompiles: (on) => { holdCompiles = on; } };
