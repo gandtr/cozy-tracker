@@ -1903,7 +1903,7 @@ test('tracker ignores late events from a replaced engine and a replaced module',
   assert.doesNotMatch(t2.$('meta').textContent, /stale C/, 'metadata of a superseded play');
   assert.notEqual(t2.$('pos').textContent.includes('row 05'), true, 'progress of the module being replaced');
   engine.fire('onMetadata', { ...displayMeta(t2.tracker.doc.json), tracker: 'fresh D', dur: 42 });
-  assert.match(t2.$('meta').textContent, /^fresh D · 1ch .* 0:42/);
+  assert.match(t2.$('meta').textContent, /^fresh D · 1ch .* ~0:01 estimated length/, 'a song keeps its estimate (the engine times its seek bar)');
   assert.equal(t2.$('title').textContent, '· D');
 });
 
@@ -2424,15 +2424,16 @@ test('the preview worker answers admission checks and says whether a refused son
   preview.dispose();
 });
 
-test('tracker shows an estimated duration for an IT JSON song until the engine reports one', async () => {
+test('tracker shows an IT JSON song\'s estimated duration, also after the engine reports one', async () => {
   const t = trackerPage();
   t.serve('a.json', pageSong('A', [64]));
   await t.load('a.json');
-  assert.match(t.$('meta').textContent, / · ~0:08$/m, '64 rows at speed 6 and 120 BPM');
+  assert.match(t.$('meta').textContent, / · ~0:08 estimated length$/m, '64 rows at speed 6 and 120 BPM');
   await t.play();
-  assert.match(t.$('meta').textContent, / · ~0:08$/m, 'an engine without a duration keeps the estimate');
+  assert.match(t.$('meta').textContent, / · ~0:08 estimated length$/m, 'an engine without a duration keeps the estimate');
   t.engines[0].fire('onMetadata', { ...displayMeta(t.tracker.doc.json), dur: 15.5 });
-  assert.match(t.$('meta').textContent, / · 0:15$/m);
+  assert.match(t.$('meta').textContent, / · ~0:08 estimated length$/m, 'the song\'s figure is the document\'s');
+  assert.equal(t.$('seek').max, 15.5, 'the seek bar runs over the engine\'s length');
 });
 
 test('the public page reads a linked song up to a byte limit', async () => {
