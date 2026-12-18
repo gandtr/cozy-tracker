@@ -132,7 +132,7 @@ The format guide is above; the composing guide is the resource cozy://docs/compo
 2. Keep the current version to compare against: save_song it unchanged to build/${path.posix.basename(base)}.before.json (overwrite: true), or copy it with your own tools.
 3. Make only the change asked for, then validate_song and lint_song (read every warning).
 4. diff_songs with old build/${path.posix.basename(base)}.before.json and new ${p}: confirm that only what you meant to change is reported.
-5. build_song, then render_song: the length is what you intended, the peak is below 1.0 with no clipped samples, and the RMS is not near silence. If the song is adaptive, check_adaptive.
+5. build_song (format "sid" for a song with a \`sid\` object), then render_song: the length is what you intended, the peak is below 1.0 with no clipped samples, and the RMS is not near silence. render_song does not render SID songs: for a SID song, rely on validate_song, lint_song and build_song's report, and say that the revision was not rendered. If the song is adaptive, check_adaptive.
 6. listening_status on ${p}: the revised build has not been heard by anyone. Report what you ran and what it printed, and say plainly that no one has listened to the revision.`;
       return { description: `Revise ${p}`, messages: [embedded('cozy://guide/format'), say(text)] };
     },
