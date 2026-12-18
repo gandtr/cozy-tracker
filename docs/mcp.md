@@ -45,7 +45,8 @@ else it may hold depends on the client: check its documentation):
 the client's configuration is global (used for every project or conversation), the server keeps
 reading and writing that project's files while you work on another one. Put the entry in the
 project's own configuration when the client has one, or change `--root` when you switch
-projects. A client that starts the server in the project directory can leave `--root` out. A
+projects. A client that starts the server in the project directory can leave `--root` out, as
+Codex does ([plugin.md](plugin.md#codex)). A
 client that puts the project's path in an environment variable can name the variable instead:
 `--root-from-env CLAUDE_PROJECT_DIR` is how the Claude Code plugin starts it.
 [plugin.md](plugin.md) gives the setup for Claude Code, Claude Desktop and Codex.

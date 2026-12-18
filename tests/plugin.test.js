@@ -319,9 +319,10 @@ test('the server started with no --root works in its working directory', async (
   }
 });
 
-// A setup whose configuration names a fixed project (an absolute path after --root) is global
-// in Claude Desktop and in Codex's user file: every such snippet is followed by the warning that
-// the tools work only there, and none is a `codex mcp add`, which writes the global file.
+// A setup whose configuration names a fixed project (an absolute path after --root) is global in
+// Claude Desktop: every such snippet is followed by the warning that the tools work only there.
+// Codex's own file (`codex mcp add` writes it) serves every project, each from the session's
+// folder, so neither a `codex mcp add` nor an entry offered for that file fixes a project.
 test('no documented registration fixes a project without saying the tools work only there', () => {
   const WARNING = 'The tools work only in that directory';
   let checked = 0;
@@ -336,7 +337,12 @@ test('no documented registration fixes a project without saying the tools work o
       const after = text.slice(b.index + b[0].length, blocks[i + 1]?.index ?? text.length).split(/\n#+ /)[0].replace(/\s+/g, ' ');
       assert.ok(after.includes(WARNING), `${f}: the snippet with ${/--root["',\s]+"?([^"\s]+)/.exec(body)[1]} is not followed by "${WARNING}"`);
     });
-    assert.doesNotMatch(text.replace(/```[\s\S]*?```/g, ''), /`~\/\.codex\/config\.toml`[^.]*:\s*$/m, `${f}: an entry offered for the global Codex file`);
+    // Codex's home folder holds one entry for every project, so an entry offered for it names no project.
+    blocks.forEach((b) => {
+      if (!/\[mcp_servers\./.test(b[1])) return;
+      const before = text.slice(0, b.index).trimEnd().split(/\n\n/).at(-1);
+      if (/CODEX_HOME|~\/\.codex\//.test(before)) assert.doesNotMatch(b[1], /--root/, `${f}: an entry for Codex's home folder with a fixed --root`);
+    });
   }
   assert.ok(checked >= 3, `${checked} snippets with a fixed project were checked`);
 });

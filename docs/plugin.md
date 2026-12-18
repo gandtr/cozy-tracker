@@ -37,7 +37,7 @@ server. There are no npm dependencies and nothing to install or build.
 | Claude Code (terminal, IDE extensions, the desktop app's Code tab) | from this repository's marketplace | yes | yes |
 | Claude Cowork, in a session on your computer | from this repository's marketplace, on your claude.ai plugins page | yes, documented for local servers; not tested here | yes |
 | Claude Desktop, chat | `claude_desktop_config.json` with a cloned checkout | yes | no |
-| OpenAI Codex (CLI, ChatGPT desktop app) | from this repository's marketplace, plus an entry in each project's `.codex/config.toml` | yes, through that entry | yes |
+| OpenAI Codex (CLI, ChatGPT desktop app) | from this repository's marketplace, plus one entry in Codex's `config.toml` | yes, through that entry; the ChatGPT desktop app also shows the player panel | yes |
 | ChatGPT and Codex through OpenAI's plugin directory | the skills-only package, once it is listed ([below](#openais-plugin-directory-and-chatgpt)) | no | yes: the command-line tools where a shell has them, otherwise songs without checks |
 | claude.ai chat (web, mobile) | from this repository's marketplace, on your claude.ai plugins page | no | yes, without checks |
 
@@ -103,7 +103,7 @@ git clone https://github.com/gandtr/cozy-tracker.git ~/cozy-tracker
 ```
 
 Then, in Claude Desktop, **Settings > Developer > Edit Config** opens `claude_desktop_config.json`
-(`~/Library/Application Support/Claude/` on macOS, `%APPDATA%\Claude\` on Windows). Add the
+(`~/Library/Application Support/Claude/` on macOS, `%APPDATA%\Claude\` on Windows, `~/.config/Claude/` on Linux). Add the
 server under `mcpServers`, with absolute paths:
 
 ```json
@@ -150,39 +150,53 @@ the project you are working in, so a server the plugin declared could not be poi
 project. That is why the repository has a [`.codex-plugin/plugin.json`](../.codex-plugin/plugin.json):
 Codex reads it before the Claude manifest, and it declares the skill only.
 
-Add the server to each project you use it in, in that project's own `.codex/config.toml`, from a
-cloned checkout:
+Add the server once, to Codex's own configuration, from a cloned checkout:
 
 ```sh
 git clone https://github.com/gandtr/cozy-tracker.git ~/cozy-tracker
+codex mcp add cozy-tracker -- node /Users/you/cozy-tracker/tools/mcp-server.js
 ```
 
-`/Users/you/projects/my-game/.codex/config.toml`:
+`codex mcp add` writes the entry to `config.toml` in Codex's home folder (`~/.codex/` unless
+`CODEX_HOME` names another). Open that file and add the timeout to the entry:
+
+```toml
+[mcp_servers.cozy-tracker]
+command = "node"
+args = ["/Users/you/cozy-tracker/tools/mcp-server.js"]
+tool_timeout_sec = 180   # Codex's default is 60 s; a render or an adaptive check can take up to the server's own 120 s limit
+```
+
+The entry names no project, and that is what makes it work in every project. Codex starts a
+stdio server in the folder the session works in, and a server started without `--root` serves its
+working directory. So each session's server works in that session's folder: the folder you
+started the Codex CLI in, or the one you chose in the ChatGPT desktop app (a subfolder of a
+repository, if that is where you started). This was checked on 2026-12-19 with the Codex CLI
+0.178.0 and with the Codex in the ChatGPT desktop app 26.1212 on Linux; Codex's documentation does
+not say it. The server's first line on stderr, `cozy-mcp: serving <dir>`, names the folder it
+serves. Start Codex in the project you want the tools in, not in your home folder: the tools read
+and write anywhere inside the folder they serve.
+
+If the ChatGPT desktop app does not find `node`, it may not see your shell's `PATH`: give the
+absolute path that `which node` prints as `command`.
+
+To pin a project instead, put an entry with `--root` in that project's own `.codex/config.toml`.
+Codex loads a project's `.codex/config.toml` only for a trusted project, and only when you work
+in that project. `/Users/you/projects/my-game/.codex/config.toml`:
 
 ```toml
 [mcp_servers.cozy-tracker]
 command = "node"
 args = ["/Users/you/cozy-tracker/tools/mcp-server.js", "--root", "/Users/you/projects/my-game"]
-tool_timeout_sec = 180   # Codex's default is 60 s; a render or an adaptive check can take up to the server's own 120 s limit
+tool_timeout_sec = 180
 ```
 
-`--root` is the absolute path of the project whose `.codex/config.toml` this is. The tools work
-only in that directory. Both paths are specific to one machine and one checkout: the entry is not
-portable. If the project is cloned elsewhere, or the file is copied into another project or
-committed and checked out on another computer, the copy keeps the old `--root` and the old
-cozy-tracker path, and the server works in the old directory or fails to start. Keep
-`.codex/config.toml` out of version control, or write the entry again on each machine. Codex loads a project's `.codex/config.toml` only for a trusted project,
-and only when you work in that project, so each project gets a server that works in it; repeat
-the entry, with its own `--root`, in every project. Do not put this entry in `~/.codex/config.toml`,
-and do not add it with `codex mcp add`, which writes to that global file: a global entry with a
-fixed `--root` keeps reading and writing the first project's files while you work in another.
+The tools work only in that directory. Both paths are specific to one machine and one checkout:
+keep `.codex/config.toml` out of version control, or write the entry again on each machine. Never
+give `--root` to the entry in Codex's home folder: every project would then read and write the
+files of that one directory.
 
-Not documented: the working directory Codex starts an MCP server in when the entry gives no
-`cwd`. Codex's source code suggests it is the session's directory, which would let the entry
-leave out `--root`, but neither the documentation nor a run here confirmed it, so the entry
-names the project.
-
-`/mcp` in a Codex session in that project shows the server. Remove it by deleting the entry. This
+`/mcp` in a Codex session shows the server. Remove it with `codex mcp remove cozy-tracker`, or by deleting the entry. This
 plain route works without the plugin too, and in any MCP client that starts a stdio server from
 a command.
 
@@ -244,9 +258,15 @@ The server works in one directory, the workspace, and never outside it:
   path, so no variable but `${CLAUDE_PLUGIN_ROOT}` appears in them. The server refuses to start
   when the variable is unset or empty or is not an existing directory; it never falls back to its
   working directory or to the plugin's folder.
-- **Claude Desktop and Codex** get the directory you write after `--root`: for Codex, the
-  project whose `.codex/config.toml` holds the entry; for Claude Desktop, one project for every
-  chat until you change it.
+  Claude Code reads the variable once, when it starts the server. If the session then moves to
+  another folder (the desktop app can move a session), the server keeps serving the old one, and
+  `/mcp` does not restart a server that is still connected: start a new session in the new
+  folder.
+- **Codex** starts the server in the session's folder, which the server serves when its entry
+  gives no `--root` ([Codex](#codex)); an entry in a project's `.codex/config.toml` may pin that
+  project with `--root` instead.
+- **Claude Desktop** gets the directory you write after `--root`: one project for every chat
+  until you change it.
 
 Every path a tool takes is relative to the workspace. Absolute paths, `..` out of it, and symbolic
 links that lead out are refused, for every file a tool or its child processes read; writes go
