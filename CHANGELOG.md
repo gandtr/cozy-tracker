@@ -10,6 +10,9 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- `cozy-preview` (`tools/preview.js`): the browser tracker on your own project, served on
+  127.0.0.1 only behind a per-run token, with save and reload-from-disk controls on the page
+  when it is served this way. `mountTracker` takes `fetchBase`. See [docs/preview.md](docs/preview.md).
 - The repository is a plugin for AI assistants: `.claude-plugin/plugin.json` (the MCP server,
   started from the plugin's own copy with the project as its workspace), a `cozy-audio`
   marketplace in `.claude-plugin/marketplace.json`, the skill `skills/cozy-tracker/SKILL.md`,

@@ -388,6 +388,12 @@ MIDI cannot carry.
 - `player/cozy-score.js` (CozyScore) is for a soundtrack of separate modules: it cues the next
   module on the playing one's bar line and crossfades.
 
+`cozy-preview` (`tools/preview.js`) opens this tracker on your own project: run it in the
+project directory (`cozy-preview songs/theme.json`) and open the URL it prints. It lists the
+project's songs and modules, plays them, and saves an edited song back to its file (a song with a
+generator is refused: edit the generator). It listens on 127.0.0.1 only, needs the per-run token
+in that URL, and stops with Ctrl+C. See [docs/preview.md](docs/preview.md).
+
 `mountTracker(container, { mode: 'hosted', … })` embeds the tracker in another page under an
 admission policy for untrusted songs (`tools/hosted/`: size, time and work limits, synthesized
 or content-addressed samples only). `node tools/hosted-build-cli.js <song.json>` runs the same

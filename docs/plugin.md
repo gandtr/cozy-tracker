@@ -198,6 +198,17 @@ for the guides, examples and players and is never written. The server opens no n
 connection and listens on no port. [mcp.md](mcp.md), "The workspace and its limits", has the
 full rules and the limits on time, input and rendered audio.
 
+## Listening: the preview page
+
+The assistant cannot hear a song; you can. When you want to, the skill starts `cozy-preview`
+from the plugin's own copy (`node "${CLAUDE_PLUGIN_ROOT}/tools/preview.js" <song>`, in the
+project directory, in the background) and gives you the URL it prints. The page is the browser
+tracker on your project: play, step through patterns, mute tracks, edit, and save the song back
+to its file. It listens on 127.0.0.1 only, needs the token in that URL, and is not part of the MCP
+server, which still listens on no port and starts nothing. The plugin has no `bin/` directory,
+since claude.ai and Cowork do not install a plugin that has one; an npm install gets the command
+as `cozy-preview`. See [preview.md](preview.md).
+
 ## Privacy
 
 The plugin collects nothing and sends nothing anywhere. The privacy page is
