@@ -468,20 +468,96 @@ test('declining "discard unsaved edits?" puts the box back to the song that is o
   assert.deepEqual(t.replaced, ['/player/?song=a.json']);
 });
 
-test('a dropped or picked file never goes into the address bar, and empties the box', async () => {
-  const t = trackerPage();
+test('a dropped or picked file takes ?song= out of the address bar, keeps the other parameters, and empties the box', async () => {
+  const t = trackerPage({ search: '?muted=1' });
   t.serve('a.json', pageSong('A'));
   await t.load('a.json');
+  assert.deepEqual(t.replaced, ['/player/?muted=1&song=a.json']);
   const bytes = new TextEncoder().encode(JSON.stringify(pageSong('F')));
   const file = { name: 'f.json', size: bytes.length, arrayBuffer: async () => bytes.buffer };
   await t.windowEvent('drop', { dataTransfer: { files: [file] } });
   await t.settled();
   assert.equal(t.tracker.doc.json.title, 'F');
-  assert.deepEqual(t.replaced, ['/player/?song=a.json'], 'the file name is not a URL');
+  assert.equal(t.replaced.at(-1), '/player/?muted=1', 'a reload or a shared link does not open A for F; the file name is not a URL');
   assert.equal(t.$('url').value, '', 'the box names no URL the open song did not come from');
   const g = { name: 'g.json', size: bytes.length, arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(pageSong('G'))).buffer };
   await t.$('file').onchange({ target: { files: [g] } });
   await t.settled();
   assert.equal(t.tracker.doc.json.title, 'G');
-  assert.deepEqual(t.replaced, ['/player/?song=a.json']);
+  assert.equal(t.replaced.at(-1), '/player/?muted=1');
+  assert.ok(!t.replaced.some((u) => /[fg]\.json/.test(u)));
+  // Opened from a deep link, the same: and with no other parameter, the address has no query.
+  const deep = trackerPage({ search: '?song=a.json', routes: { 'a.json': { body: pageSong('A') } } });
+  await deep.settled();
+  assert.equal(deep.tracker.doc.json.title, 'A');
+  await deep.$('file').onchange({ target: { files: [file] } });
+  await deep.settled();
+  assert.equal(deep.tracker.doc.json.title, 'F');
+  assert.equal(deep.replaced.at(-1), '/player/');
+  // A local file that fails to open leaves the address bar and the box as they were.
+  const bad = { name: 'bad.json', size: 3, arrayBuffer: async () => new TextEncoder().encode('{x').buffer };
+  await t.load('a.json');
+  const before = t.replaced.length;
+  await t.$('file').onchange({ target: { files: [bad] } });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'A');
+  assert.equal(t.replaced.length, before);
+  assert.equal(t.$('url').value, 'a.json');
+});
+
+test('under cozy-preview, a local file takes ?song= out of the address too; saving it asks for a new file', async () => {
+  const saves = [];
+  const handler = (url, init = {}) => {
+    if (url === '/__cozy/hello') return new Response(JSON.stringify({ preview: 1, prefix: '/project/', workspace: 'project' }));
+    if (init.method === 'PUT') { saves.push(url); return new Response('{}', { status: 201, headers: { ETag: '"n"' } }); }
+    if (url === '/project/songs/walk.json') return new Response(JSON.stringify(pageSong('W')), { headers: { ETag: '"w"' } });
+    return new Response('not found', { status: 404 });
+  };
+  const t = trackerPage({ search: '?muted=1&song=/project/songs/walk.json', preview: true, handler, promptAnswer: 'songs/f.json' });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'W');
+  const bytes = new TextEncoder().encode(JSON.stringify(pageSong('F')));
+  await t.$('file').onchange({ target: { files: [{ name: 'f.json', size: bytes.length, arrayBuffer: async () => bytes.buffer }] } });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'F');
+  assert.equal(t.replaced.at(-1), '/player/?muted=1');
+  t.document.getElementById('previewSave').onclick();
+  await t.settled();
+  assert.equal(t.prompts.length, 1, 'not saved over walk.json: a new file is asked for');
+  assert.deepEqual(saves, ['/project/songs/f.json']);
+  assert.equal(t.replaced.at(-1), '/player/?muted=1&song=/project/songs/f.json', 'the file it was saved to');
+});
+
+test('song JSON and modules are told apart by the URL\'s path: a query, a fragment or upper case do not change it', async () => {
+  const t = trackerPage({ search: '?muted=1' });
+  for (const [url, title] of [['a.json?v=1', 'A'], ['../songs/B.JSON', 'B'], ['c.json#top', 'C'], ['d.json?x=y.it', 'D'], ['e%20f.json?v=2#x', 'EF']]) {
+    t.serve(url, pageSong(title));
+    await t.load(url);
+    assert.equal(t.tracker.doc?.json.title, title, `${url}: an editable song`);
+    assert.equal(t.$('url').value, url);
+    assert.doesNotMatch(t.$('meta').textContent, /press ▶ to play/, url);
+  }
+  // A module stays a module whatever its query says.
+  const m = trackerPage();
+  m.serve('x.it?format=.json', new Uint8Array(demoBytes('lantern_walk.it')).buffer);
+  await m.load('x.it?format=.json');
+  assert.equal(m.tracker.doc, null);
+  assert.match(m.$('meta').textContent, /^x\.it loaded — press ▶ to play/);
+});
+
+test('a .cozy.json build manifest is not opened as a song: the page says what it is', async () => {
+  const t = trackerPage({ search: '?muted=1' });
+  t.serve('a.json', pageSong('A'));
+  await t.load('a.json');
+  t.serve('../build/walk.cozy.json', { layers: [], sections: {} });
+  await t.load('../build/walk.cozy.json');
+  assert.equal(t.tracker.doc.json.title, 'A', 'the open song stays');
+  assert.match(t.$('meta').textContent, /walk\.cozy\.json is a build manifest, not a song/);
+  assert.ok(!t.fetched.includes('../build/walk.cozy.json'), 'not even fetched');
+  assert.equal(t.$('url').value, 'a.json');
+  const bytes = new TextEncoder().encode('{}');
+  await t.$('file').onchange({ target: { files: [{ name: 'Walk.COZY.JSON', size: 2, arrayBuffer: async () => bytes.buffer }] } });
+  await t.settled();
+  assert.equal(t.tracker.doc.json.title, 'A');
+  assert.match(t.$('meta').textContent, /Walk\.COZY\.JSON is a build manifest, not a song/);
 });
