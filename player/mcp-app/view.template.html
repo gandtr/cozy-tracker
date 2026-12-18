@@ -7,8 +7,14 @@
 <!-- The template of the ui://cozy-tracker/player resource (tools/mcp-app.js fills it in). It fetches nothing:
      the fonts and the mark are inline (data: URLs), and the one link is opened by the host on a click. -->
 <script>
-// The system's theme before the first paint; player/mcp-app/theme.js decides once the host answers.
-try { document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'; } catch (e) { document.documentElement.dataset.theme = 'dark'; }
+// A theme before the first paint: the stored choice (theme.js THEME_KEY), else the system's.
+// player/mcp-app/theme.js decides once the host answers.
+(function () {
+  var t = null;
+  try { t = window.localStorage.getItem('cozy-tracker.panel.theme'); } catch (e) { /* storage blocked */ }
+  if (t !== 'light' && t !== 'dark') { try { t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'; } catch (e) { t = 'dark'; } }
+  document.documentElement.dataset.theme = t;
+})();
 </script>
 <style>
 /*@FONTS@*/

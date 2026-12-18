@@ -1101,6 +1101,11 @@ describe('the panel\'s look and its one link, headless', () => {
     assert.match(view, /url\.textContent = SITE_URL/, 'the fallback shows the fixed address');
   });
 
+  test('the page\'s first-paint script reads the same storage key as theme.js', () => {
+    const template = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.template.html'), 'utf8');
+    assert.ok(template.includes(`localStorage.getItem('${THEME_KEY}')`));
+  });
+
   test('channel colours: the tracker\'s hues, AA (4.5:1) on every grid background in both themes', () => {
     for (const theme of ['dark', 'light']) {
       for (let c = 0; c < 64; c++) {
