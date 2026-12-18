@@ -32,6 +32,22 @@ const HASH = /^[0-9a-f]{64}$/;
 export const isSong = (v) => object(v) && (object(v.sid) || (Array.isArray(v.patterns) && Array.isArray(v.order)));
 
 /**
+ * Whether `status` takes a file as a song: 'song', 'module' or null. A song JSON file (not a
+ * *.cozy.json manifest) when it is a song, or when it cannot be read or parsed (it may be a broken
+ * song: status says why it cannot be built); a prebuilt module with no song JSON of the same name
+ * beside it. A file named outright (`named`) is always taken when its extension fits. Reads the
+ * file at `file` and nothing else.
+ */
+export function songFileKind(file, named = false) {
+  if (/\.json$/i.test(file) && !/\.cozy\.json$/i.test(file)) {
+    if (named) return 'song';
+    try { return isSong(JSON.parse(fs.readFileSync(file, 'utf8'))) ? 'song' : null; } catch { return 'song'; }
+  }
+  if (MODULE_EXT.test(file) && (named || !fs.existsSync(file.replace(/\.[^./\\]+$/, '.json')))) return 'module';
+  return null;
+}
+
+/**
  * The build identity: the SHA-256 of everything that decides what is played. The module bytes,
  * and for an adaptive song (or a module with a .cozy.json beside it) the manifest in canonical
  * form (sorted keys), since its sections, layers and loop decide what a game plays.
