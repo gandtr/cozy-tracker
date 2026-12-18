@@ -901,6 +901,21 @@ describe('the view\'s editor (editor.js on the tracker\'s files), headless', () 
     assert.match(src, /renderMuted\(\)/, 'a render asks to mute only channels the compiled module has');
   });
 
+  // Review finding: a jump while a muted render was on its way cancelled it and started the old
+  // render, so a muted channel was heard with its mute on. Every start from the server render
+  // first makes sure the render is the one for the current song version and mute set.
+  test('a start never plays a server render made for another mute set or another version of the song', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'player/mcp-app/view.js'), 'utf8');
+    const body = (name) => src.slice(src.indexOf(`function ${name}(`), src.indexOf('\n}\n', src.indexOf(`function ${name}(`)));
+    const start = body('start');
+    const pcm = start.slice(start.indexOf('if (isPcm(m))'));
+    const guard = pcm.search(/if \(player\.pcm\?\.key !== pcmKey\(\)\) \{[^}]*stopSource\(\);[^}]*await ensurePcm\(run\);\s*gate\.check\(run\);/);
+    assert.ok(guard >= 0, 'the server-render branch checks the render\'s tag first');
+    assert.ok(guard < pcm.indexOf('createBuffer') && guard < pcm.indexOf('new Audio'), 'before any sound starts');
+    assert.match(body('ensurePcm'), /const key = pcmKey\(\);/, 'renders are tagged with the same key');
+    assert.match(src, /const pcmKey = \(\) => `\$\{player\.etag\}\|\$\{renderMuted\(\)\.join\(','\)\}`;/, 'the tag: the song version (etag) and the mute set');
+  });
+
   test('the mute, row and loop helpers', () => {
     const { mutedChannels, frameOfOrderRow, loopSpan } = inline();
     assert.deepEqual([...mutedChannels([true, false, true], null, 3)], [0, 2]);

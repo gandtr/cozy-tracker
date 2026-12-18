@@ -389,6 +389,8 @@ const channelName = (c) => player.editor ? player.editor.channelName(c, player.m
 const muted = () => mutedChannels(player.mute, player.solo, channelCount());
 /** What a render or the worklet is asked to mute: the muted channels the compiled module has. */
 const renderMuted = () => muted().filter((c) => c < (player.model?.channels ?? 0));
+/** The tag of the server render the panel needs now: the song version (etag) and the mute set. */
+const pcmKey = () => `${player.etag}|${renderMuted().join(',')}`;
 
 const PATHS = {
   worklet: 'libopenmpt in this panel (AudioWorklet + WebAssembly), the compiled module',
@@ -782,7 +784,7 @@ async function ensureModule(run, alive = () => gate.live(run)) {
 /** The server render of what the panel plays now, with the muted channels silent (one per set of channels, as asked). */
 async function ensurePcm(run) {
   const mute = renderMuted();
-  const key = `${player.etag}|${mute.join(',')}`;
+  const key = pcmKey();
   if (player.pcm?.key === key) return;
   let pcm = null, tl = null;
   const alive = () => gate.live(run);
@@ -849,6 +851,14 @@ async function start(order, row, run) {
     return start(order, row, run);
   }
   if (isPcm(m)) {
+    // Never a render made for another mute set or song version: one on its way when a jump (or a
+    // loop, or a new Play) cancelled it is asked for again, in silence, before anything starts.
+    if (player.pcm?.key !== pcmKey()) {
+      stopSource();
+      if (player.audio) player.audio.pause();
+      await ensurePcm(run);
+      gate.check(run);
+    }
     const tl = player.timeline;
     const frame = order || row ? (frameOfOrderRow(tl.rows, order, row) ?? 0) : 0;
     if (m === 'pcm-webaudio') {
