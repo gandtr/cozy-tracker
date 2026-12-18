@@ -1,9 +1,10 @@
 # Adaptive starter
 
 A small browser scene whose music follows the player, with the music's source beside it. You
-carry a lantern around a field while shapes drift toward it. The nearer they get, the higher the
-music's intensity and the more layers sound. When one touches the lantern, the music moves to
-combat through a one-bar bridge. Stay clear for four seconds and it goes back to explore.
+carry a lantern around a field while shapes drift past. The nearer they come, the higher the
+music's intensity and the more layers sound. Now and then one shape turns toward the lantern; if
+it touches, the music moves to combat through a one-bar bridge, and the shape is driven off. Live
+at <https://tracker.coze.org/examples/adaptive-starter/>.
 
 The page makes two runtime calls, and shows each one as it makes it:
 
@@ -19,7 +20,7 @@ music.transitionTo('combat', { via: 'bridge' }); // which section plays next
 | `song.gen.js` | The cue's source: a generator script. The plan is the comment at the top. |
 | `song.json` | What the generator writes. Do not edit it by hand. |
 | `song.it`, `song.cozy.json` | The built module and its adaptive manifest, checked in so the page needs no build step. |
-| `starter.js` | The scene. `musicFor` (game state in, `{ intensity, section }` out) and `steer` (the runtime calls) are at the top; drawing and input follow. |
+| `starter.js` | The scene. At the top: `musicFor` (game state in, `{ intensity, section }` out), `mayRequest` (the rule against flapping) and `steer` (the runtime calls). Then the game, one run's state and `readout` (what the panel shows), then drawing and input. |
 | `index.html` | The page. It loads the runtime from `../../player/cozy-adaptive.js` and nothing from the network. |
 
 ## Run it
@@ -31,8 +32,31 @@ python3 tools/serve.py 8123
 ```
 
 Open <http://127.0.0.1:8123/examples/adaptive-starter/> and press Start. Move with the arrow keys
-or W A S D while the field has focus, or press and drag on the field. Browsers block audio
-worklets on `file://` pages, so the page has to be served.
+or W A S D while the field has focus, or drag on the field (mouse, pen or touch). Browsers block
+audio worklets on `file://` pages, so the page has to be served.
+
+## The scene's rules
+
+These are on the page too:
+
+1. Shapes drift across the field. The nearer the nearest one comes, the higher the intensity,
+   and the more layers sound. The lantern's glow marks where shapes start to count.
+2. Now and then one shape turns toward the lantern (◈). Step aside: it gives up after 12 seconds.
+3. A shape that touches the lantern starts combat, through a one-bar bridge. The lantern drives
+   it off (◇) and it leaves the field.
+4. Combat ends once the driven-off shape has left the field and nothing has touched the lantern
+   for 4 more seconds. Then explore returns.
+5. The music changes only at a bar line, every 2 seconds. Once a change is requested, no other is
+   sent until it has arrived and the new section has played for 6 seconds: *Next* says what is
+   waiting.
+
+A visitor who does nothing hears explore for 20 seconds or more, the intensity rising and falling
+as shapes pass, then a combat of about 8 to 14 seconds, then explore again, and so on.
+`tests/adaptive-starter.test.js` plays five minutes of that with fixed seeds and checks the time
+in each section, the intensity's range and every runtime call. Rule 5 is `mayRequest`: a request
+for the section playing or pending is never sent, and a contrary request waits until the first
+has arrived and held. Without it, a shape grazing the lantern just as combat was ending would ask
+for explore and then combat again within a second, before explore could even start.
 
 ## The cue
 
@@ -67,8 +91,11 @@ Every bar starts each channel with a note or a cut, so any bar line is a clean p
    Rebuild, then reload the page.
 3. **The game-to-music mapping.** In `starter.js`, `TUNING` and `musicFor`. `far` and `near` set
    the distances that map to intensity 0 and 1; `calmSeconds` is how long combat lasts after the
-   last touch. `musicFor` is a plain function, so you can change the rule (count the shapes in
-   range instead of the nearest one, say) without touching the drawing. No rebuild: reload.
+   driven-off shape has gone; `holdSeconds` is the least time a section plays before another
+   change is requested. `musicFor` is a plain function, so you can change the rule (count the
+   shapes in range instead of the nearest one, say) without touching the drawing. `SCENE` sets
+   the game's own pace: how fast shapes move, when one turns toward the lantern. No rebuild:
+   reload.
 
 ## Rebuild
 
@@ -108,6 +135,7 @@ music.set_intensity(intensity)
 music.transition_to("combat", "bridge")
 ```
 
-Port `musicFor` to GDScript as it is: it only reads a distance and a timer.
+Port `musicFor` and `mayRequest` to GDScript as they are: they only read a distance, a count
+and two timers. Feed `arrive` from the wrapper's `section_changed` signal.
 
 Nobody has listened to this cue yet. Lint, levels and renders check it; they do not judge it.
