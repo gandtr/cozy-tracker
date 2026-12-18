@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cozy-tracker player</title>
+<!-- The template of the ui://cozy-tracker/player resource (tools/mcp-app.js fills it in). It fetches nothing. -->
+<style>
+/*@CSS@*/
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">cozy-tracker player</h1>
+  <span id="meta">waiting for the host…</span>
+</header>
+<div class="controls" role="group" aria-label="Transport">
+  <button type="button" id="play" aria-pressed="false">Play</button>
+  <button type="button" id="stop" disabled>Stop</button>
+  <label for="volume">Volume <input type="range" id="volume" min="0" max="100" value="70"> <output id="volume-out" for="volume">70%</output></label>
+  <span id="position" aria-live="off">order - · pattern - · row - · -:--</span>
+</div>
+<div id="path">Playback: not started (it is chosen when you press Play)</div>
+<div id="status" role="status" aria-live="polite">Starting…</div>
+<nav id="orders" aria-label="Order list"></nav>
+<div id="grid" tabindex="0" role="region" aria-label="Current pattern">No pattern yet.</div>
+<p class="note">A prototype: nobody listened to this song before you. The diagnostics say what this panel can do here.</p>
+<details id="diag">
+  <summary id="diag-summary">Diagnostics</summary>
+  <div class="row">
+    <button type="button" id="run-checks">Run audio checks</button>
+    <button type="button" id="copy">Copy as text</button>
+    <button type="button" id="send">Send to chat</button>
+  </div>
+  <textarea id="diag-text" readonly aria-label="Diagnostics as plain text"></textarea>
+  <p class="note">"Run audio checks" plays two short quiet tones. "Send to chat" posts this text into the conversation as your message.</p>
+</details>
+<details class="licences">
+  <summary>About and licences</summary>
+  <p class="note">The player runs libopenmpt (BSD-3-Clause) through chiptune3 (MIT), bundled into this page.</p>
+  @LICENCES@
+</details>
+<script type="text/plain" id="cozy-worklet">@WORKLET_GZ_BASE64@</script>
+<script type="module">
+/*@SCRIPT@*/
+</script>
+</body>
+</html>

@@ -11,12 +11,20 @@
  * `initialize` request selects the legacy handshake for the session (2025-11-25, or 2025-06-18
  * when the client asks for it): `notifications/initialized`, `ping`, and results without the
  * 2026 fields. JSON-RPC batches are refused: neither revision has them.
+ *
+ * MCP Apps (tools/mcp-app.js, docs/mcp-app.md): a client that negotiates the extension
+ * `io.modelcontextprotocol/ui` (in `initialize` capabilities, or in a 2026-07-28 request's
+ * clientCapabilities) also gets the player's tools and its ui:// resource, and the extension in the
+ * server's capabilities. "Servers SHOULD check client capabilities before registering UI-enabled
+ * tools" (ext-apps specification 2026-01-26, "Server Behavior"): any other client gets exactly
+ * what it got before, and the player's tools and resource do not exist for it.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { LIMITS, PACKAGE_ROOT, ToolError, workspaceRoot, callClock, boundResult } from './mcp-workspace.js';
 import { TOOLS, checkArgs } from './mcp-tools.js';
 import { RESOURCES, readResource, PROMPTS } from './mcp-resources.js';
+import { APP_TOOLS, UI_RESOURCE, UI_SERVER_CAPABILITY, uiSupported, appOnly } from './mcp-app.js';
 
 export const MODERN_VERSION = '2026-07-28';
 export const LEGACY_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18']);
@@ -67,7 +75,8 @@ export function createSession({ root = process.cwd(), limits = {}, notify = () =
     limits: { ...LIMITS, ...limits },
     notify,
     log,
-    legacy: null, // { version, initialized } once an initialize request was answered
+    legacy: null, // { version, initialized, ui } once an initialize request was answered
+    appCache: new Map(), // the player's compiled data, by etag (tools/mcp-app.js)
     inflight: new Map(), // JSON of a request id -> AbortController
     calls: 0, // tool calls running
   };
@@ -140,9 +149,9 @@ function eraOf(message, session) {
     if (typeof v !== 'string') throw new RpcError(ERRORS.INVALID_PARAMS, `Invalid params: _meta["${META_VERSION}"] must be a string`);
     if (v !== MODERN_VERSION) throw new RpcError(ERRORS.UNSUPPORTED_PROTOCOL_VERSION, 'Unsupported protocol version', { supported: [MODERN_VERSION], requested: v });
     if (!isObject(meta[META_CAPS])) throw new RpcError(ERRORS.INVALID_PARAMS, `Invalid params: _meta["${META_CAPS}"] is required with _meta["${META_VERSION}"]`);
-    return { modern: true };
+    return { modern: true, ui: uiSupported(meta[META_CAPS]) };
   }
-  if (session.legacy) return { modern: false, version: session.legacy.version };
+  if (session.legacy) return { modern: false, version: session.legacy.version, ui: session.legacy.ui };
   return null;
 }
 
@@ -160,32 +169,41 @@ async function request(message, session, signal) {
     throw new RpcError(ERRORS.INVALID_PARAMS, `Invalid params: not initialized. Send initialize first (protocol ${LEGACY_VERSIONS.join(' or ')}), `
       + `or carry _meta["${META_VERSION}"]: "${MODERN_VERSION}" and _meta["${META_CAPS}"] on every request`);
   }
-  const done = (result, cacheable = false) => (era.modern
-    ? { resultType: 'complete', ...result, ...(cacheable ? { ttlMs: TTL_MS, cacheScope: 'public' } : {}), _meta: { [META_SERVER]: SERVER_INFO } }
+  // A result that differs for a client with the UI extension is not shared with other callers: a
+  // cache keys a result by method and parameters (2026-07-28, "Caching"), and whether the client's
+  // capabilities count among those is not said, so such a result is "private" to be safe.
+  const done = (result, cacheable = false, byCaps = false) => (era.modern
+    ? { resultType: 'complete', ...result, ...(cacheable ? { ttlMs: TTL_MS, cacheScope: byCaps && era.ui ? 'private' : 'public' } : {}), _meta: { [META_SERVER]: SERVER_INFO } }
     : result);
+  const tools = era.ui ? [...TOOLS, ...APP_TOOLS] : TOOLS;
+  const resources = era.ui ? [...RESOURCES, UI_RESOURCE] : RESOURCES;
   const cursor = () => {
     if (params.cursor !== undefined) throw new RpcError(ERRORS.INVALID_PARAMS, 'Invalid cursor');
   };
   switch (method) {
     case 'server/discover':
       if (!era.modern) throw new RpcError(ERRORS.METHOD_NOT_FOUND, `Method not found: server/discover is a ${MODERN_VERSION} method`);
-      return done({ supportedVersions: [MODERN_VERSION], capabilities: CAPABILITIES, instructions: INSTRUCTIONS }, true);
+      return done({ supportedVersions: [MODERN_VERSION], capabilities: capabilitiesFor(era.ui), instructions: INSTRUCTIONS }, true, true);
     case 'tools/list':
       cursor();
-      return done({ tools: TOOLS.map(toolEntry) }, true);
+      return done({ tools: tools.map(toolEntry) }, true, true);
     case 'tools/call':
-      return done(await callTool(params, session, signal, era));
+      return done(await callTool(params, session, signal, era, tools));
     case 'resources/list':
       cursor();
-      return done({ resources: RESOURCES.map(({ uri, name, title, description, mimeType, read }) => ({ uri, name, title, description, mimeType, size: Buffer.byteLength(read()) })) }, true);
+      return done({ resources: resources.map(({ uri, name, title, description, mimeType, read, _meta }) => ({ uri, name, title, description, mimeType,
+        size: Buffer.byteLength(read()), ...(_meta ? { _meta } : {}) })) }, true, true);
     case 'resources/templates/list':
       cursor();
       return done({ resourceTemplates: [] }, true);
     case 'resources/read': {
       if (typeof params.uri !== 'string') throw new RpcError(ERRORS.INVALID_PARAMS, 'Invalid params: uri must be a string');
-      const contents = readResource(params.uri);
+      // The ui:// resource exists only for a client that negotiated the extension.
+      const contents = era.ui && params.uri === UI_RESOURCE.uri
+        ? { uri: UI_RESOURCE.uri, mimeType: UI_RESOURCE.mimeType, text: UI_RESOURCE.read(), _meta: UI_RESOURCE._meta }
+        : readResource(params.uri);
       if (!contents) throw new RpcError(era.modern ? ERRORS.INVALID_PARAMS : ERRORS.LEGACY_RESOURCE_NOT_FOUND, 'Resource not found', { uri: params.uri });
-      return done({ contents: [contents] }, true);
+      return done({ contents: [contents] }, true, params.uri === UI_RESOURCE.uri);
     }
     case 'prompts/list':
       cursor();
@@ -204,16 +222,21 @@ function initialize(params, session) {
   // The client's version when this server implements it; otherwise the newest legacy revision
   // it implements, which the client may accept or disconnect from.
   const version = LEGACY_VERSIONS.includes(requested) ? requested : LEGACY_VERSIONS[0];
-  session.legacy = { version, initialized: false };
-  return { protocolVersion: version, capabilities: CAPABILITIES, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS };
+  const ui = uiSupported(params.capabilities);
+  session.legacy = { version, initialized: false, ui };
+  return { protocolVersion: version, capabilities: capabilitiesFor(ui), serverInfo: SERVER_INFO, instructions: INSTRUCTIONS };
 }
 
-const toolEntry = (t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, outputSchema: t.outputSchema, annotations: t.annotations });
+/** The server's capabilities: with `extensions` only for a client that negotiated MCP Apps. */
+const capabilitiesFor = (ui) => (ui ? { ...CAPABILITIES, extensions: UI_SERVER_CAPABILITY } : CAPABILITIES);
 
-async function callTool(params, session, signal, era) {
+const toolEntry = (t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, outputSchema: t.outputSchema, annotations: t.annotations,
+  ...(t._meta ? { _meta: t._meta } : {}) });
+
+async function callTool(params, session, signal, era, tools = TOOLS) {
   if (typeof params.name !== 'string') throw new RpcError(ERRORS.INVALID_PARAMS, 'Invalid params: name must be a string');
   if (params.arguments !== undefined && !isObject(params.arguments)) throw new RpcError(ERRORS.INVALID_PARAMS, 'Invalid params: arguments must be an object');
-  const tool = TOOLS.find((t) => t.name === params.name);
+  const tool = tools.find((t) => t.name === params.name);
   if (!tool) throw new RpcError(ERRORS.INVALID_PARAMS, `Unknown tool: ${params.name}`);
   const args = params.arguments ?? {};
   const failure = (text) => ({ content: [{ type: 'text', text }], isError: true });
@@ -232,13 +255,15 @@ async function callTool(params, session, signal, era) {
     // One absolute deadline for the whole call, set when it is accepted: every child and step gets what is left of it.
     const clock = callClock(session.limits.callTimeoutMs, session.now);
     const readOnly = tool.annotations.readOnlyHint === true;
-    const out = await tool.run(args, { root: session.root, limits: session.limits, signal, timeoutMs: session.limits.callTimeoutMs, clock, progress, era, readOnly });
+    const out = await tool.run(args, { root: session.root, limits: session.limits, signal, timeoutMs: session.limits.callTimeoutMs, clock, progress, era, readOnly,
+      appCache: session.appCache });
     if (readOnly) clock.check(); // a tool that wrote nothing reports a late result as the timeout it is
     // The one rule for every result's size (mcp-workspace.js boundResult), on the serialized result.
     const b = boundResult({ root: session.root, tool: tool.name, args, structured: out.structured, text: out.text, schema: tool.outputSchema,
       limits: session.limits, writeFile: !readOnly });
-    return { content: [{ type: 'text', text: b.text }, { type: 'text', text: JSON.stringify(b.structured) }], structuredContent: b.structured,
-      ...(out.isError ? { isError: true } : {}) };
+    // An app-only tool's result goes to the view, which reads structuredContent: no second copy of it as text.
+    const content = appOnly(tool) ? [{ type: 'text', text: b.text }] : [{ type: 'text', text: b.text }, { type: 'text', text: JSON.stringify(b.structured) }];
+    return { content, structuredContent: b.structured, ...(out.isError ? { isError: true } : {}) };
   } catch (e) {
     if (e instanceof ToolError) return failure(`${tool.name}: ${e.message}`);
     session.log(`${tool.name} failed: ${e.stack ?? e}`);
