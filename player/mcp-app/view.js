@@ -51,7 +51,7 @@ for (const [name] of CHECKS) diag.checks.set(name, { status: 'not run', detail: 
 /** An error as one line of text, long URLs (a data: URL can be megabytes) cut. */
 const errText = (e) => {
   const t = e && (e.name || e.message) ? `${e.name ?? 'Error'}: ${e.message ?? ''}`.trim() : String(e);
-  return t.replace(/(data:[\w/+.-]+;base64,)[A-Za-z0-9+/=]{40,}/g, '$1…').slice(0, 600);
+  return t.replace(/(data:[\w/+.-]+;base64,)\S{20,}/g, '$1…').slice(0, 600);
 };
 function check(name, status, detail = '') {
   diag.checks.set(name, { status, detail: String(detail) });
