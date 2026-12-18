@@ -28,6 +28,11 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 - `cozy-hosted-build`: a bounded build of an untrusted song, as the hosted studio builds it
 - `cozy-mcp`: a Model Context Protocol server that gives an AI assistant these tools, the format guide and the examples, inside one project directory
 
+## Plugin
+
+- [Plugin for AI assistants](https://github.com/gandtr/cozy-tracker/blob/main/docs/plugin.md): the repository installs as a plugin for Claude Code, Claude Cowork and Codex (the MCP server and a composing skill), from the `cozy-audio` marketplace in this repository; it runs locally and sends nothing anywhere
+- [Privacy](https://tracker.coze.org/privacy/)
+
 ## Source
 
 - [GitHub repository](https://github.com/gandtr/cozy-tracker)

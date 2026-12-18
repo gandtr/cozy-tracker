@@ -10,6 +10,13 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- The repository is a plugin for AI assistants: `.claude-plugin/plugin.json` (the MCP server,
+  started from the plugin's own copy with the project as its workspace), a `cozy-audio`
+  marketplace in `.claude-plugin/marketplace.json`, the skill `skills/cozy-tracker/SKILL.md`,
+  and `.codex-plugin/plugin.json` for Codex (the skill; the server is added with
+  `codex mcp add`). See [docs/plugin.md](docs/plugin.md) and
+  [docs/plugin-submission.md](docs/plugin-submission.md). The site has a privacy page,
+  `privacy/index.html`.
 - `cozy-mcp` (`tools/mcp-server.js`): a Model Context Protocol server over stdio, with no
   dependencies, for AI assistants. It implements MCP 2026-07-28 and the legacy 2025-11-25 and
   2025-06-18 handshake, and offers 15 tools (validate, read, lint, save, build, render and
