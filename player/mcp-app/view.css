@@ -1,0 +1,51 @@
+/* The player panel. Colours and fonts come from the host's standard variables when it sends them
+   (MCP Apps "Theming": --color-background-primary, --color-text-primary, --font-sans, ...), with
+   light and dark fallbacks of our own. */
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, light-dark(#fbfaf7, #1d1c1a));
+  --bg2: var(--color-background-secondary, light-dark(#f0eee8, #282724));
+  --fg: var(--color-text-primary, light-dark(#22211f, #ecebe7));
+  --fg2: var(--color-text-secondary, light-dark(#5d5a54, #b4b0a8));
+  --line: var(--color-border-primary, light-dark(#d9d5cc, #45423d));
+  --accent: var(--color-text-info, light-dark(#1f5fa8, #8cc0ff));
+  --now: light-dark(#fff1c2, #4a3d12);
+  --ring: var(--color-ring-primary, light-dark(#1f5fa8, #8cc0ff));
+  --radius: var(--border-radius-md, 6px);
+  --sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; }
+body { font: 14px/1.4 var(--sans); color: var(--fg); padding: 10px 12px 12px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+h1 { font-size: 15px; margin: 0; font-weight: 600; }
+#meta, #path, #status, #position { color: var(--fg2); font-size: 12px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 6px; }
+button { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg2); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 12px; cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg2); }
+input[type="range"] { width: 110px; accent-color: var(--accent); }
+#position { font-family: var(--mono); min-width: 22ch; }
+#orders { display: flex; flex-wrap: wrap; gap: 3px; margin: 6px 0; max-height: 64px; overflow-y: auto; padding: 2px; }
+.order { font-family: var(--mono); font-size: 11px; padding: 1px 5px; min-width: 3.2ch; }
+.order.now { background: var(--now); border-color: var(--accent); }
+#grid { position: relative; font-family: var(--mono); font-size: 11.5px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+#grid:focus-visible { outline-offset: 0; }
+#grid table { border-collapse: separate; border-spacing: 0; white-space: pre; }
+#grid th, #grid td { padding: 0 6px; text-align: left; font-weight: normal; }
+#grid thead th { position: sticky; top: 0; z-index: 1; background: var(--bg2); color: var(--fg2); border-bottom: 1px solid var(--line); font-family: var(--sans); font-size: 11px; }
+#grid tbody th { color: var(--fg2); border-right: 1px solid var(--line); }
+#grid td.empty { color: var(--fg2); opacity: 0.55; }
+#grid tr.now td, #grid tr.now th { background: var(--now); }
+details { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+summary { cursor: pointer; font-size: 12px; color: var(--fg2); }
+.row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+textarea { width: 100%; height: 220px; font: 11px/1.35 var(--mono); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+.licences pre { white-space: pre-wrap; font-size: 10px; max-height: 160px; overflow: auto; }
+.licences h3 { font-size: 11px; margin: 6px 0 2px; }
+.note { font-size: 11px; color: var(--fg2); margin: 4px 0 0; }

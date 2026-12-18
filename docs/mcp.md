@@ -101,6 +101,11 @@ as the command line's `json2mod && mod-check` fails: the text starts `MOD CHECK 
 the module written, and the result still carries `files` and `check`. An unknown tool name or a `tools/call` without
 a name or with non-object arguments is a protocol error (-32602), as the specification asks.
 
+A client that negotiates the MCP Apps extension (`io.modelcontextprotocol/ui`) also gets a
+player panel in the chat: the `open_player` tool, two tools only the panel calls, and the
+resource `ui://cozy-tracker/player`. Other clients see none of it. The panel is a prototype:
+[mcp-app.md](mcp-app.md).
+
 ## Tools
 
 | Tool | What it does | Writes |
