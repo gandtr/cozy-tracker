@@ -340,8 +340,10 @@ test('a budget sweep: the essential checks only grow with the budget, and nothin
     // each total is rounded to 0.1 s
     assert.ok(g.summary.renderedSeconds + g.runtime.summary.renderedSeconds <= budget + 0.1,
       `${budget} s: rendered ${g.summary.renderedSeconds} + ${g.runtime.summary.renderedSeconds} s`);
-    // a limit is never a failure by itself: only the run that rendered nothing fails
-    assert.equal(g.summary.failed, g.summary.checked ? 0 : 1, `${budget} s: ${JSON.stringify(g.findings.filter((f) => f.severity === 'fail'))}`);
+    // a limit is never a failure by itself, but a run that measured neither a whole pass nor an order fails
+    const measured = g.coverage.some((c) => c.status === 'checked') || g.timing.some((x) => x.orders > 0);
+    assert.equal(g.summary.failed, measured ? 0 : 1, `${budget} s: ${JSON.stringify(g.findings.filter((f) => f.severity === 'fail'))}`);
+    if (!measured) assert.ok(g.findings.some((f) => f.check === 'summary' && /^no check ran/.test(f.message)));
     if (budget >= 40) assert.ok(g.timing.every((x) => x.measured), `${budget} s: every section's wait is measured`);
   }
   assert.deepEqual(before, essential(full), 'an ample budget checks everything');
@@ -359,10 +361,11 @@ test('a budget that is not reached changes nothing but the threshold it reports'
 });
 
 test('a pass cut short by the budget before an order ends is not measured (a warning), not a failure', async () => {
-  const r = await checkAdaptive(starter(), { runtime: 'godot', maxTotalSeconds: 1 });
+  // explore's pass takes 16 s; bridge's (one 2 s order) is cut 0.9 s in
+  const r = await checkAdaptive(starter(), { runtime: 'godot', maxTotalSeconds: 17 });
   assert.equal(r.summary.failed, 0, JSON.stringify(r.findings));
   const f = r.findings.find((x) => x.check === 'wait');
   assert.equal(f.severity, 'warn');
-  assert.match(f.message, /section "explore": its wait was not measured: no order ended before the audio budget \(--max-total-seconds 1\) ran out 1 s into the pass/);
-  assert.equal(r.coverage.find((c) => c.section === 'explore' && c.level === 0.75).status, 'partial');
+  assert.match(f.message, /section "bridge": its wait was not measured: no order ended before the audio budget \(--max-total-seconds 17\) ran out 0\.9 s into the pass/);
+  assert.equal(r.coverage.find((c) => c.section === 'bridge' && c.level === 0.75).status, 'partial');
 });

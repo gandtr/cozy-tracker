@@ -56,6 +56,9 @@ export const DEFAULTS = Object.freeze({
   fps: DEFAULT_FPS, // the Godot profile's frame rate: the wrapper polls the position once per frame
 });
 
+/** A test seam: `passDeadline(deadline)`, when set, replaces a section pass's wall-clock deadline (ms). */
+export const checkHooks = { passDeadline: null };
+
 /** The rule a section is taken as a bridge by: its name, or the part after the last ':', starts with bridge or to_. */
 export const BRIDGE_RULE = 'a section whose name, or the part after its last ":", starts with "bridge" or "to_" (any case), plus every --via section';
 export const isBridgeName = (name) => /^(bridge|to_)/i.test(name.slice(name.lastIndexOf(':') + 1));
@@ -210,6 +213,7 @@ async function moduleShape(bytes) {
  */
 async function renderPass(bytes, sections, name, muted, { rate, maxFrames, tailFrames, deadline, rows = null }) {
   const begun = performance.now();
+  if (checkHooks.passDeadline) deadline = checkHooks.passDeadline(deadline);
   const lib = await loadLib();
   let exts = [], leftPtr = 0, rightPtr = 0, renderer = null;
   try {
@@ -399,7 +403,8 @@ export async function checkAdaptive(input, options = {}) {
     const passCap = Math.round(t.maxPassSeconds * rate) + (level === top ? window + QUANTUM : 0);
     const budgetFrames = Math.floor((totalBudget - coverageSeconds) * rate);
     if (budgetFrames <= 0) { item.outcome = { row, status: 'skipped', reason: totalReason }; return; }
-    const budgetCut = budgetFrames < passCap;
+    // The pass's own limit: a pass that has not wrapped by then is endless, whatever the budget.
+    const passLimit = Math.round(t.maxPassSeconds * rate);
     seen.set(key, level);
     // The pass whose order ends are timed (the first rendered) also gives the Godot profile its rows.
     const rows = godot && !sp.timed ? [] : null;
@@ -408,13 +413,18 @@ export async function checkAdaptive(input, options = {}) {
         rate, maxFrames: Math.min(passCap, budgetFrames),
         tailFrames: level === top ? window + 1 : 0, deadline: wallLeft(), rows });
       coverageSeconds += pass.audio.frames / rate;
+      // A pass the wall clock stopped before its first frame measured nothing: not a check.
+      if (!pass.audio.frames && pass.timedOut) { seen.delete(key); item.outcome = { row, status: 'skipped', reason: 'wall clock' }; return; }
       sp.timed = true;
+      // Cut short by a limit (the budget or the wall clock) only when it stopped before the pass's own limit.
+      const budgetCut = budgetFrames < passCap && pass.audio.frames < passLimit;
+      const wallCut = pass.timedOut && pass.audio.frames < passLimit;
       // Measured now, so the audio is not held until the results are reported.
       const end = pass.endFrame ?? pass.audio.frames;
       const seam = level === top && pass.endFrame !== null && pass.audio.frames > pass.endFrame
         ? seamAt(pass.audio.left, pass.audio.right, pass.endFrame, window, rate, t) : null;
       const { audio, ...kept } = pass;
-      item.outcome = { row, status: 'rendered', pass: { ...kept, frames: audio.frames }, end, levels: levels(audio.left, audio.right, 0, end), seam, budgetCut, rows };
+      item.outcome = { row, status: 'rendered', pass: { ...kept, frames: audio.frames }, end, levels: levels(audio.left, audio.right, 0, end), seam, budgetCut, wallCut, rows };
     } catch (e) {
       item.outcome = { row, status: 'error', error: e.message };
     }
@@ -441,7 +451,7 @@ export async function checkAdaptive(input, options = {}) {
         find('fail', 'coverage', `section "${name}" at intensity ${level}: the render failed: ${outcome.error}`, { section: name, level });
         continue;
       }
-      const { pass, end, budgetCut, rows } = outcome;
+      const { pass, end, budgetCut, wallCut, rows } = outcome;
       const { peak, rms, clipped } = outcome.levels;
       const silent = dB(rms) < t.silenceDb;
       coverage.push({ ...row, status: pass.timedOut || (budgetCut && pass.endFrame === null) ? 'partial' : 'checked', ended: pass.endFrame !== null, seconds: round(end / rate),
@@ -468,13 +478,13 @@ export async function checkAdaptive(input, options = {}) {
           longest: ended ? round(done) : null, atLeast: ended ? null : round(worst), openSeconds: ended ? null : round(open),
           passSeconds: ended ? round(pass.endFrame / rate) : null, stoppedSeconds: ended ? null : stoppedAt, exact, orderSeconds: secs.map((x) => round(x)) });
         if (!exact) find('warn', 'wait', `section "${name}": some order ends were found late (the probe could not follow the module), so its order times are approximate`, { section: name });
-        const why = pass.timedOut ? 'the wall clock ran out' : budgetCut ? `the ${totalReason} ran out` : `it did not come back to its start within ${t.maxPassSeconds} s (a jump keeps it inside itself)`;
+        const why = wallCut ? 'the wall clock ran out' : budgetCut ? `the ${totalReason} ran out` : `it did not come back to its start within ${t.maxPassSeconds} s (a jump keeps it inside itself)`;
         if (t.maxWait !== null && worst > t.maxWait) {
           find('fail', 'wait', ended
             ? `section "${name}": the longest order lasts ${round(done, 2)} s, over --max-wait ${t.maxWait} s: a game can wait that long for a change`
             : `section "${name}": an order has lasted at least ${round(worst, 2)} s, over --max-wait ${t.maxWait} s (${why} ${stoppedAt} s into the pass, ` +
               'with an order still playing): a game can wait at least that long for a change', { section: name });
-        } else if (!ended && !secs.length && !pass.timedOut && !budgetCut) {
+        } else if (!ended && !secs.length && !wallCut && !budgetCut) {
           find('fail', 'wait', `section "${name}": no order ended within ${stoppedAt} s (${why}), so a game's request for a change would wait at least that long`, { section: name });
         } else if (!ended && !secs.length) {
           // Cut short by a limit, not by the song: not measured, like everything else a limit skips.
@@ -586,7 +596,11 @@ export async function checkAdaptive(input, options = {}) {
 
   const checked = coverage.filter((c) => c.status === 'checked' || c.status === 'partial').length + timing.filter((x) => x.measured).length + wraps.length +
     transitions.filter((x) => x.status === 'checked').length;
+  // However the run was cut short, it fails unless something essential was measured: a whole
+  // section pass, or at least one order's length.
+  const essential = coverage.some((c) => c.status === 'checked') || timing.some((x) => x.orders > 0);
   if (!checked) find('fail', 'summary', 'no check ran: nothing was rendered, so nothing about this song is known');
+  else if (!essential) find('fail', 'summary', 'no check ran: no section pass finished and no order ended before the limits stopped the render, so neither a pass nor a wait was measured');
   const failed = findings.filter((f) => f.severity === 'fail').length;
   const warnings = findings.filter((f) => f.severity === 'warn').length;
   // A failure inside the profile is its own failed check: the web result above is kept whole.

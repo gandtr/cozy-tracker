@@ -63,8 +63,8 @@ A manifest that `CozyAdaptive.create` refuses is an input error (exit 2), refuse
 runtime's words before anything is rendered: no sections, a section that is not
 `[firstOrder, lastOrder]` (integers, first at most last), a section reaching past the module's
 order list, a `loop` that names no section, a layer without integer channels. A song with any of
-these does not compile in the first place. A check in which nothing ran (every pass skipped)
-fails.
+these does not compile in the first place. A check in which nothing ran (every pass skipped, or
+no pass finished and no order ended) fails.
 
 ### Which transitions, and in what order
 
@@ -122,8 +122,10 @@ running when it runs out and skips the rest; each skipped item names the limit t
 audio rendered is `summary.renderedSeconds` plus, with `--runtime godot`,
 `runtime.summary.renderedSeconds`; together they stay within `--max-total-seconds`. A limit never
 fails the check by itself: what it skips is a warning (a failure with `--strict`), and a pass it cut
-short before any order ended is a wait not measured. Only a check in which nothing at all was
-rendered fails.
+short before any order ended is a wait not measured. A pass that ran its own 300 s (or past
+`--max-wait`) without an order ending fails whatever budget was in force. A pass the wall clock
+stopped before its first frame is not rendered, not checked. A check that measured neither a whole
+section pass nor the length of one order fails, however the limits cut it short.
 
 Rendering runs at roughly 400 to 500 times real time on the demos (`demos/iron_lantern.it`:
 1317 s of audio in under 3 s), so the default budget of 30 minutes of audio is a few seconds of
@@ -188,8 +190,8 @@ Measured from renders only: nothing was listened to, and these numbers do not ju
 
 What fails: clipped samples in a pass, a pass or transition that could not be rendered, a
 transition whose target never starts, an order over `--max-wait` (finished, or still playing
-when the render stopped), a section in which no order ends before the pass stops at 300 s, a section no
-rendered path reached, and a check in which nothing ran. What warns: a silent pass, a level jump
+when the render stopped), a section in which no order ends within its pass's 300 s, a section no
+rendered path reached, and a check in which nothing ran (no section pass finished and no order ended). What warns: a silent pass, a level jump
 or click at a seam, a switch that was not exact, orders in no section, a wait that was not
 measured (a pass the audio budget or the wall clock cut short included), and paths, passes or
 Godot seek comparisons left unchecked (a route that did not arrive within its limit included).
