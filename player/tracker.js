@@ -3,7 +3,7 @@
 // mounts the same component in hosted mode. Browser-safe.
 //
 //   mountTracker(container, { mode, assets, sidDriver, onDirtyChange, onSaveRequest, onExportRequest,
-//                             onAdmissionChange, muted, loadForPlay, globalKeys })
+//                             onAdmissionChange, muted, loadForPlay, globalKeys, fetchBase })
 //     -> { load(json, { name, assets }), loadModule(buf, name), convertModule(), doc, play(fromOrder), stop(),
 //          setVolume(v), destroy(), toolbar, state }
 //
@@ -455,8 +455,11 @@ const TEMPLATE = `<style>${CSS}</style>
 <div class="panel" data-ct="admission" aria-live="polite" hidden></div>
 </div>`;
 
+// fetchBase (public mode): the URL a song's `file` samples and the SID driver (sid/) are fetched
+// under; the page's origin by default. The local preview (tools/preview.js) serves the project
+// under /project/.
 export function mountTracker(container, { mode = 'public', assets, sidDriver, onDirtyChange, onSaveRequest, onExportRequest,
-  onAdmissionChange, muted = false, loadForPlay, globalKeys = false } = {}) {
+  onAdmissionChange, muted = false, loadForPlay, globalKeys = false, fetchBase } = {}) {
   if (mode !== 'public' && mode !== 'hosted') throw new Error(`unknown tracker mode: ${mode}`);
   const hosted = mode === 'hosted';
   container.innerHTML = TEMPLATE;
@@ -466,7 +469,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     return parts.get(name);
   };
   const previewer = createPreviewCompiler();
-  const previewOptions = (a = assets) => hosted ? { mode: 'hosted', assets: a, sidDriver } : { mode: 'public', fetchBase: location.origin + '/' };
+  const previewOptions = (a = assets) => hosted ? { mode: 'hosted', assets: a, sidDriver } : { mode: 'public', fetchBase: fetchBase ?? location.origin + '/' };
   $('meta').textContent = hosted ? 'no song loaded'
     : 'nothing loaded — Load a URL or drop a file: .json songs edit, .it modules play and convert to editable songs, .mod .xm .s3m .sid play';
   $('convert').hidden = $('report').hidden = true;

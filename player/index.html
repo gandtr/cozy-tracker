@@ -30,6 +30,10 @@
   #drop { position: fixed; inset: 1rem; display: none; align-items: center; justify-content: center;
     background: rgba(13,15,20,.85); border: 2px dashed #4fc1ff; border-radius: 8px;
     color: #4fc1ff; font-size: 1.1rem; pointer-events: none; }
+  #previewBar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+  #previewBar[hidden], #previewNotice[hidden], #previewBar button[hidden] { display: none; }
+  #previewStatus { color: #b8bfcc; }
+  #previewNotice { color: #e0a458; }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   }
@@ -42,6 +46,14 @@
   <button id="loadUrl">Load</button>
   <input type="file" id="file" aria-label="open module or json song" accept=".it,.xm,.mod,.s3m,.json,.sid" style="font-size:11px; max-width:180px">
 </span>
+<!-- Shown only when the page is served by cozy-preview (tools/preview.js): saving to the project. -->
+<span id="previewBar" hidden>
+  <button id="previewSave" title="save the song to its file in the project (Ctrl/Cmd+S)">save</button>
+  <button id="previewSaveAs" title="save the song as a new file in the project">save as…</button>
+  <span id="previewStatus" role="status" aria-live="polite"></span>
+  <span id="previewNotice" role="alert" hidden><span id="previewNoticeText"></span>
+    <button id="previewReload">reload from disk</button></span>
+</span>
 <div id="tracker"></div>
 <div id="drop">drop a module</div>
 
@@ -51,11 +63,19 @@ import { readBounded, readSongJson, tooLarge, MAX_SONG_JSON_BYTES, MAX_MODULE_BY
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
+// Served by cozy-preview (tools/preview.js), the page saves songs to the user's project and says
+// when the open file changes on disk. The server marks the page with <meta name="cozy-preview">
+// (its content is the endpoint the page probes, data-prefix where the project is served); on any
+// other site there is no such element, and none of the preview code below runs or requests anything.
+const previewMeta = document.querySelector?.('meta[name="cozy-preview"]') ?? null;
+const PREVIEW = previewMeta && { hello: previewMeta.getAttribute('content'), prefix: previewMeta.getAttribute('data-prefix') || '/project/' };
 // ?muted=1: every engine is created at volume 0 (agents and tests check the page this way).
 // ▶ with nothing loaded loads the song box first. The page holds one tracker, so its keys work
 // without clicking into it first (globalKeys).
 const tracker = mountTracker($('tracker'), {
   mode: 'public', muted: params.get('muted') === '1', loadForPlay: () => openUrl($('url').value), globalKeys: true,
+  // In the preview, a song's samples and the SID driver come from the project; Ctrl/Cmd+S saves to it.
+  ...(PREVIEW ? { fetchBase: location.origin + PREVIEW.prefix, onSaveRequest: (json, o) => saveToDisk(json, o) } : {}),
 });
 tracker.toolbar.append($('loader'));
 window.__tracker = tracker; // debug handle
@@ -63,9 +83,11 @@ window.__tracker = tracker; // debug handle
 // Loading never plays: .json songs compile and open for editing, modules wait for ▶ (an .it module
 // converts to an editable song from ✎ edit, in the tracker). Bodies and
 // files are read up to MAX_SONG_JSON_BYTES / MAX_MODULE_BYTES, so a huge link fails early.
+const etags = new Map(); // URL → the ETag of its last load (the preview compares it with the file on disk)
 async function fetchOk(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  if (PREVIEW) etags.set(url, res.headers?.get?.('etag') ?? null);
   return res;
 }
 // Unsaved edits are confirmed away when a load begins, and again when it is ready if the song
@@ -93,16 +115,20 @@ function settleBox(gen, p, url) {
   return Promise.resolve(p).then((ok) => {
     if (gen !== loads) return ok;
     if (ok) {
-      opened = url;
-      if (url) {
-        const q = new URLSearchParams(location.search);
-        q.set('song', url);
-        window.history?.replaceState(null, '', `${location.pathname}?${q.toString().replace(/%2F/gi, '/')}${location.hash ?? ''}`);
-      }
-      $('url').value = url;
+      showOpened(url);
+      if (PREVIEW) previewOpened(url);
     } else if (opened !== undefined) $('url').value = opened;
     return ok;
   });
+}
+function showOpened(url) {
+  opened = url;
+  if (url) {
+    const q = new URLSearchParams(location.search);
+    q.set('song', url);
+    window.history?.replaceState(null, '', `${location.pathname}?${q.toString().replace(/%2F/gi, '/')}${location.hash ?? ''}`);
+  }
+  $('url').value = url;
 }
 function openUrl(url) {
   const gen = ++loads, p = loadUrl(url); // synchronous: ▶ waits for the load it starts (loadForPlay)
@@ -125,6 +151,111 @@ addEventListener('drop', (e) => {
 
 // Deep link: /player/?song=../demos/night_bus.it (the landing page's links) loads that song
 // silently; ▶ plays it, waiting for the load if it is still in flight.
+// ---------- the preview (cozy-preview only) ----------
+// Saving: the song goes back to the file it was opened from (a .json under the project), or, with
+// "save as…", for a module converted to a song, or for a song opened from elsewhere, to a new file
+// whose name the user confirms; the server never replaces any other existing file, nor a song with
+// a generator beside it, and says why. The file on disk is checked every 2 s (HEAD, its ETag):
+// when it changes, the page says so and offers to reload it, through the same "discard unsaved
+// edits?" question as any load. Nothing reloads without that click.
+let previewReady = false, saveBusy = false, disk = null, watchGen = 0, watchTimer = null;
+const say = (text) => { $('previewStatus').textContent = text; };
+const inProject = (url) => !!PREVIEW && typeof url === 'string' && url.startsWith(PREVIEW.prefix);
+const relOf = (url) => url.slice(PREVIEW.prefix.length).split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } }).join('/');
+const urlOf = (rel) => PREVIEW.prefix + rel.split('/').map(encodeURIComponent).join('/');
+function suggestName() {
+  const title = (tracker.doc?.json.title || 'song').replace(/\W+/g, '_');
+  if (!inProject(opened)) return `${title}.json`;
+  const rel = relOf(opened);
+  return /\.json$/i.test(rel) ? rel.replace(/\.json$/i, '_edited.json') : rel.replace(/\.[^./]+$/, '') + '.json';
+}
+async function saveToDisk(json, { markSaved }, { as = false } = {}) {
+  if (!previewReady) { say('not saved: this page was opened without the preview\'s token; open the URL cozy-preview printed'); return; }
+  if (saveBusy) return;
+  let url = !as && inProject(opened) && /\.json$/i.test(opened) ? opened : null, create = false;
+  if (!url) {
+    const name = prompt('Save the song as a new file in the project (a path ending in .json):', suggestName());
+    if (name === null) { say('not saved'); return; }
+    const rel = name.trim().replace(/^(\.\/)+/, '');
+    if (!/\.json$/i.test(rel) || /\.cozy\.json$/i.test(rel)) { say('not saved: give a file name ending in .json'); return; }
+    url = urlOf(rel); create = true;
+  }
+  const rel = relOf(url), text = JSON.stringify(json, null, 1);
+  const put = (condition) => fetch(url, { method: 'PUT', body: text, cache: 'no-store',
+    headers: { 'Content-Type': 'application/json', 'X-Cozy-Preview': 'save', ...condition } });
+  saveBusy = true; watchGen++;
+  say(`saving ${rel}…`);
+  try {
+    let res = await put(create ? { 'If-None-Match': '*' } : disk?.url === url && disk.etag ? { 'If-Match': disk.etag } : {});
+    if (res.status === 412 && !create) {
+      if (!confirm(`${rel} changed on disk since it was opened. Replace it with this version?`)) {
+        say(`not saved: ${rel} changed on disk; reload it, or save as a new file`);
+        return;
+      }
+      res = await put({ 'If-Match': '*' });
+    }
+    if (!res.ok) { say((await res.text()).trim() || `not saved: HTTP ${res.status}`); return; }
+    markSaved();
+    if (create) showOpened(url);
+    disk = { url, etag: res.headers.get('etag'), notice: null };
+    hideNotice();
+    say(`saved ${rel}`);
+  } catch (e) {
+    say(`not saved: ${e?.message ?? e}`);
+  } finally {
+    saveBusy = false; watchGen++;
+  }
+}
+function saveCurrent(as) {
+  const d = tracker.doc;
+  if (!d) { say('nothing to save: open a song, or convert a module with ✎ edit'); return; }
+  const version = d.version;
+  saveToDisk(d.snapshot(), { markSaved: () => d.markSaved(version) }, { as });
+}
+function hideNotice() { $('previewNotice').hidden = true; $('previewNoticeText').textContent = ''; }
+function previewOpened(url) {
+  disk = inProject(url) ? { url, etag: etags.get(url) ?? null, notice: null } : null;
+  hideNotice();
+}
+function showChanged(d, etag) {
+  if (d.notice === etag) return; // said already
+  d.notice = etag;
+  const rel = relOf(d.url);
+  $('previewNoticeText').textContent = etag === null ? `${rel} is no longer on disk.`
+    : `${rel} changed on disk${tracker.doc?.dirty ? ' (you have unsaved edits)' : ''}.`;
+  $('previewReload').hidden = etag === null;
+  $('previewNotice').hidden = false;
+}
+function watch() {
+  clearTimeout(watchTimer);
+  watchTimer = setTimeout(async () => {
+    const d = disk, gen = watchGen;
+    if (d && previewReady && !saveBusy && !document.hidden) {
+      try {
+        const res = await fetch(d.url, { method: 'HEAD', cache: 'no-store' });
+        const etag = res.ok ? res.headers.get('etag') : res.status === 404 ? null : d.etag;
+        if (gen === watchGen && disk === d && etag !== d.etag) showChanged(d, etag);
+      } catch { /* the preview stopped: nothing to compare with */ }
+    }
+    watch();
+  }, 2000);
+}
+if (PREVIEW) {
+  tracker.toolbar.append($('previewBar'));
+  if (!params.get('song')) $('url').value = ''; // the site's example song is not in the project
+  $('previewSave').onclick = () => saveCurrent(false);
+  $('previewSaveAs').onclick = () => saveCurrent(true);
+  $('previewReload').onclick = () => { if (disk && confirmDiscard()) openUrl(disk.url); };
+  fetch(PREVIEW.hello, { cache: 'no-store' })
+    .then((res) => res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`)))
+    .then((info) => { previewReady = true; say(`cozy-preview · ${info.workspace}`); watch(); })
+    .catch(() => {
+      $('previewSave').hidden = $('previewSaveAs').hidden = true;
+      say('saving is off: this page was opened without the preview\'s token (open the URL cozy-preview printed)');
+    })
+    .finally(() => { $('previewBar').hidden = false; });
+}
+
 const q = params.get('song');
 if (q) { $('url').value = q; openUrl(q); }
 </script>
