@@ -110,6 +110,12 @@ no cookies, stores nothing and sends nothing anywhere else. A share page loads o
 (`listen/jukebox.js`), pointing at the module already in `demos/`. `node tools/share-site.js`
 writes them and `node tools/share-site.js --check` checks them; the tests run the check.
 
+The site's host tells browsers to keep a script for hours and a page for minutes. So the embed
+page names its scripts with a version tag (`embed.js?v=…`), and `embed/embed.js` names the files
+it imports with the same tag. The tag is a hash of those files: after changing the embed player or
+a file it imports, run `node tools/embed-version.js` (`--check` checks it; the tests run the
+check), and returning visitors get the change with the next copy of the page.
+
 To get a track's link, use "copy link" in the jukebox (on the landing page and `/listen/`): each
 playlist row has one, and so does the track that is playing. It copies the share page's address;
 "share page" opens it. "copy embed" beside it copies the iframe code for another site (on a narrow

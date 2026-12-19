@@ -14,12 +14,12 @@
 import {
   readParams, displayTitle, formatTime, seekText, trackerHref, siteRoot, cellParts, emptyField,
   rowWindow, transport, fetchError, engineError, looksLikeJson, drawable,
-} from './embed-core.js';
-import { readBounded, MAX_MODULE_BYTES, MAX_SONG_JSON_BYTES, tooLarge } from '../player/read-bounded.js';
-import { gainFromPos, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
-import { resolveTheme, channelCss } from '../player/mcp-app/theme.js';
-import { moduleKind, moduleTitle, sidFile } from '../player/module-kind.js';
-import { createBackgroundAudio } from '../player/background-audio.js';
+} from './embed-core.js?v=b1c9deddbe';
+import { readBounded, MAX_MODULE_BYTES, MAX_SONG_JSON_BYTES, tooLarge } from '../player/read-bounded.js?v=b1c9deddbe';
+import { gainFromPos, VOLUME_DEFAULT_POS } from '../player/volume-taper.js?v=b1c9deddbe';
+import { resolveTheme, channelCss } from '../player/mcp-app/theme.js?v=b1c9deddbe';
+import { moduleKind, moduleTitle, sidFile } from '../player/module-kind.js?v=b1c9deddbe';
+import { createBackgroundAudio } from '../player/background-audio.js?v=b1c9deddbe';
 
 const $ = (id) => document.getElementById(id);
 const params = readParams(location.search, location.href);
@@ -270,7 +270,7 @@ async function loadSong() {
 
 async function compile(json) {
   say('Compiling the song…');
-  const { createPreviewCompiler } = await import('../player/preview-client.js');
+  const { createPreviewCompiler } = await import('../player/preview-client.js?v=b1c9deddbe');
   const compiler = createPreviewCompiler({ timeoutMs: COMPILE_TIMEOUT_MS });
   let r;
   try {
@@ -279,7 +279,7 @@ async function compile(json) {
   if (!r.ok) throw new Shown(`The song did not compile: ${String(r.errors?.[0] ?? 'unknown error').slice(0, 300)}`);
   const own = typeof json.title === 'string' ? json.title : '';
   if (r.sid) {
-    const { gridFromSong } = await import('../player/pattern-grid.js');
+    const { gridFromSong } = await import('../player/pattern-grid.js?v=b1c9deddbe');
     const songGrid = gridFromSong(json);
     const data = { psid: r.sid.psid, org: r.sid.org, orderMap: r.sid.orderMap, meta: { title: own, song: songGrid } };
     return { engine: 'sid', data, own, seconds: r.seconds ?? NaN, grid: songGrid };
@@ -307,12 +307,12 @@ async function preview() {
     if (file.json) {
       own = typeof file.json.title === 'string' ? file.json.title : '';
       if (drawable(file.json)) {
-        const { gridFromSong } = await import('../player/pattern-grid.js');
+        const { gridFromSong } = await import('../player/pattern-grid.js?v=b1c9deddbe');
         g = gridFromSong(file.json);
       }
     } else if (file.mk.kind !== 'sid') {
       own = moduleTitle(file.bytes, file.mk.kind);
-      const { isIt, gridFromIt } = await import('../player/it-grid.js');
+      const { isIt, gridFromIt } = await import('../player/it-grid.js?v=b1c9deddbe');
       if (isIt(file.bytes)) g = gridFromIt(file.bytes);
     }
     if (own && !ownTitle) { ownTitle = own; showTitle(); }
@@ -332,10 +332,10 @@ async function startEngine(kind) {
   e.ready = (async () => {
     let player;
     if (kind === 'sid') {
-      const { SidPlayer } = await import('../player/sid-player.js');
+      const { SidPlayer } = await import('../player/sid-player.js?v=b1c9deddbe');
       player = new SidPlayer({ context: ctx });
     } else {
-      const { ChiptuneJsPlayer } = await import('../player/vendor/chiptune3/chiptune3.js');
+      const { ChiptuneJsPlayer } = await import('../player/vendor/chiptune3/chiptune3.js?v=b1c9deddbe');
       player = new ChiptuneJsPlayer({ repeatCount: 0, context: ctx });
       player.gain.connect(ctx.destination); // with a context given, chiptune3 leaves its output unconnected
     }
