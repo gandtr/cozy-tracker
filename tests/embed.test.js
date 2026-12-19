@@ -172,6 +172,7 @@ test('the page has a strict content security policy and no inline script', () =>
   assert.deepEqual(rules['script-src'], ["'self'", "'wasm-unsafe-eval'"]);
   assert.deepEqual(rules['img-src'], ["'self'"]);
   assert.deepEqual(rules['font-src'], ["'self'"]);
+  assert.deepEqual(rules['media-src'], ['blob:'], 'only the silent track the player makes itself');
   assert.deepEqual(rules['form-action'], ["'none'"]);
   assert.ok(!csp.includes("'unsafe-eval'") && !/script-src[^;]*unsafe-inline/.test(csp));
   for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {

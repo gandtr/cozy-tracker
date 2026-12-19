@@ -9,12 +9,18 @@
  *   mountJukebox(el, { base: "music/", tracks: [{ file: "theme.it", title: "Theme", note: "title screen" }] });
  * opts.onPlay() runs whenever a track starts, e.g. to stop other audio on the page.
  * A track's `share` (a URL) is its share page: "copy link" on its playlist row and beside the title
- * of the chosen track puts that address on the clipboard, and "share page" opens it. The built-in
- * tracks have their s/<slug>/ pages beside demos/.
+ * of the chosen track puts that address on the clipboard, and "share page" opens it. A track's
+ * `embed` (the address of a player page for an iframe) gives it "copy embed", which copies the
+ * iframe's HTML. The built-in tracks have their s/<slug>/ pages and the embed player beside demos/.
+ *
+ * On a phone the music keeps playing with the page in the background or the screen locked, and
+ * the lock screen shows the track with play, pause, previous and next (player/background-audio.js).
+ * A track's `artwork` (an image URL) and opts.album show there; opts.background: false turns it off.
  *
  * No autostart: audio begins only on an explicit user click.
  */
 import { ChiptuneJsPlayer } from '../player/vendor/chiptune3/chiptune3.js';
+import { createBackgroundAudio } from '../player/background-audio.js';
 
 // Who composed each track and when, from the commit that added it — so the
 // playlist doubles as a record of model progress. Opus 5.5 and GPT-6.3 Astra showcase.
@@ -50,7 +56,17 @@ const credit = (t) => [t.model, t.date].filter(Boolean).join(' · ');
 // A track's share page (tools/share-site.js writes s/<slug>/ for each built-in track): a page with
 // the player and the tags X and others read, for posting a link. A page's own tracks may name one
 // as `share`; the built-in tracks have theirs beside demos/ on the site.
-const builtInShare = (base, file) => `${base.replace(/[^/.][^/]*\/$/, '')}s/${file.replace(/\.it$/i, '').replace(/_/g, '-')}/`;
+const siteOf = (base) => base.replace(/[^/.][^/]*\/$/, ''); // the folder demos/ sits in
+const builtInShare = (base, file) => `${siteOf(base)}s/${file.replace(/\.it$/i, '').replace(/_/g, '-')}/`;
+// The iframe a share page shows and its oembed.json gives (tools/share.js writes the same).
+const attr = (text) => String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const iframeCode = (src, title) => `<iframe src="${attr(src)}" title="${attr(`Player: ${title}`)}" width="480" height="480" loading="lazy" ` +
+  'sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox" style="border:0;max-width:100%"></iframe>';
+// The two copy buttons of a track: their text, their accessible name, and what is announced.
+const COPY = {
+  link: { text: 'copy link', label: (title) => `copy the share link of ${title}`, said: 'link copied' },
+  embed: { text: 'copy embed', label: (title) => `copy the embed code of ${title}`, said: 'embed code copied' },
+};
 
 const CSS = `
 .jb { background:var(--panel,#14171f); border:1px solid var(--line,#2a3040); border-radius:14px; overflow:hidden;
@@ -66,15 +82,22 @@ const CSS = `
 .jb .jb-time { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.84rem; }
 .jb .jb-now { flex-wrap:wrap; row-gap:.3rem; }
 .jb .jb-share { color:var(--cyan,#4fc1ff); font-size:.8rem; text-underline-offset:3px; white-space:nowrap; }
-.jb .jb-copy, .jb .jb-rowcopy { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.04em; white-space:nowrap; cursor:pointer;
+.jb .jb-copy, .jb .jb-embed, .jb .jb-rowcopy { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.04em; white-space:nowrap; cursor:pointer;
   color:var(--text,#e6e9ef); background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.35rem .6rem; }
-.jb .jb-copy:hover, .jb .jb-rowcopy:hover { border-color:var(--cyan,#4fc1ff); color:var(--cyan,#4fc1ff); }
-.jb .jb-copy.done, .jb .jb-rowcopy.done { border-color:var(--green,#7ee787); color:var(--green,#7ee787); }
+.jb .jb-copy:hover, .jb .jb-embed:hover, .jb .jb-rowcopy:hover { border-color:var(--cyan,#4fc1ff); color:var(--cyan,#4fc1ff); }
+.jb .jb-copy.done, .jb .jb-embed.done, .jb .jb-rowcopy.done { border-color:var(--green,#7ee787); color:var(--green,#7ee787); }
 .jb .jb-line { display:flex; align-items:center; }
 .jb .jb-line .jb-track { flex:1; min-width:0; }
 .jb .jb-line:hover, .jb .jb-line:has(.jb-track.current) { background:var(--panel2,#1b1f2b); }
-.jb .jb-rowcopy { flex-shrink:0; margin:0 1rem 0 .2rem; min-width:5.6em; }
-@media (max-width: 480px) { .jb .jb-rowcopy { margin-right:.7rem; padding:.35rem .45rem; min-width:0; } }
+.jb .jb-rowcopy { flex-shrink:0; margin:0 0 0 .4rem; }
+.jb .jb-line > :last-child { margin-right:1rem; }
+.jb .jb-line > .jb-track:last-child { margin-right:0; }
+/* A narrow playlist keeps the link button; the embed code is beside the title of the chosen track. */
+@media (max-width: 560px) {
+  .jb .jb-rowcopy { padding:.35rem .45rem; }
+  .jb .jb-rowcopy.embed { display:none; }
+  .jb .jb-line > .jb-rowcopy:not(.embed) { margin-right:.7rem; }
+}
 .jb .jb-said { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .jb .jb-share:focus-visible, .jb button:focus-visible, .jb summary:focus-visible, .jb input:focus-visible {
   outline:2px solid var(--cyan,#4fc1ff); outline-offset:2px; border-radius:3px; }
@@ -143,6 +166,7 @@ export function mountJukebox(container, opts = {}) {
       <div class="jb-now">
         <div class="jb-title" aria-live="polite">Choose a track</div>
         <button class="jb-copy" type="button" hidden>copy link</button>
+        <button class="jb-embed" type="button" hidden>copy embed</button>
         <a class="jb-share" target="_blank" rel="noopener" hidden>share page</a>
         <span class="jb-said" role="status"></span>
         <div class="jb-time mono">--:-- / --:--</div>
@@ -196,13 +220,14 @@ export function mountJukebox(container, opts = {}) {
     const line = document.createElement('div');
     line.className = 'jb-line';
     line.appendChild(row);
-    if (shareHref(i)) {
+    for (const kind of ['link', 'embed']) {
+      if (!copyText(kind, i)) continue;
       const copy = document.createElement('button');
-      copy.className = 'jb-rowcopy';
+      copy.className = kind === 'embed' ? 'jb-rowcopy embed' : 'jb-rowcopy';
       copy.type = 'button';
-      copy.textContent = 'copy link';
-      copy.setAttribute('aria-label', `copy the share link of ${t.title}`);
-      copy.addEventListener('click', () => copyShare(i, copy));
+      copy.textContent = COPY[kind].text;
+      copy.setAttribute('aria-label', COPY[kind].label(t.title));
+      copy.addEventListener('click', () => copyOf(kind, i, copy));
       line.appendChild(copy);
     }
     rows.appendChild(line);
@@ -212,6 +237,15 @@ export function mountJukebox(container, opts = {}) {
   let player = null, analyser = null, timeData = null, freqData = null;
   let playerReady = null, generation = 0, disposed = false, frame = null;
   let cur = -1, state = 'stopped', dur = 0, pos = 0, lastStart = 0;
+
+  // Background playback and the lock screen (player/background-audio.js).
+  const bg = opts.background === false ? null : createBackgroundAudio();
+  const nowPlaying = (i) => {
+    const t = tracks[i];
+    const art = typeof t.artwork === 'string' && t.artwork ? { src: absolute(t.artwork) }
+      : opts.tracks ? null : { src: absolute(`${siteOf(base)}assets/logo.png`), sizes: '1024x1024', type: 'image/png' };
+    return { title: t.title, artist: t.model ?? '', album: opts.tracks ? (typeof opts.album === 'string' ? opts.album : '') : 'Cozy Tracker', artwork: art ? [art] : [] };
+  };
 
   // Perceptual audio taper matching player/volume-taper.js (unity gain at 0.87, max 1.5 at 1.0).
   const VOL_MAX = 1.5, VOL_DEFAULT = 0.87, VOL_EXP = Math.log(VOL_MAX) / -Math.log(VOL_DEFAULT);
@@ -293,6 +327,7 @@ export function mountJukebox(container, opts = {}) {
         dur = m.dur;
         if (cur >= 0) trackRows[cur].querySelector('.dur').textContent = fmt(m.dur);
         updateNow();
+        bg?.position(dur, pos);
       });
       player.onProgress((d) => { if (!disposed && state === 'playing') { pos = d.pos; updateNow(); } });
       // An end posted by the previous track can arrive just after a new start.
@@ -315,6 +350,7 @@ export function mountJukebox(container, opts = {}) {
     generation++;
     player?.stop();
     state = 'stopped'; pos = 0;
+    bg?.stopped();
     syncPlay();
     q('.jb-title').textContent = `could not play ${tracks[cur].title} (${e?.type ?? 'error'})`;
     updateNow(); markRows();
@@ -325,14 +361,37 @@ export function mountJukebox(container, opts = {}) {
     return typeof tracks[i].share === 'string' && tracks[i].share ? tracks[i].share : opts.tracks ? null : builtInShare(base, tracks[i].file);
   }
 
-  // The chosen track's "copy link" button and "share page" link, beside its title.
-  function showShare(i) {
-    const link = q('.jb-share'), copy = q('.jb-copy');
+  // A track's embed code: the iframe of its player page (the one it names, or for the built-in
+  // playlist the embed player beside demos/ with the module's whole address).
+  function embedCode(i) {
+    const t = tracks[i];
+    if (typeof t.embed === 'string' && t.embed) return iframeCode(absolute(t.embed), t.title);
+    if (opts.tracks) return null;
+    return iframeCode(`${absolute(`${siteOf(base)}embed/`)}?song=${encodeURIComponent(absolute(base + t.file))}&title=${encodeURIComponent(t.title)}`, t.title);
+  }
+  function absolute(href) {
+    try { return new URL(href, document.baseURI).href; } catch { return href; }
+  }
+
+  // What a copy button puts on the clipboard: the share page's whole address, or the embed code.
+  function copyText(kind, i) {
+    if (!tracks[i]) return null;
+    if (kind === 'embed') return embedCode(i);
     const href = shareHref(i);
-    if (copy) {
-      copy.hidden = !href;
-      if (href) copy.setAttribute('aria-label', `copy the share link of ${tracks[i].title}`);
+    return href ? absolute(href) : null;
+  }
+
+  // The chosen track's copy buttons and "share page" link, beside its title.
+  function showShare(i) {
+    const link = q('.jb-share');
+    for (const [kind, sel] of [['link', '.jb-copy'], ['embed', '.jb-embed']]) {
+      const button = q(sel);
+      if (!button) continue;
+      const has = Boolean(copyText(kind, i));
+      button.hidden = !has;
+      if (has) button.setAttribute('aria-label', COPY[kind].label(tracks[i].title));
     }
+    const href = shareHref(i);
     if (!link) return;
     link.hidden = !href;
     if (!href) return;
@@ -340,26 +399,30 @@ export function mountJukebox(container, opts = {}) {
     link.setAttribute('aria-label', `share page for ${tracks[i].title} (new tab)`);
   }
 
-  // Puts the whole address of a track's share page on the clipboard and says so on the button for
-  // a moment. Where the browser refuses the clipboard, the page opens in a new tab instead.
+  // Puts a track's share link (the whole address of its share page) or embed code on the clipboard
+  // and says so on the button for a moment. Where the browser refuses the clipboard, the share
+  // page, which shows both, opens in a new tab instead.
   const copyTimers = new Map();
-  async function copyShare(i, button) {
-    const href = tracks[i] && shareHref(i);
-    if (!href) return false;
-    let url = href;
-    try { url = new URL(href, document.baseURI).href; } catch { /* keep the address as given */ }
+  async function copyOf(kind, i, button) {
+    const text = copyText(kind, i);
+    if (!text) return false;
     let copied = false;
-    try { await navigator.clipboard.writeText(url); copied = true; } catch { copied = copyByCommand(url); }
+    try { await navigator.clipboard.writeText(text); copied = true; } catch { copied = copyByCommand(text); }
     if (disposed) return copied;
-    if (!copied) { window.open?.(url, '_blank', 'noopener'); return false; }
-    q('.jb-said').textContent = `link copied: ${tracks[i].title}`;
+    if (!copied) {
+      const page = copyText('link', i);
+      if (page) window.open?.(page, '_blank', 'noopener');
+      return false;
+    }
+    q('.jb-said').textContent = `${COPY[kind].said}: ${tracks[i].title}`;
     if (button) {
+      if (button.offsetWidth) button.style.minWidth = `${button.offsetWidth}px`; // "copied" is shorter: keep the row still
       button.textContent = 'copied';
       button.classList.add('done');
       clearTimeout(copyTimers.get(button));
       copyTimers.set(button, setTimeout(() => {
         copyTimers.delete(button);
-        button.textContent = 'copy link';
+        button.textContent = COPY[kind].text;
         button.classList.remove('done');
       }, 1800));
     }
@@ -379,7 +442,8 @@ export function mountJukebox(container, opts = {}) {
       return Boolean(ok);
     } catch { return false; }
   }
-  q('.jb-copy')?.addEventListener('click', () => { if (cur >= 0) copyShare(cur, q('.jb-copy')); });
+  q('.jb-copy')?.addEventListener('click', () => { if (cur >= 0) copyOf('link', cur, q('.jb-copy')); });
+  q('.jb-embed')?.addEventListener('click', () => { if (cur >= 0) copyOf('embed', cur, q('.jb-embed')); });
 
   async function playTrack(i) {
     if (disposed) return;
@@ -389,12 +453,17 @@ export function mountJukebox(container, opts = {}) {
     cur = i;
     state = 'loading';
     pos = 0; dur = 0;
+    // Here, before anything is awaited: a click that starts the music may also start the keeper.
+    bg?.playing();
+    bg?.describe(nowPlaying(i));
+    bg?.position(NaN);
     syncPlay();
     q('.jb-title').textContent = `loading ${tracks[i].title}…`;
     updateNow(); markRows();
     try {
       await ensurePlayer();
       if (!current()) return;
+      bg?.watch(player.context);
       player.stop();
       if (player.context.state === 'suspended') await player.context.resume();
       if (!current()) return;
@@ -415,6 +484,7 @@ export function mountJukebox(container, opts = {}) {
     } catch (error) {
       if (!current()) return;
       state = 'stopped';
+      bg?.stopped();
       syncPlay();
       // The built-in playlist is this repository's demos/, which the npm package leaves out.
       const hint = !opts.tracks && /^HTTP 404$/.test(error.message) ? ' (the built-in playlist needs the repository\'s demos/; pass your own opts.tracks and opts.base)' : '';
@@ -426,14 +496,16 @@ export function mountJukebox(container, opts = {}) {
     if (disposed) return;
     if (state === 'loading') { stopAll(); return; }
     if (state === 'stopped') { playTrack(cur < 0 ? 0 : cur); return; }
-    if (state === 'playing') { player.pause(); state = 'paused'; syncPlay(); }
-    else { player.unpause(); state = 'playing'; syncPlay(); }
+    if (state === 'playing') { player.pause(); state = 'paused'; bg?.paused(); syncPlay(); }
+    else { player.unpause(); state = 'playing'; bg?.playing(); syncPlay(); }
+    bg?.position(dur, pos);
     markRows();
   }
   function stopAll() {
     generation++; // pending initialization/download/decode can no longer start audio
     if (player) player.stop();
     state = 'stopped'; pos = 0;
+    bg?.stopped();
     syncPlay();
     updateNow(); markRows();
   }
@@ -443,6 +515,7 @@ export function mountJukebox(container, opts = {}) {
     disposed = true;
     stopAll();
     stopViz();
+    bg?.dispose();
     if (opts.keyboard) removeEventListener('keydown', onKeydown);
     analyser?.disconnect();
     player?.processNode?.disconnect();
@@ -450,10 +523,18 @@ export function mountJukebox(container, opts = {}) {
     if (player && player.context.state !== 'closed') await player.context.close();
   }
 
+  const playNext = () => playTrack(((cur < 0 ? -1 : cur) + 1) % tracks.length);
+  const playPrevious = () => playTrack(((cur < 0 ? 1 : cur) - 1 + tracks.length) % tracks.length);
   q('.jb-play').addEventListener('click', togglePlay);
   q('.jb-stop').addEventListener('click', stopAll);
-  q('.jb-next').addEventListener('click', () => playTrack(((cur < 0 ? -1 : cur) + 1) % tracks.length));
-  q('.jb-prev').addEventListener('click', () => playTrack(((cur < 0 ? 1 : cur) - 1 + tracks.length) % tracks.length));
+  q('.jb-next').addEventListener('click', playNext);
+  q('.jb-prev').addEventListener('click', playPrevious);
+  // The lock screen's and the headset's buttons do what the page's do.
+  bg?.actions({
+    play: () => { if (state === 'paused' || state === 'stopped') togglePlay(); },
+    pause: () => { if (state === 'playing' || state === 'loading') togglePlay(); },
+    stop: stopAll, previoustrack: playPrevious, nexttrack: playNext,
+  });
   // Space toggles play unless a focused control owns it: a field, a button (the playlist rows
   // too), the playlist's summary (open/close) or a link. A key a control handled is skipped.
   const OWN_SPACE = 'input, button, select, textarea, summary, a[href], [role="button"], [contenteditable]';

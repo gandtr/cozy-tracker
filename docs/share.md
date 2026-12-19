@@ -39,6 +39,13 @@ It runs inside a sandboxed iframe (`sandbox="allow-scripts allow-same-origin all
 opens no dialogs, uses no forms or storage and never navigates the page around it. Its content
 security policy lets it load only its own files and the song.
 
+On a phone the song keeps playing when the page goes to the background or the screen locks, and
+the lock screen shows the title with play and pause, where the browser allows it
+(`player/background-audio.js`: a silent `<audio>` element the player makes in memory plays beside
+the song, because phones treat Web Audio alone as page sound, and the Media Session API names the
+song). A pause from the lock screen holds the song where it is; the button in the frame then says
+Resume. The jukebox does the same, with previous and next.
+
 ## Share pages
 
 ```sh
@@ -105,6 +112,8 @@ writes them and `node tools/share-site.js --check` checks them; the tests run th
 
 To get a track's link, use "copy link" in the jukebox (on the landing page and `/listen/`): each
 playlist row has one, and so does the track that is playing. It copies the share page's address;
-"share page" opens it. A share page has the iframe code for other sites under "Embed this player".
-A jukebox with its own tracks (`opts.tracks`) shows the same for every track that names a `share`
-URL.
+"share page" opens it. "copy embed" beside it copies the iframe code for another site (on a narrow
+screen only the playing track shows it). A share page has the same two buttons, "Copy link" and
+"Copy embed code", and the code in a box under "Embed this player". A jukebox with its own tracks
+(`opts.tracks`) shows "copy link" for every track that names a `share` URL and "copy embed" for
+every track that names an `embed` URL (the player page for the iframe).

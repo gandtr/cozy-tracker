@@ -18,9 +18,13 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
   engine loads on the first click; a tall frame fetches the song when it opens. `cozy-share` (`tools/share.js`) writes a static share page for a song: Open Graph and
   X player tags, an oEmbed file, a 1200 × 630 waveform card rendered from the module, and the
   module, deterministically, with `--check`. The jukebox's tracks have share pages under `s/`; the
-  jukebox has a "copy link" button for each track (on its playlist row and beside the playing
-  track) and links the page, and a share page gives the iframe code under "Embed this player".
-  See [docs/share.md](docs/share.md).
+  jukebox has "copy link" and "copy embed" buttons for each track (on its playlist row and beside
+  the playing track) and links the page, and a share page has "Copy link" and "Copy embed code"
+  buttons and the iframe code under "Embed this player". See [docs/share.md](docs/share.md).
+- Background playback on phones: the jukebox and the embed player keep playing with the page in the
+  background or the screen locked, and show on the lock screen with the track's title and play,
+  pause (and in the jukebox previous and next) buttons, where the browser allows it
+  (`player/background-audio.js`).
 - A player and editor panel in the chat for clients that show MCP Apps, such as Claude Desktop with
   a local server. `open_player` shows a panel that plays a song or module (libopenmpt in the panel,
   or a server render for a stricter sandbox), with mute and solo per channel, click-a-row and

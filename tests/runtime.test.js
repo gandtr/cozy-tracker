@@ -992,7 +992,8 @@ function jukebox({ manualInitialization = false } = {}) {
     fetch(url) { const request = deferred(); fetches.set(url, request); return request.promise; },
   });
   const source = fs.readFileSync(new URL('../listen/jukebox.js', import.meta.url), 'utf8')
-    .replace(/import \{ ChiptuneJsPlayer \} from [^\n]+/, '').replace('export function mountJukebox', 'function mountJukebox');
+    .replace(/import \{ ChiptuneJsPlayer \} from [^\n]+/, '')
+    .replace(/import \{ createBackgroundAudio \} from [^\n]+/, 'const createBackgroundAudio = () => globalThis.backgroundAudio?.() ?? null;').replace('export function mountJukebox', 'function mountJukebox');
   vm.runInContext(source, context);
   const mounted = context.mountJukebox(container, { base: '/' });
   const finish = (file, bytes) => fetches.get('/' + file).resolve({ ok: true, arrayBuffer: async () => bytes });

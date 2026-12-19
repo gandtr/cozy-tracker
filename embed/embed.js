@@ -5,6 +5,10 @@
 // one, or a browser asking to save data, fetches it on the first Play. The pure parts are
 // embed-core.js.
 //
+// On a phone the song keeps playing with the page in the background or the screen locked, and the
+// lock screen shows it with play and pause (player/background-audio.js). A pause from there holds
+// the song where it is: the button here then says Resume.
+//
 // Runs in a sandboxed cross-origin iframe (allow-scripts allow-same-origin allow-popups): no
 // dialogs, no forms, no storage, no top-level navigation; the one link opens a new tab.
 import {
@@ -15,6 +19,7 @@ import { readBounded, MAX_MODULE_BYTES, MAX_SONG_JSON_BYTES, tooLarge } from '..
 import { gainFromPos, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
 import { resolveTheme, channelCss } from '../player/mcp-app/theme.js';
 import { moduleKind, moduleTitle, sidFile } from '../player/module-kind.js';
+import { createBackgroundAudio } from '../player/background-audio.js';
 
 const $ = (id) => document.getElementById(id);
 const params = readParams(location.search, location.href);
@@ -42,6 +47,8 @@ let lastStart = 0, startedAt = 0; // when the song started (page clock; audio cl
 let volPos = params.muted ? 0 : VOLUME_DEFAULT_POS;
 let theme = 'dark';
 let seeking = false;
+let held = false;             // playing, but paused from the lock screen (or by a phone call): the context is suspended
+const bg = createBackgroundAudio();
 
 // ---- text and theme --------------------------------------------------------------------------
 
@@ -50,6 +57,7 @@ function showTitle() {
   const title = displayTitle({ param: params.title, own: ownTitle, name });
   $('title').textContent = title;
   document.title = `${title} · Cozy Tracker`;
+  bg.describe({ title, artist: 'Cozy Tracker', artwork: [{ src: new URL('../assets/logo.png', location.href).href, sizes: '1024x1024', type: 'image/png' }] });
 }
 function say(text, error = false) {
   $('status').textContent = text;
@@ -119,6 +127,10 @@ async function play() {
   const current = () => request === generation;
   try {
     audioContext();
+    held = false;
+    bg.playing(); // here, inside the click
+    bg.watch(ctx);
+    bg.position(NaN);
     setState('loading');
     say(song ? 'Starting…' : 'Loading the song…');
     if (!cells.length) $('grid-note').textContent = 'Loading the song…';
@@ -146,8 +158,11 @@ async function play() {
     e.player.play(s.data);
     setState('playing');
     say(subtitle() || 'Playing');
+    bg.position(dur, 0);
   } catch (error) {
     if (!current()) return;
+    held = false;
+    bg.stopped();
     stopEngine();
     say(error instanceof Shown ? error.message : `Could not play the song: ${error?.message ?? error}`, true);
   }
@@ -160,6 +175,8 @@ function stopEngine() {
 
 function stop(error = null) {
   generation++;
+  held = false;
+  bg.stopped();
   stopEngine();
   pos = 0; order = pattern = row = -1;
   vu = [];
@@ -168,7 +185,43 @@ function stop(error = null) {
   drawGrid(true);
 }
 
-$('play').addEventListener('click', () => (state === 'playing' || state === 'loading' ? stop() : play()));
+// A pause from outside the page (the lock screen, a headset, a phone call): the song waits where
+// it is, with the audio thread stopped, and the button here resumes it.
+function hold() {
+  if (state !== 'playing' || held) return;
+  held = true;
+  bg.paused();
+  bg.position(dur, pos);
+  if (ctx?.state === 'running') ctx.suspend().catch(() => {});
+  const b = $('play');
+  b.querySelector('.label').textContent = 'Resume';
+  b.setAttribute('aria-label', 'Resume');
+  b.setAttribute('aria-pressed', 'false');
+  say('Paused');
+}
+function release() {
+  if (!held) return;
+  held = false;
+  bg.playing();
+  ctx.resume().catch(() => {});
+  setState('playing');
+  say(subtitle() || 'Playing');
+  bg.position(dur, pos);
+}
+function seekTo(seconds) {
+  if (state !== 'playing' || engine?.kind !== 'mpt' || !(dur > 0) || !Number.isFinite(seconds)) return;
+  pos = Math.max(0, Math.min(dur, seconds));
+  engine.player.setPos(pos);
+  bg.position(dur, pos);
+}
+bg.actions({
+  play: () => { if (held) release(); else if (state === 'idle' || state === 'error') play(); },
+  pause: () => { if (state === 'loading') stop(); else hold(); },
+  stop: () => stop(),
+  seekto: seekTo,
+});
+
+$('play').addEventListener('click', () => (held ? release() : state === 'playing' || state === 'loading' ? stop() : play()));
 
 // ---- fetching and compiling --------------------------------------------------------------------
 
@@ -304,8 +357,9 @@ async function startEngine(kind) {
       if (Number.isFinite(m.dur) && m.dur > 0) dur = m.dur;
       if (m.song?.patterns?.length) { grid = m.song; buildGrid(); }
       if (typeof m.title === 'string' && m.title.trim()) { ownTitle = m.title; showTitle(); }
-      if (state === 'playing') say(subtitle());
+      if (state === 'playing' && !held) say(subtitle());
       syncSeek();
+      if (state === 'playing') bg.position(dur, pos);
     });
     player.onProgress((d) => {
       if (engine !== e || state !== 'playing') return;
@@ -340,10 +394,7 @@ const seek = $('seek');
 seek.addEventListener('input', () => { seeking = true; syncSeek(); });
 seek.addEventListener('change', () => {
   seeking = false;
-  if (state === 'playing' && engine?.kind === 'mpt' && dur > 0) {
-    pos = (Number(seek.value) / 1000) * dur;
-    engine.player.setPos(pos);
-  }
+  if (dur > 0) seekTo((Number(seek.value) / 1000) * dur);
   syncSeek();
 });
 
@@ -492,4 +543,4 @@ if (params.song.ok) {
   say(params.song.error, true);
 }
 syncSeek();
-addEventListener('pagehide', () => { generation++; stopEngine(); });
+addEventListener('pagehide', () => { generation++; held = false; bg.stopped(); stopEngine(); });

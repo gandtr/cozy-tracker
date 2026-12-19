@@ -302,6 +302,7 @@ function jukebox({ onLevel = null, reduced = false } = {}) {
     fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }),
   });
   const source = jukeboxSource.replace(/import \{ ChiptuneJsPlayer \} from [^\n]+/, '')
+    .replace(/import \{ createBackgroundAudio \} from [^\n]+/, 'const createBackgroundAudio = () => globalThis.backgroundAudio?.() ?? null;')
     .replace('export function mountJukebox', 'function mountJukebox');
   vm.runInContext(source, context);
   const mounted = context.mountJukebox(container, { base: '/', ...(onLevel ? { onLevel } : {}) });

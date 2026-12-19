@@ -74,7 +74,8 @@ function keyboardJukebox() {
     },
   });
   const source = fs.readFileSync(new URL('../listen/jukebox.js', import.meta.url), 'utf8')
-    .replace(/import \{ ChiptuneJsPlayer \} from [^\n]+/, '').replace('export function mountJukebox', 'function mountJukebox');
+    .replace(/import \{ ChiptuneJsPlayer \} from [^\n]+/, '')
+    .replace(/import \{ createBackgroundAudio \} from [^\n]+/, 'const createBackgroundAudio = () => globalThis.backgroundAudio?.() ?? null;').replace('export function mountJukebox', 'function mountJukebox');
   vm.runInContext(source, context);
   const mounted = context.mountJukebox(container, { base: '/', keyboard: true });
   // A row sits in a line of the list, beside its "copy link" button.
