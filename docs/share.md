@@ -27,11 +27,13 @@ and the Cozy Tracker mark, which opens the song in the full tracker in a new tab
 300 px of height the playing pattern scrolls in the middle of the frame; below that the player is
 one or two rows, down to about 245 × 120 px.
 
-Nothing plays until someone clicks Play inside the frame. The audio engine (libopenmpt's
-AudioWorklet, about 1.5 MB, or cRSID for SID) and the song are fetched on the first Play, so a
-frame that is never played costs a few small files. Loading, a refused fetch and a file that is
-too large (64 MiB for a module, 16 MiB for a song JSON, as in the tracker) show as text in the
-frame.
+Nothing plays until someone clicks Play inside the frame, and the audio engine (libopenmpt's
+AudioWorklet, about 1.5 MB, or cRSID for SID) is fetched on the first Play. A frame tall enough
+for the pattern fetches the song when it opens and shows its first pattern while idle, for song
+JSON and Impulse Tracker modules (`player/it-grid.js` reads the patterns from the file); other
+modules show their pattern once they play. A compact frame, and a browser that asks to save data,
+fetch the song on the first Play. Loading, a refused fetch and a file that is too large (64 MiB
+for a module, 16 MiB for a song JSON, as in the tracker) show as text in the frame.
 
 It runs inside a sandboxed iframe (`sandbox="allow-scripts allow-same-origin allow-popups"`): it
 opens no dialogs, uses no forms or storage and never navigates the page around it. Its content
@@ -92,8 +94,8 @@ its own files: it refuses to replace an `index.html` it did not write (one witho
 ## Privacy
 
 The embed runs in the visitor's browser. It fetches the song the link names, from that song's
-host, when Play is pressed, and the site's own files; it sets no cookies, stores nothing and sends
-nothing anywhere else. A share page loads only the player.
+host (when a tall frame opens, otherwise when Play is pressed), and the site's own files; it sets
+no cookies, stores nothing and sends nothing anywhere else. A share page loads only the player.
 
 ## The site's own pages
 

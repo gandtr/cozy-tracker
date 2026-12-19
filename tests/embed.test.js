@@ -7,10 +7,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   songUrl, readParams, cleanTitle, fileName, kindOfPath, looksLikeJson, displayTitle, formatTime, seekText,
-  trackerHref, siteRoot, cellParts, emptyField, rowWindow, transport, fetchError, engineError, MAX_URL_LENGTH, MAX_TITLE_LENGTH,
+  trackerHref, siteRoot, cellParts, emptyField, rowWindow, transport, fetchError, engineError, drawable, MAX_URL_LENGTH, MAX_TITLE_LENGTH,
 } from '../embed/embed-core.js';
 import { contrast, channelColor } from '../player/mcp-app/theme.js';
-import { cellString, EMPTY_CELL } from '../player/pattern-grid.js';
+import { cellString, gridFromSong, EMPTY_CELL } from '../player/pattern-grid.js';
 
 const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const PAGE = 'https://tracker.coze.org/embed/?song=x';
@@ -124,6 +124,24 @@ test('cells split into note, instrument, volume and effect, the way the pattern 
   assert.deepEqual(cellParts(EMPTY_CELL), ['...', '..', ' ..', '...']);
   assert.deepEqual(cellParts(undefined), cellParts(EMPTY_CELL), 'a missing cell is empty');
   assert.ok(emptyField(' ..') && emptyField('...') && !emptyField('C-5'));
+});
+
+test('a song JSON is drawn before Play only when its sizes are the format\'s', () => {
+  const song = JSON.parse(read('songs/demo.json'));
+  assert.equal(drawable(song), true);
+  const grid = gridFromSong(song);
+  assert.ok(grid.patterns[grid.orders[0].pat].rows[0].every((c) => c.length === 13), 'and its first row is cells');
+  const pattern = { rows: 16, channels: [[]] };
+  assert.equal(drawable({ patterns: [pattern], order: [0] }), true);
+  assert.equal(drawable({ patterns: [pattern], order: [0], channelnames: { 0: 'lead', note: 'x' } }), true);
+  for (const bad of [
+    null, [], {}, { patterns: [], order: [] }, { patterns: [pattern] }, { patterns: [pattern], order: [] },
+    { patterns: [pattern], order: [1] }, { patterns: [pattern], order: [0.5] }, { patterns: [pattern], order: ['0'] },
+    { patterns: [{ rows: 1e9, channels: [[]] }], order: [0] }, { patterns: [{ rows: 0, channels: [[]] }], order: [0] },
+    { patterns: [{ rows: 16, channels: new Array(65).fill([]) }], order: [0] }, { patterns: [{ rows: 16 }], order: [0] },
+    { patterns: [null], order: [0] }, { patterns: new Array(255).fill(pattern), order: [0] },
+    { patterns: [pattern], order: [0], channelnames: { 4000000000: 'far' } }, { patterns: [pattern], order: [0], channelnames: 'lead' },
+  ]) assert.equal(drawable(bad), false, JSON.stringify(bad)?.slice(0, 80));
 });
 
 test('the row window centres the playing row and blanks what runs past the pattern', () => {

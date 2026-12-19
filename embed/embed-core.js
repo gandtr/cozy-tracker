@@ -88,6 +88,21 @@ export function looksLikeJson(bytes) {
   return false;
 }
 
+/**
+ * Whether a song JSON can be drawn before the compiler has validated it (the idle preview): its
+ * patterns, order and channel names are of the sizes the format allows, so drawing it cannot ask
+ * for more than a real song does. Cells are checked as they are drawn.
+ */
+export function drawable(json) {
+  const patterns = json?.patterns, order = json?.order, names = json?.channelnames;
+  if (!Array.isArray(patterns) || patterns.length < 1 || patterns.length > 254) return false;
+  if (!Array.isArray(order) || order.length < 1 || order.length > 65534) return false;
+  if (!order.every((p) => Number.isInteger(p) && p >= 0 && p < patterns.length)) return false;
+  if (names != null && (typeof names !== 'object' || Object.keys(names).some((k) => Number.isInteger(+k) && +k > 63))) return false;
+  return patterns.every((p) => p && typeof p === 'object' && Number.isInteger(p.rows) && p.rows >= 1 && p.rows <= 1024
+    && Array.isArray(p.channels) && p.channels.length <= 64);
+}
+
 /** The title to show: the address's ?title=, else the song's own (module header or song JSON), else the file name. */
 export function displayTitle({ param = null, own = '', name = '' } = {}) {
   const fromSong = cleanTitle(typeof own === 'string' ? own : '');

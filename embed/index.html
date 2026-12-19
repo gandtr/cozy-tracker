@@ -93,6 +93,8 @@ button { font: 600 13px/1 var(--font-ui); cursor: pointer; }
   font: 400 12px/1 var(--font-code); color: var(--text2); container-type: inline-size; contain: paint; }
 #grid .head { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; height: 24px; align-items: center; background: var(--grid-head); border-bottom: 1px solid var(--grid-line); white-space: pre; }
 #grid .rows { position: absolute; left: 0; right: 0; top: calc(50% + 12px); transform: translateY(calc(var(--row-h) * var(--half, -16.5))); }
+/* Not playing: the pattern from its first row, under the head. */
+main:not([data-state="playing"]) #grid .rows { top: 24px; transform: none; }
 #grid .r { display: flex; align-items: center; height: var(--row-h); white-space: pre; }
 #grid .rn, #grid .head .rn { flex: none; width: calc(3ch + 14px); padding-right: 8px; text-align: right; color: var(--rownum); }
 #grid .c { flex: none; width: calc(13ch + 14px); padding: 0 7px; overflow: hidden; }
