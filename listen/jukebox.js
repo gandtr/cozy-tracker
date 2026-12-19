@@ -13,6 +13,10 @@
  * `embed` (the address of a player page for an iframe) gives it "copy embed", which copies the
  * iframe's HTML. The built-in tracks have their s/<slug>/ pages and the embed player beside demos/.
  *
+ * A `.sid` file (a C64 tune, PSID or RSID) plays through the SID engine, which is fetched when
+ * the first one is chosen. A SID tune has no end: a track's `seconds` is how long the jukebox
+ * plays it before it moves on (one pass of the tune); without it the tune plays until skipped.
+ *
  * On a phone the music keeps playing with the page in the background or the screen locked, and
  * the lock screen shows the track with play, pause, previous and next (player/background-audio.js).
  * A track's `artwork` (an image URL) and opts.album show there; opts.background: false turns it off.
@@ -22,13 +26,21 @@
 import { ChiptuneJsPlayer } from '../player/vendor/chiptune3/chiptune3.js';
 import { createBackgroundAudio } from '../player/background-audio.js';
 
+// The SID engine (cRSID, about 60 kB) and the PSID reader, fetched when a SID tune is first chosen.
+const sidParts = () => Promise.all([import('../player/sid-player.js'), import('../player/module-kind.js')]).then(([p, k]) => ({ SidPlayer: p.SidPlayer, sidFile: k.sidFile }));
+// A SID tune, by its name or its first bytes.
+const isSidTune = (buf, file) => /\.sid$/i.test(file) || (buf?.byteLength >= 4 && /^[PR]SID$/.test(String.fromCharCode(...new Uint8Array(buf, 0, 4))));
+
 // Who composed each track and when, from the commit that added it — so the
 // playlist doubles as a record of model progress. Opus 5.5 and GPT-6.3 Astra showcase.
 const OPUS55_DEC17 = { model: 'Claude Opus 5.5', date: '2026-12-17' };
 const ASTRA63 = { model: 'GPT-6.3 Astra', date: '2026-12-17' };
 const STUDIO_DEC = { model: 'Cozy Studio · Opus 5.5', date: '2026-12-06' };
 const OPUS55_DEC = { model: 'Claude Opus 5.5', date: '2026-12-06' };
+const OPUS55_OCT = { model: 'Claude Opus 5.5', date: '2026-10-26' };
 const OPUS55_SEP = { model: 'Claude Opus 5.5', date: '2026-09-23' };
+// A SID track's `song` is the song JSON its .sid was built from: its share page and embed code
+// play that, so the player shows the patterns (a .sid file has none to show).
 const TRACKS = [
   { file: 'iron_lantern.it', title: 'Iron Lantern', note: 'adaptive synthwave · explore, bridge, combat & boss', ...OPUS55_DEC17 },
   { file: 'cobalt_glider.it', title: 'Cobalt Glider', note: 'chiptune · 150 BPM D major melodic hook', ...ASTRA63 },
@@ -46,7 +58,9 @@ const TRACKS = [
   { file: 'ringskimmer.it', title: 'Ringskimmer', note: 'trance-techno · F#m→G#m solar-sail race', ...STUDIO_DEC },
   { file: 'armada_at_daybreak.it', title: 'Armada at Daybreak', note: 'orchestral · canyon citadel overture', ...STUDIO_DEC },
   { file: 'lantern_bazaar.it', title: 'Lantern Bazaar at Dusk', note: 'world & folk · 9/8 D hijaz bazaar', ...STUDIO_DEC },
+  { file: 'crystal_courier.sid', title: 'Crystal Courier', note: 'C64 SID · three-voice crystal-cavern stage theme', seconds: 89.38, song: 'crystal_courier.json', ...STUDIO_DEC },
   { file: 'reactor_descent.it', title: 'Reactor Descent', note: 'dark ambient · E phrygian geothermal shaft', ...OPUS55_DEC },
+  { file: 'hedgerow_reel.sid', title: 'Hedgerow Reel', note: 'C64 SID · three-voice folk reel in D', seconds: 51.07, song: 'hedgerow_reel.json', ...OPUS55_OCT },
   { file: 'peach_orchard.it', title: 'Peach Orchard', note: 'bright chip-pop · canon shimmer, pulsing stabs', ...OPUS55_SEP },
   { file: 'tide_pool_radio.it', title: 'Tide Pool Radio', note: 'D dorian drift · auto-panned arp, gliding bass', ...OPUS55_SEP },
   { file: 'crypt_lanterns.it', title: 'Crypt Lanterns', note: '12/8 dungeon gallop · gated hats, phrygian turn', ...OPUS55_SEP },
@@ -57,7 +71,7 @@ const credit = (t) => [t.model, t.date].filter(Boolean).join(' · ');
 // the player and the tags X and others read, for posting a link. A page's own tracks may name one
 // as `share`; the built-in tracks have theirs beside demos/ on the site.
 const siteOf = (base) => base.replace(/[^/.][^/]*\/$/, ''); // the folder demos/ sits in
-const builtInShare = (base, file) => `${siteOf(base)}s/${file.replace(/\.it$/i, '').replace(/_/g, '-')}/`;
+const builtInShare = (base, file) => `${siteOf(base)}s/${file.replace(/\.(?:it|sid)$/i, '').replace(/_/g, '-')}/`;
 // The iframe a share page shows and its oembed.json gives (tools/share.js writes the same).
 const attr = (text) => String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const iframeCode = (src, title) => `<iframe src="${attr(src)}" title="${attr(`Player: ${title}`)}" width="480" height="480" loading="lazy" ` +
@@ -235,6 +249,9 @@ export function mountJukebox(container, opts = {}) {
   });
 
   let player = null, analyser = null, timeData = null, freqData = null;
+  // The SID engine, made beside the module engine (on its AudioContext) when a SID tune is first
+  // chosen, and the engine that plays the current track: `player` or `sid`.
+  let sid = null, sidReady = null, sidFile = null, voice = null;
   let playerReady = null, generation = 0, disposed = false, frame = null;
   let cur = -1, state = 'stopped', dur = 0, pos = 0, lastStart = 0;
 
@@ -255,7 +272,7 @@ export function mountJukebox(container, opts = {}) {
   const muteBtn = q('.jb-mute');
   const applyVolume = () => {
     const g = gainFromPos(volPos);
-    if (player?.gain?.gain) player.gain.gain.value = g;
+    for (const p of [player, sid]) if (p?.gain?.gain) p.gain.gain.value = g;
     if (volInput) {
       volInput.value = String(volPos);
       volInput.setAttribute('aria-valuetext', volPos <= 0 ? 'muted' : `${Math.round(volPos * 100)}%`);
@@ -306,7 +323,10 @@ export function mountJukebox(container, opts = {}) {
       q('.jb-title').replaceChildren('⚠ audio needs HTTPS: try ', a);
       throw Object.assign(new Error('secure context required for AudioWorklet'), { shown: true });
     }
-    const created = player = new ChiptuneJsPlayer({ repeatCount: 0 });
+    // 48 kHz: libopenmpt takes any rate; the SID engine none above 65535.
+    const context = new window.AudioContext({ sampleRate: 48000 });
+    const created = player = new ChiptuneJsPlayer({ repeatCount: 0, context });
+    created.gain.connect(context.destination); // with a context given, chiptune3 leaves its output unconnected
     playerReady = new Promise((resolve, reject) => {
       created.onInitialized(resolve);
       created.onError((e) => {
@@ -323,16 +343,16 @@ export function mountJukebox(container, opts = {}) {
       player.gain.connect(analyser);
       applyVolume();
       player.onMetadata((m) => {
-        if (disposed || state !== 'playing') return;
+        if (disposed || state !== 'playing' || voice !== player) return;
         dur = m.dur;
         if (cur >= 0) trackRows[cur].querySelector('.dur').textContent = fmt(m.dur);
         updateNow();
         bg?.position(dur, pos);
       });
-      player.onProgress((d) => { if (!disposed && state === 'playing') { pos = d.pos; updateNow(); } });
+      player.onProgress((d) => { if (!disposed && state === 'playing' && voice === player) { pos = d.pos; updateNow(); } });
       // An end posted by the previous track can arrive just after a new start.
       player.onEnded(() => {
-        if (disposed || state !== 'playing' || Date.now() - lastStart < 1500) return;
+        if (disposed || state !== 'playing' || voice !== player || Date.now() - lastStart < 1500) return;
         playTrack((cur + 1) % tracks.length);
       });
     });
@@ -344,11 +364,54 @@ export function mountJukebox(container, opts = {}) {
     return playerReady;
   }
 
+  // A SID file's position is the AudioContext's clock since the tune started (the engine reports
+  // none for a file), less the time it was paused. A SID tune has no end: the track's `seconds`
+  // is where the jukebox moves on.
+  let sidTimer = null, sidAt = 0, sidBase = 0;
+  const sidTick = () => {
+    if (disposed || state !== 'playing' || voice !== sid) return;
+    pos = sidBase + (sid.context.currentTime - sidAt);
+    updateNow();
+    if (dur > 0 && pos >= dur) playTrack((cur + 1) % tracks.length);
+  };
+  function sidClock(run) {
+    if (sidTimer !== null) { clearInterval(sidTimer); sidTimer = null; }
+    if (run) { sidAt = sid.context.currentTime; sidTimer = setInterval(sidTick, 250); }
+  }
+
+  // The SID engine, on the module engine's AudioContext and into the same analyser.
+  function ensureSid() {
+    if (sidReady) return sidReady;
+    const ready = sidReady = (async () => {
+      const parts = await sidParts();
+      const made = new parts.SidPlayer({ context: player.context });
+      try {
+        await new Promise((resolve, reject) => {
+          made.onInitialized(resolve);
+          made.onError((e) => {
+            if (e?.type === 'Init') reject(new Error('the SID engine failed to start'));
+            else if (voice === made) failPlayback(e);
+          });
+        });
+      } catch (e) { made.gain.disconnect(); throw e; }
+      if (disposed) { made.processNode?.disconnect(); made.gain.disconnect(); return null; }
+      made.gain.connect(analyser);
+      // The worklet has the tune: it sounds from here.
+      made.onMetadata(() => { if (!disposed && state === 'playing' && voice === made) { sidBase = 0; sidClock(true); } });
+      sid = made; sidFile = parts.sidFile;
+      applyVolume();
+      return made;
+    })();
+    ready.catch(() => { if (sidReady === ready) sidReady = null; }); // the next SID tune tries again
+    return ready;
+  }
+
   // The worklet rejected the module (unreadable data) after play() was sent.
   function failPlayback(e) {
     if (disposed || state !== 'playing' || cur < 0) return;
     generation++;
-    player?.stop();
+    sidClock(false);
+    player?.stop(); sid?.stop();
     state = 'stopped'; pos = 0;
     bg?.stopped();
     syncPlay();
@@ -367,7 +430,7 @@ export function mountJukebox(container, opts = {}) {
     const t = tracks[i];
     if (typeof t.embed === 'string' && t.embed) return iframeCode(absolute(t.embed), t.title);
     if (opts.tracks) return null;
-    return iframeCode(`${absolute(`${siteOf(base)}embed/`)}?song=${encodeURIComponent(absolute(base + t.file))}&title=${encodeURIComponent(t.title)}`, t.title);
+    return iframeCode(`${absolute(`${siteOf(base)}embed/`)}?song=${encodeURIComponent(absolute(base + (t.song ?? t.file)))}&title=${encodeURIComponent(t.title)}`, t.title);
   }
   function absolute(href) {
     try { return new URL(href, document.baseURI).href; } catch { return href; }
@@ -452,6 +515,7 @@ export function mountJukebox(container, opts = {}) {
     const current = () => !disposed && request === generation;
     cur = i;
     state = 'loading';
+    sidClock(false);
     pos = 0; dur = 0;
     // Here, before anything is awaited: a click that starts the music may also start the keeper.
     bg?.playing();
@@ -464,7 +528,7 @@ export function mountJukebox(container, opts = {}) {
       await ensurePlayer();
       if (!current()) return;
       bg?.watch(player.context);
-      player.stop();
+      player.stop(); sid?.stop();
       if (player.context.state === 'suspended') await player.context.resume();
       if (!current()) return;
       const response = await fetch(base + tracks[i].file);
@@ -472,9 +536,18 @@ export function mountJukebox(container, opts = {}) {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const buf = await response.arrayBuffer();
       if (!current()) return;
+      const tune = isSidTune(buf, tracks[i].file);
+      if (tune && !(await ensureSid() && current())) return;
+      voice = tune ? sid : player;
       lastStart = Date.now();
       state = 'playing';
-      player.play(buf);
+      if (tune) {
+        dur = tracks[i].seconds > 0 && Number.isFinite(tracks[i].seconds) ? tracks[i].seconds : 0;
+        trackRows[i].querySelector('.dur').textContent = fmt(dur || NaN);
+        updateNow();
+        bg?.position(dur || NaN, 0);
+        sid.play(sidFile(buf));
+      } else player.play(buf);
       opts.onPlay?.();
       syncPlay();
       q('.jb-title').textContent = tracks[i].title;
@@ -496,14 +569,20 @@ export function mountJukebox(container, opts = {}) {
     if (disposed) return;
     if (state === 'loading') { stopAll(); return; }
     if (state === 'stopped') { playTrack(cur < 0 ? 0 : cur); return; }
-    if (state === 'playing') { player.pause(); state = 'paused'; bg?.paused(); syncPlay(); }
-    else { player.unpause(); state = 'playing'; bg?.playing(); syncPlay(); }
+    if (state === 'playing') {
+      if (voice === sid && sidTimer !== null) { sidBase = pos = sidBase + (sid.context.currentTime - sidAt); sidClock(false); }
+      voice.pause(); state = 'paused'; bg?.paused(); syncPlay();
+    } else {
+      voice.unpause(); state = 'playing'; bg?.playing(); syncPlay();
+      if (voice === sid) sidClock(true);
+    }
     bg?.position(dur, pos);
     markRows();
   }
   function stopAll() {
     generation++; // pending initialization/download/decode can no longer start audio
-    if (player) player.stop();
+    sidClock(false);
+    player?.stop(); sid?.stop();
     state = 'stopped'; pos = 0;
     bg?.stopped();
     syncPlay();
@@ -518,8 +597,7 @@ export function mountJukebox(container, opts = {}) {
     bg?.dispose();
     if (opts.keyboard) removeEventListener('keydown', onKeydown);
     analyser?.disconnect();
-    player?.processNode?.disconnect();
-    player?.gain.disconnect();
+    for (const p of [player, sid]) { p?.processNode?.disconnect(); p?.gain.disconnect(); }
     if (player && player.context.state !== 'closed') await player.context.close();
   }
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * share-site: the site's own share pages: s/<slug>/ for each track of the jukebox's showcase
- * (the TRACKS list in listen/jukebox.js, which plays demos/*.it), made with tools/share.js.
+ * (the TRACKS list in listen/jukebox.js, which plays demos/*.it and demos/*.sid), made with tools/share.js.
  *
  *   node tools/share-site.js           # write s/<slug>/ for every track
  *   node tools/share-site.js --check   # exit 1 if any page is missing or out of date
  *
- * Each page points at the module already on the site (--module-url .../demos/<file>), so no
- * module is copied, and takes its title and description from the track list. Run it from a
+ * Each page points at the module already on the site (--module-url .../demos/<file>; for a SID
+ * track the song JSON its .sid was built from, so the player shows the patterns), so no module is
+ * copied, and takes its title and description from the track list. Run it from a
  * checkout of the repository (the npm package has no demos/). tests/share.test.js runs the check.
  */
 import fs from 'node:fs';
@@ -20,8 +21,8 @@ import { PACKAGE_ROOT } from './resolve-sample.js';
 export const SITE = 'https://tracker.coze.org/';
 const USAGE = 'Usage: node tools/share-site.js [--check]';
 
-/** A track's page name: its file without .it, underscores as hyphens (listen/jukebox.js links the same). */
-export const slugOf = (file) => file.replace(/\.it$/i, '').replace(/_/g, '-');
+/** A track's page name: its file without .it or .sid, underscores as hyphens (listen/jukebox.js links the same). */
+export const slugOf = (file) => file.replace(/\.(?:it|sid)$/i, '').replace(/_/g, '-');
 
 /**
  * The showcase as listen/jukebox.js declares it: [{ file, title, note, model, date }]. The list is
@@ -38,14 +39,15 @@ export function showcaseTracks(root = PACKAGE_ROOT) {
 /** The share options of one track. */
 export function trackShare(track, root = PACKAGE_ROOT) {
   const slug = slugOf(track.file);
+  const played = track.song ?? track.file; // a SID track's song JSON: the player compiles it and shows its patterns
   const credit = [track.model, track.date].filter(Boolean).join(', ');
   return {
     slug,
-    input: path.join(root, 'demos', track.file),
+    input: path.join(root, 'demos', played),
     out: path.join(root, 's', slug),
     options: {
       url: `${SITE}s/${slug}/`,
-      moduleUrl: `${SITE}demos/${track.file}`,
+      moduleUrl: `${SITE}demos/${played}`,
       title: track.title,
       description: [track.note && track.note[0].toUpperCase() + track.note.slice(1), credit ? `Composed by ${credit}.` : ''].filter(Boolean).join('. ').replace(/\.\. /, '. '),
     },
