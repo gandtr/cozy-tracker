@@ -39,7 +39,9 @@ test('browser modules import nothing Node-only', () => {
     for (const [, spec] of source.matchAll(IMPORT)) {
       if (NODE_ONLY.test(spec)) { problems.push(`${rel}: imports ${spec}`); continue; }
       if (!spec.startsWith('.') && !spec.startsWith('/')) continue; // a bare package: not project code
-      const target = spec.startsWith('/') ? spec.slice(1) : path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+      // A version tag on an address (embed/embed.js: `./embed-core.js?v=…`) is not part of the file's name.
+      const file = spec.split('?')[0];
+      const target = file.startsWith('/') ? file.slice(1) : path.posix.normalize(path.posix.join(path.posix.dirname(rel), file));
       assert.ok(fs.existsSync(path.join(ROOT, target)), `${rel}: ${spec} does not exist`);
       visit(target);
     }

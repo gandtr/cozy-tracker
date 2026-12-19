@@ -211,7 +211,7 @@ test('audio starts from the Play click only', () => {
   assert.equal(calls, 2, 'defined once, called once (from play)');
   assert.doesNotMatch(c, /\bautoplay\b/);
   // The engines load on demand.
-  assert.match(c, /await import\('\.\.\/player\/vendor\/chiptune3\/chiptune3\.js'\)/);
+  assert.match(c, /await import\('\.\.\/player\/vendor\/chiptune3\/chiptune3\.js(?:\?v=[0-9a-f]+)?'\)/);
   assert.doesNotMatch(c, /^import[^\n]*chiptune3/m);
 });
 
@@ -253,4 +253,49 @@ test('controls are solid fills, and the page honours reduced motion and both the
   assert.match(reduced, /transition:\s*none/);
   assert.match(scripts['embed/boot.js'], /prefers-color-scheme: light/);
   assert.match(css, /@media \(max-height: 299px\)/, 'the short layout');
+});
+
+// ---- the version tag on the embed's scripts (tools/embed-version.js) ----------------------------
+
+test('the embed\'s scripts carry the current version tag, on the page and on every import of embed.js', async () => {
+  const { embedTag, staleEmbed, taggedFiles, stamped } = await import('../tools/embed-version.js');
+  assert.deepEqual(staleEmbed(), [], 'run node tools/embed-version.js');
+  const tag = embedTag();
+  assert.match(tag, /^[0-9a-f]{10}$/);
+  assert.ok(html.includes(`<script src="boot.js?v=${tag}"></script>`) && html.includes(`<script type="module" src="embed.js?v=${tag}"></script>`));
+  // Every local import of embed.js, static or dynamic, has the tag, so none is left on the host's long cache.
+  const imports = [...code(scripts['embed/embed.js']).matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.ok(imports.length >= 11, `${imports.length} imports were found`);
+  for (const spec of imports) assert.ok(spec.endsWith(`.js?v=${tag}`), `${spec} has the tag`);
+  const files = taggedFiles();
+  for (const rel of ['embed/index.html', 'embed/boot.js', 'embed/embed.js', 'embed/embed-core.js', 'player/background-audio.js', 'player/it-grid.js', 'player/vendor/chiptune3/chiptune3.js']) {
+    assert.ok(files.includes(rel), `${rel} is covered`);
+  }
+  // Writing the tag does not change it, and writing it again changes nothing.
+  assert.deepEqual(stamped(tag).map((f) => f.text), [html, scripts['embed/embed.js']]);
+});
+
+test('the version tag follows the files: a change to any covered file changes it', async () => {
+  const { embedTag, staleEmbed, stamped, taggedFiles } = await import('../tools/embed-version.js');
+  const os = await import('node:os'), path = await import('node:path'), { fileURLToPath } = await import('node:url');
+  const ROOT = fileURLToPath(new URL('../', import.meta.url));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cozy-embed-version-'));
+  try {
+    for (const rel of taggedFiles()) {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, rel), path.join(root, rel));
+    }
+    const before = embedTag(root);
+    assert.equal(before, embedTag());
+    assert.deepEqual(staleEmbed(root), []);
+    // An imported file changes: the tag is another, and both carriers are out of date until written again.
+    fs.appendFileSync(path.join(root, 'player/it-grid.js'), '\n// changed\n');
+    const after = embedTag(root);
+    assert.notEqual(after, before);
+    assert.deepEqual(staleEmbed(root), ['embed/index.html', 'embed/embed.js']);
+    for (const f of stamped(after, root)) fs.writeFileSync(path.join(root, f.rel), f.text);
+    assert.deepEqual(staleEmbed(root), []);
+    assert.equal(embedTag(root), after, 'the tag does not depend on itself');
+    assert.ok(!fs.readFileSync(path.join(root, 'embed/embed.js'), 'utf8').includes(before));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
