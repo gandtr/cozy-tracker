@@ -85,6 +85,11 @@ test('hostile titles and descriptions are escaped everywhere, and reach the play
   const oembed = JSON.parse(file(built, 'oembed.json').toString());
   assert.equal(oembed.title, title);
   assert.doesNotMatch(oembed.html, /<script/i);
+  // "Embed this player" shows the iframe's code as text: read back, it is the oEmbed html.
+  const box = html.match(/<textarea readonly[^>]*>([^<]*)<\/textarea>/);
+  assert.ok(box, 'the embed code box holds text only');
+  assert.equal(unesc(box[1]), oembed.html);
+  assert.equal(html.match(/<iframe/g).length, 1, 'the code in the box is not a second frame');
   // Control and bidi characters do not reach the page.
   assert.equal(cleanText('a\u202eb\u0007c', 50), 'a b c');
 });

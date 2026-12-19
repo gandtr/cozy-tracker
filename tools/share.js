@@ -8,7 +8,8 @@
  *
  * Writes into --out (default build/share/<name>/):
  * - index.html: the page, with Open Graph and X (twitter:card=player) tags, a canonical link and
- *   an oEmbed discovery link; the embed player (embed/) in an iframe; links to the tracker and home.
+ *   an oEmbed discovery link; the embed player (embed/) in an iframe; links to the tracker and home;
+ *   the iframe's code in a read-only box ("Embed this player"). The page has no script.
  * - oembed.json: the oEmbed answer (type rich, the iframe as html), static beside the page.
  * - card.png (1200×630): the song's waveform, rendered from the module with libopenmpt (cRSID for
  *   SID) in the Cozy palette, the title in a pixel font and the Cozy Tracker mark. --image uses
@@ -268,6 +269,12 @@ h1 { font: 700 clamp(26px, 5vw, 40px)/1.15 "Archivo", system-ui, sans-serif; let
 .frame { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; width: 100%; max-width: ${PLAYER_WIDTH}px; }
 .frame iframe { display: block; width: 100%; height: ${PLAYER_HEIGHT}px; border: 0; }
 .links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 18px 0 0; }
+.embed { margin: 18px 0 0; max-width: ${PLAYER_WIDTH}px; }
+.embed summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.embed summary:focus-visible, .embed textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.embed p { color: var(--dim); font-size: 14px; margin: 8px 0; }
+.embed textarea { display: block; width: 100%; resize: vertical; padding: 10px 12px; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px; font: 400 13px/1.5 "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace; }
 footer { max-width: 760px; margin: 0 auto; padding: 0 20px 28px; color: var(--dim); font-size: 14px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
@@ -304,8 +311,12 @@ ${head.join('\n')}
 <p class="desc">${esc(s.description)}</p>
 <div class="frame">${iframeHtml(s)}</div>
 <p class="links"><a href="${esc(s.trackerUrl)}">Open in the tracker</a><a href="${esc(s.moduleUrl)}">Download the ${esc(s.format)} module</a><a href="${esc(s.homeUrl)}">What is Cozy Tracker?</a></p>
+<details class="embed"><summary>Embed this player</summary>
+<p>Paste this where your page should show the player. To post the song, share this page's address.</p>
+<textarea readonly rows="5" spellcheck="false" aria-label="Embed code for ${esc(s.title)}">${esc(iframeHtml(s))}</textarea>
+</details>
 </main>
-<footer><p>The player loads the song when you press Play. This page sets no cookies.</p></footer>
+<footer><p>The player fetches the song to show its pattern and loads the audio engine when you press Play. This page sets no cookies.</p></footer>
 </body>
 </html>
 `;

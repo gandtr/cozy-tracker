@@ -13,7 +13,7 @@ const source = fs.readFileSync(new URL('../listen/jukebox.js', import.meta.url),
 function fakeNode() {
   const node = {
     children: [], style: {}, dataset: {}, textContent: '', innerHTML: '', attributes: {}, listeners: {},
-    classList: { toggle() {}, remove() {} },
+    classList: { toggle() {}, remove() {}, add(name) { node.done = name; } },
     addEventListener(type, fn) { node.listeners[type] = fn; },
     setAttribute(name, value) { node.attributes[name] = String(value); },
     removeAttribute(name) { delete node.attributes[name]; },
@@ -26,8 +26,8 @@ function fakeNode() {
 }
 
 /** Mounts the jukebox with a fake DOM and player; `fetch` answers from `files` (a 404 otherwise). */
-function mount(opts, files = {}) {
-  const nodes = new Map(), fetched = [];
+function mount(opts, files = {}, env = {}) {
+  const nodes = new Map(), fetched = [], made = [], copied = [], opened = [];
   const container = {
     innerHTML: '',
     querySelector(sel) { if (!nodes.has(sel)) nodes.set(sel, fakeNode()); return nodes.get(sel); },
@@ -44,8 +44,11 @@ function mount(opts, files = {}) {
     play() {} stop() {} pause() {} unpause() {}
   }
   const context = vm.createContext({
-    ChiptuneJsPlayer: Player, window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } } },
-    document: { visibilityState: 'visible', getElementById: () => null, createElement: () => fakeNode(), head: { appendChild() {} },
+    ChiptuneJsPlayer: Player, URL,
+    window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } }, open: (url) => { opened.push(url); } },
+    navigator: env.noClipboard ? {} : { clipboard: { writeText: async (text) => { copied.push(text); } } },
+    document: { visibilityState: 'visible', getElementById: () => null, head: { appendChild() {} }, baseURI: env.baseURI ?? 'https://tracker.coze.org/listen/',
+      createElement: (tag) => { const n = fakeNode(); n.tag = tag; made.push(n); return n; },
       addEventListener() {}, removeEventListener() {} },
     console, devicePixelRatio: 1, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     IntersectionObserver: class { observe() {} disconnect() {} },
@@ -57,7 +60,7 @@ function mount(opts, files = {}) {
     },
   });
   vm.runInContext(source, context);
-  return { jukebox: context.mountJukebox(container, opts), title: () => nodes.get('.jb-title').textContent, nodes, fetched };
+  return { jukebox: context.mountJukebox(container, opts), title: () => nodes.get('.jb-title').textContent, nodes, fetched, made, copied, opened };
 }
 
 test('opts.tracks replaces the built-in playlist, files relative to opts.base', async () => {
@@ -100,4 +103,48 @@ test('a playing built-in track links its share page beside demos/; a page\'s own
   await own.jukebox.playTrack(1);
   assert.equal(own.nodes.get('.jb-share').hidden, false);
   assert.equal(own.nodes.get('.jb-share').href, 'https://example.org/s/b/');
+});
+
+test('"copy link" puts the whole address of a track\'s share page on the clipboard, from its row or beside the title', async () => {
+  const site = mount({ base: '../demos/' }, { '../demos/cobalt_glider.it': new ArrayBuffer(4) });
+  const rowButtons = site.made.filter((n) => n.className === 'jb-rowcopy');
+  assert.equal(rowButtons.length, 21, 'every built-in track has one');
+  assert.equal(rowButtons[1].attributes['aria-label'], 'copy the share link of Cobalt Glider');
+  // A row's button copies without playing anything.
+  await rowButtons[1].listeners.click();
+  assert.deepEqual(site.copied, ['https://tracker.coze.org/s/cobalt-glider/']);
+  assert.deepEqual(site.fetched, []);
+  assert.equal(rowButtons[1].textContent, 'copied');
+  assert.equal(site.nodes.get('.jb-said').textContent, 'link copied: Cobalt Glider');
+  // The button beside the title is for the chosen track: none yet, then the one that plays.
+  const top = site.nodes.get('.jb-copy');
+  await top.listeners.click();
+  assert.equal(site.copied.length, 1);
+  await site.jukebox.playTrack(1);
+  assert.equal(top.hidden, false);
+  await top.listeners.click();
+  assert.deepEqual(site.copied, ['https://tracker.coze.org/s/cobalt-glider/', 'https://tracker.coze.org/s/cobalt-glider/']);
+
+  // The landing page's jukebox (base demos/) gives the same address.
+  const landing = mount({ base: 'demos/' }, {}, { baseURI: 'https://tracker.coze.org/' });
+  await landing.made.filter((n) => n.className === 'jb-rowcopy')[0].listeners.click();
+  assert.deepEqual(landing.copied, ['https://tracker.coze.org/s/iron-lantern/']);
+});
+
+test('a page\'s own tracks get "copy link" only when they name a share page; a closed clipboard opens the page', async () => {
+  const tracks = [{ file: 'a.it', title: 'A' }, { file: 'b.it', title: 'B', share: 'https://example.org/s/b/' }];
+  const own = mount({ base: 'music/', tracks }, { 'music/a.it': new ArrayBuffer(4) });
+  const buttons = own.made.filter((n) => n.className === 'jb-rowcopy');
+  assert.equal(buttons.length, 1);
+  await buttons[0].listeners.click();
+  assert.deepEqual(own.copied, ['https://example.org/s/b/']);
+  await own.jukebox.playTrack(0);
+  assert.equal(own.nodes.get('.jb-copy').hidden, true);
+
+  // No Clipboard API and no document.execCommand: the share page opens instead, and nothing says "copied".
+  const closed = mount({ base: 'music/', tracks }, {}, { noClipboard: true });
+  const button = closed.made.find((n) => n.className === 'jb-rowcopy');
+  await button.listeners.click();
+  assert.deepEqual(closed.opened, ['https://example.org/s/b/']);
+  assert.equal(button.textContent, 'copy link');
 });
