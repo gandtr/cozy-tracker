@@ -13,7 +13,8 @@ function fakeEnv(options = {}) {
     setAttribute(name, value) { this.attributes[name] = value; }
     removeAttribute(name) { delete this.attributes[name]; if (name === 'src') this.src = ''; }
     play() { log.push('keeper.play'); if (options.refusePlay) return Promise.reject(new Error('NotAllowedError')); this.paused = false; return Promise.resolve(); }
-    pause() { log.push('keeper.pause'); this.paused = true; }
+    // As in a browser: the element is paused at once, and its pause event comes a task later.
+    pause() { log.push('keeper.pause'); if (this.paused) return; this.paused = true; queueMicrotask(() => this.listeners.pause?.()); }
     /** The system pauses the element (another app took the sound). */
     systemPause() { this.paused = true; this.listeners.pause?.(); }
   }
@@ -95,6 +96,25 @@ test('the system\'s buttons run the page\'s handlers; a pause by the system paus
   bg.actions({ play: () => { throw new Error('boom'); } });
   assert.doesNotThrow(() => handlers.play({ action: 'play' }));
   assert.equal(handlers.pause, undefined, 'an action left out is taken away');
+});
+
+test('the pause event of the page\'s own stop, arriving after the next play, does not pause the new music', async () => {
+  const { env, audios, mediaSession } = fakeEnv();
+  const bg = createBackgroundAudio(env);
+  const ran = [];
+  bg.actions({ pause: () => ran.push('pause') });
+  bg.playing();
+  for (const end of ['stopped', 'paused']) {
+    bg[end]();   // the keeper pauses; its event is still on its way
+    bg.playing(); // Stop then Play in one go: the next track
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(ran, [], `${end}: the late event is not a request to pause`);
+    assert.deepEqual([audios[0].paused, mediaSession.playbackState], [false, 'playing'], end);
+  }
+  // A pause that nothing follows is still the page's own.
+  bg.paused();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(ran, []);
 });
 
 test('metadata and position reach the session; an unknown length clears the position', () => {

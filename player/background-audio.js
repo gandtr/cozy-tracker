@@ -62,7 +62,9 @@ export function createBackgroundAudio(env = globalThis) {
       el.setAttribute?.('x-webkit-airplay', 'deny');
       el.src = keeperUrl;
       // The system paused it (another app took the sound, a call came in): the music pauses too.
-      el.addEventListener('pause', () => { if (wanted && !disposed) { wanted = false; setState('paused'); run('pause'); } });
+      // The event arrives a task after the pause, so one from the page's own paused() or stopped()
+      // can land after the next playing(): the element plays again by then, and it is ignored.
+      el.addEventListener('pause', () => { if (wanted && !disposed && el.paused) { wanted = false; setState('paused'); run('pause'); } });
       keeper = el;
     } catch { keeper = null; }
     return keeper;
