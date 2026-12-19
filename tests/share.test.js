@@ -9,7 +9,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  buildShare, writeShare, staleFiles, checkUrl, esc, cleanText, titleLayout, ShareError, CARD_WIDTH, CARD_HEIGHT, PLAYER_WIDTH, PLAYER_HEIGHT,
+  buildShare, COPY_SCRIPT, writeShare, staleFiles, checkUrl, esc, cleanText, titleLayout, ShareError, CARD_WIDTH, CARD_HEIGHT, PLAYER_WIDTH, PLAYER_HEIGHT,
 } from '../tools/share.js';
 import { showcaseTracks, trackShare, slugOf } from '../tools/share-site.js';
 import { encodePng, decodePng, pngSize, pngText, samePixels } from '../tools/png.js';
@@ -74,7 +74,10 @@ test('the page carries the Open Graph, X player, canonical and oEmbed tags, all 
 test('hostile titles and descriptions are escaped everywhere, and reach the player URL encoded', async () => {
   const title = '"><script>alert(1)</script>\'&';
   const built = await buildShare(MODULE, { url: URL_OK, title, description: '<img src=x onerror=alert(1)> & "q"' });
-  const html = file(built, 'index.html').toString();
+  const page = file(built, 'index.html').toString();
+  // The page's one script is the fixed copy script, whatever the song says.
+  assert.equal(page.split(`<script>${COPY_SCRIPT}</script>`).length, 2, 'the copy script, once, unchanged');
+  const html = page.replace(`<script>${COPY_SCRIPT}</script>`, '');
   assert.doesNotMatch(html, /<script/i);
   assert.doesNotMatch(html, /<img/i);
   assert.match(html, /<h1>&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;&#39;&amp;<\/h1>/);
@@ -90,6 +93,10 @@ test('hostile titles and descriptions are escaped everywhere, and reach the play
   assert.ok(box, 'the embed code box holds text only');
   assert.equal(unesc(box[1]), oembed.html);
   assert.equal(html.match(/<iframe/g).length, 1, 'the code in the box is not a second frame');
+  // The copy buttons are hidden until the script shows them, and the script runs as written.
+  assert.match(page, /<p class="copy" hidden><button type="button" data-copy="link">Copy link<\/button><button type="button" data-copy="embed">Copy embed code<\/button><\/p>/);
+  assert.doesNotThrow(() => new Function(COPY_SCRIPT.replace(/^\(\(\) => \{/, '').replace(/\}\)\(\);$/, '')), 'the script parses');
+  assert.doesNotMatch(COPY_SCRIPT, /<\/|`|\$\{/, 'nothing in it ends the script element or the template it is written in');
   // Control and bidi characters do not reach the page.
   assert.equal(cleanText('a\u202eb\u0007c', 50), 'a b c');
 });

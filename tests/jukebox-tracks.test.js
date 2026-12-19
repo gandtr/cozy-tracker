@@ -8,6 +8,7 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../listen/jukebox.js', import.meta.url), 'utf8')
   .replace(/import \{ ChiptuneJsPlayer \} from [^\n]+/, '')
+    .replace(/import \{ createBackgroundAudio \} from [^\n]+/, 'const createBackgroundAudio = () => globalThis.backgroundAudio?.() ?? null;')
   .replace('export function mountJukebox', 'function mountJukebox');
 
 function fakeNode() {
@@ -47,6 +48,7 @@ function mount(opts, files = {}, env = {}) {
     ChiptuneJsPlayer: Player, URL,
     window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } }, open: (url) => { opened.push(url); } },
     navigator: env.noClipboard ? {} : { clipboard: { writeText: async (text) => { copied.push(text); } } },
+    backgroundAudio: env.background, encodeURIComponent,
     document: { visibilityState: 'visible', getElementById: () => null, head: { appendChild() {} }, baseURI: env.baseURI ?? 'https://tracker.coze.org/listen/',
       createElement: (tag) => { const n = fakeNode(); n.tag = tag; made.push(n); return n; },
       addEventListener() {}, removeEventListener() {} },
@@ -147,4 +149,63 @@ test('a page\'s own tracks get "copy link" only when they name a share page; a c
   await button.listeners.click();
   assert.deepEqual(closed.opened, ['https://example.org/s/b/']);
   assert.equal(button.textContent, 'copy link');
+});
+
+test('"copy embed" copies the iframe a track\'s share page shows; own tracks only when they name a player', async () => {
+  const site = mount({ base: '../demos/' });
+  const buttons = site.made.filter((n) => n.className === 'jb-rowcopy embed');
+  assert.equal(buttons.length, 21);
+  assert.equal(buttons[1].attributes['aria-label'], 'copy the embed code of Cobalt Glider');
+  await buttons[1].listeners.click();
+  // Byte for byte what tools/share.js wrote into the track's oEmbed answer.
+  const oembed = JSON.parse(fs.readFileSync(new URL('../s/cobalt-glider/oembed.json', import.meta.url), 'utf8'));
+  assert.deepEqual(site.copied, [oembed.html]);
+  assert.equal(site.nodes.get('.jb-said').textContent, 'embed code copied: Cobalt Glider');
+  // A title with an ampersand is escaped once in the address and once more for the attribute.
+  await buttons[3].listeners.click();
+  assert.equal(site.copied[1], JSON.parse(fs.readFileSync(new URL('../s/brass-and-butter/oembed.json', import.meta.url), 'utf8')).html);
+
+  const tracks = [{ file: 'a.it', title: 'A "one"', embed: 'https://example.org/embed/?song=a' }, { file: 'b.it', title: 'B' }];
+  const own = mount({ base: 'music/', tracks });
+  const mine = own.made.filter((n) => n.className === 'jb-rowcopy embed');
+  assert.equal(mine.length, 1);
+  await mine[0].listeners.click();
+  assert.match(own.copied[0], /^<iframe src="https:\/\/example\.org\/embed\/\?song=a" title="Player: A &quot;one&quot;" width="480" height="480" /);
+});
+
+test('the jukebox tells the system what plays: metadata, state, position and the lock screen\'s buttons', async () => {
+  const calls = [];
+  const record = new Proxy({}, { get: (_t, name) => (...args) => { calls.push([name, ...args]); } });
+  const site = mount({ base: '../demos/' }, { '../demos/iron_lantern.it': new ArrayBuffer(4), '../demos/cobalt_glider.it': new ArrayBuffer(4) }, { background: () => record });
+  const actions = calls.find((c) => c[0] === 'actions')[1];
+  assert.deepEqual(Object.keys(actions).sort(), ['nexttrack', 'pause', 'play', 'previoustrack', 'stop']);
+  const playing = site.jukebox.playTrack(0);
+  // Before anything is awaited: the keeper has to start inside the click.
+  assert.deepEqual(calls.slice(1).map((c) => c[0]), ['playing', 'describe', 'position']);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2][1])), { title: 'Iron Lantern', artist: 'Claude Opus 5.5', album: 'Cozy Tracker',
+    artwork: [{ src: 'https://tracker.coze.org/assets/logo.png', sizes: '1024x1024', type: 'image/png' }] });
+  await playing;
+  assert.ok(calls.some((c) => c[0] === 'watch'), 'the context is watched once it exists');
+  // The lock screen's buttons drive the same transport as the page's.
+  calls.length = 0;
+  actions.pause();
+  assert.equal(site.jukebox.state, 'paused');
+  assert.equal(calls[0][0], 'paused');
+  actions.play();
+  assert.equal(site.jukebox.state, 'playing');
+  assert.equal(calls.find((c) => c[0] === 'playing')?.[0], 'playing');
+  calls.length = 0;
+  const next = actions.nexttrack();
+  await next;
+  assert.equal(site.jukebox.currentTrack.title, 'Cobalt Glider');
+  assert.equal(calls.find((c) => c[0] === 'describe')[1].title, 'Cobalt Glider');
+  calls.length = 0;
+  actions.stop();
+  assert.equal(site.jukebox.state, 'stopped');
+  assert.deepEqual(calls.map((c) => c[0]), ['stopped']);
+
+  // opts.background: false leaves the system alone.
+  const off = mount({ base: '../demos/', background: false }, { '../demos/iron_lantern.it': new ArrayBuffer(4) }, { background: () => { throw new Error('made anyway'); } });
+  await off.jukebox.playTrack(0);
+  assert.equal(off.jukebox.state, 'playing');
 });

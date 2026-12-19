@@ -9,7 +9,9 @@
  * Writes into --out (default build/share/<name>/):
  * - index.html: the page, with Open Graph and X (twitter:card=player) tags, a canonical link and
  *   an oEmbed discovery link; the embed player (embed/) in an iframe; links to the tracker and home;
- *   the iframe's code in a read-only box ("Embed this player"). The page has no script.
+ *   "Copy link" and "Copy embed code" buttons, and the iframe's code in a read-only box ("Embed
+ *   this player"). The page's one script is the same on every page (COPY_SCRIPT): it shows the
+ *   two buttons and copies; nothing of the song is written into it.
  * - oembed.json: the oEmbed answer (type rich, the iframe as html), static beside the page.
  * - card.png (1200×630): the song's waveform, rendered from the module with libopenmpt (cRSID for
  *   SID) in the Cozy palette, the title in a pixel font and the Cozy Tracker mark. --image uses
@@ -269,6 +271,12 @@ h1 { font: 700 clamp(26px, 5vw, 40px)/1.15 "Archivo", system-ui, sans-serif; let
 .frame { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; width: 100%; max-width: ${PLAYER_WIDTH}px; }
 .frame iframe { display: block; width: 100%; height: ${PLAYER_HEIGHT}px; border: 0; }
 .links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 18px 0 0; }
+.copy { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+.copy[hidden] { display: none; }
+.copy button { font: 600 14px/1 "IBM Plex Sans", system-ui, sans-serif; color: var(--text); background: var(--panel); border: 1px solid var(--dim);
+  border-radius: 8px; padding: 10px 14px; cursor: pointer; }
+.copy button:hover { border-color: var(--accent); color: var(--accent); }
+.copy button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .embed { margin: 18px 0 0; max-width: ${PLAYER_WIDTH}px; }
 .embed summary { cursor: pointer; color: var(--accent); width: fit-content; }
 .embed summary:focus-visible, .embed textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
@@ -279,6 +287,35 @@ footer { max-width: 760px; margin: 0 auto; padding: 0 20px 28px; color: var(--di
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }`;
+
+/**
+ * The share page's script, the same text on every page: it shows the two copy buttons (hidden
+ * without it) and makes them copy the page's address (its canonical link) or the embed code (the
+ * text of the box below). Where the clipboard is closed it opens the box and selects the code.
+ */
+export const COPY_SCRIPT = `(() => {
+  const box = document.querySelector('.embed textarea');
+  const write = async (text) => {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* the older way */ }
+    try {
+      const area = document.createElement('textarea');
+      area.value = text; area.setAttribute('readonly', ''); area.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+      document.body.appendChild(area); area.select();
+      const ok = document.execCommand('copy'); area.remove(); return Boolean(ok);
+    } catch { return false; }
+  };
+  for (const button of document.querySelectorAll('.copy button')) {
+    const label = button.textContent;
+    button.addEventListener('click', async () => {
+      const code = button.dataset.copy === 'embed';
+      const ok = await write(code ? box.value : document.querySelector('link[rel="canonical"]').href);
+      if (!ok && code) { box.closest('details').open = true; box.focus(); box.select(); }
+      button.textContent = ok ? 'Copied' : code ? 'Select and copy the code below' : 'Copy the address from the address bar';
+      setTimeout(() => { button.textContent = label; }, ok ? 1800 : 4000);
+    });
+  }
+  document.querySelector('.copy').hidden = false;
+})();`;
 
 /** index.html for the song. */
 export function pageHtml(s) {
@@ -310,6 +347,7 @@ ${head.join('\n')}
 <h1>${esc(s.title)}</h1>
 <p class="desc">${esc(s.description)}</p>
 <div class="frame">${iframeHtml(s)}</div>
+<p class="copy" hidden><button type="button" data-copy="link">Copy link</button><button type="button" data-copy="embed">Copy embed code</button></p>
 <p class="links"><a href="${esc(s.trackerUrl)}">Open in the tracker</a><a href="${esc(s.moduleUrl)}">Download the ${esc(s.format)} module</a><a href="${esc(s.homeUrl)}">What is Cozy Tracker?</a></p>
 <details class="embed"><summary>Embed this player</summary>
 <p>Paste this where your page should show the player. To post the song, share this page's address.</p>
@@ -317,6 +355,7 @@ ${head.join('\n')}
 </details>
 </main>
 <footer><p>The player fetches the song to show its pattern and loads the audio engine when you press Play. This page sets no cookies.</p></footer>
+<script>${COPY_SCRIPT}</script>
 </body>
 </html>
 `;
