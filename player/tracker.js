@@ -49,6 +49,7 @@ import { MAX_SONG_JSON_BYTES } from './read-bounded.js';
 import { report as sidReport } from '../tools/sid-compile.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from './volume-taper.js';
 import { NOTE_NAMES, NOTE_STOPS, OCTAVES, volDecimal, editKeyAction, stepOctave, noteEvent, parseCellField, cellWithField, instForChannel } from './cell-edit.js';
+import { channelColor } from './mcp-app/theme.js';
 
 const MIDDLE_C = 261.6256;
 // The note names, the keyboard piano, the volume and effect rules: player/cell-edit.js (shared with
@@ -62,8 +63,13 @@ const VU_HOLD_MS = 250; // levels older than this are not live (the worklet repo
 const SAMPLE_CONTROLS = ['instPath', 'instLoopLabel', 'instAdd', 'instFile'];
 const HOSTED_LIMITS = { maxPatterns: 128, maxChannels: 32, maxRows: 256 };
 const hue = (i) => (i * 47 + 190) % 360;
-const chColor = (i, l = 65, a = 1) => `hsla(${hue(i)}, 75%, ${l}%, ${a})`;
-const SEGCOLOR = (i, chIdx) => [chColor(chIdx), '#8b93a7', '#7ec699', '#e0a458'][i];
+const chColor = (i, l = 65, a = 1) => `hsla(${hue(i)}, 75%, ${l}%, ${a})`; // meters only
+// Text in the grid: the player panel's colours (player/mcp-app/view.css, theme.js). Channel colours
+// are the tracker's hues held to 7:1 on the grid's rows; the columns and row numbers are solid tokens.
+const chTextCache = [];
+const chText = (i) => (chTextCache[i] ??= channelColor(i, 'dark'));
+const GRID_TEXT = { inst: '#b7bfd0', vol: '#8fd6aa', fx: '#ecb267', empty: '#7a8298', rownum: '#a4adc0', rownumBeat: '#d3d8e3', note: '#b7bfd0' };
+const SEGCOLOR = (i, chIdx) => [chText(chIdx), GRID_TEXT.inst, GRID_TEXT.vol, GRID_TEXT.fx][i];
 const fmt = (s) => (s === undefined || isNaN(s)) ? '--:--' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const fileName = (title) => (title || 'song').replace(/\W+/g, '_');
 const isTiming = (ev) => 'ATBC'.includes(ev?.fx?.[0]?.toUpperCase() || '_'); // speed, tempo, jump, break
@@ -318,7 +324,7 @@ const tooLong = (seconds, limit, fitSeconds = 0) => new Error(`too long to keep 
   `saved, the song would be over the ${mib(limit)} MiB a song file can have` + (fitSeconds > 0 ? `; about ${fitSeconds} s of it would fit` : ''));
 
 const CSS = `
-.ct { --panel: #151821; --panel2: #1b1f2b; --text: #d7dae0; --dim: #6b7280; --accent: #4fc1ff; --edit: #e0a458;
+.ct { --panel: #151821; --panel2: #1b1f2b; --text: #e3e6ec; --dim: #a4adc0; --accent: #4fc1ff; --edit: #e0a458; --ctl-line: #6b7490;
   display: flex; flex-direction: column; gap: .6rem; min-height: 0; height: 100%; color: var(--text);
   font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace; overflow-y: auto; }
 /* The panels keep their height and the pattern view takes the rest, but never less than
@@ -327,47 +333,48 @@ const CSS = `
 .ct h1 { font-size: .95rem; letter-spacing: .12em; color: var(--accent); margin: 0; }
 .ct .panel { background: var(--panel); border-radius: 8px; padding: .5rem .75rem; }
 .ct .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
-.ct button { background: #232838; color: var(--text); border: 1px solid #333a4d;
+.ct button { background: #232838; color: var(--text); border: 1px solid var(--ctl-line);
   border-radius: 6px; padding: .3rem .8rem; font: inherit; cursor: pointer; }
 .ct button:hover { border-color: var(--accent); }
+.ct :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ct button.on { border-color: var(--edit); color: var(--edit); }
 .ct button:disabled { opacity: .4; cursor: default; }
-.ct input[type=text], .ct input[type=number], .ct select { background: #0a0c10; color: var(--text); border: 1px solid #333a4d;
+.ct input[type=text], .ct input[type=number], .ct select { background: #0a0c10; color: var(--text); border: 1px solid var(--ctl-line);
   border-radius: 6px; padding: .3rem .5rem; font: inherit; }
 .ct input[type=range] { accent-color: var(--accent); }
 .ct .slider { display: inline-flex; align-items: center; gap: .2rem; }
-.ct button.reset { padding: 0 .3rem; font-size: 11px; line-height: 1.4; }
-.ct label { color: var(--dim); font-size: 11px; }
+.ct button.reset { padding: 0 .3rem; font-size: 12px; line-height: 1.4; }
+.ct label { color: var(--dim); font-size: 12px; }
 .ct [hidden] { display: none !important; }
 .ct [data-ct=pos] { color: var(--accent); min-width: 15ch; }
-.ct [data-ct=editState] { color: var(--edit); font-size: 11px; }
+.ct [data-ct=editState] { color: var(--edit); font-size: 12px; }
 .ct [data-ct=order] { display: flex; gap: 3px; flex-wrap: wrap; }
 .ct .ord { min-width: 26px; text-align: center; padding: 2px 4px; border-radius: 4px;
-  background: var(--panel2); color: var(--dim); font-size: 11px; cursor: pointer; border: 1px solid transparent; }
+  background: var(--panel2); color: var(--dim); font-size: 12px; cursor: pointer; border: 1px solid transparent; }
 .ct .ord.cur { color: #fff; border-color: var(--accent); background: #1e3a52; }
 .ct .ord.sel { border-color: var(--edit); }
 .ct [data-ct=scope] { width: 100%; height: 48px; display: block; border-radius: 8px; background: var(--panel); }
 .ct [data-ct=patwrap] { flex: 1 1 0; min-height: ${LAYOUT.headH + GRID_MIN_ROWS * LAYOUT.rowH}px; position: relative; }
 .ct [data-ct=pat] { width: 100%; height: 100%; display: block; border-radius: 8px; background: var(--panel); outline: none; }
 .ct [data-ct=pat]:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
-.ct [data-ct=meta] { color: var(--dim); font-size: 11px; white-space: pre-wrap; max-height: 44px; overflow-y: auto; }
-.ct [data-ct=admission] { color: #f2b8b5; font-size: 11px; white-space: pre-wrap; max-height: 88px; overflow-y: auto;
+.ct [data-ct=meta] { color: var(--dim); font-size: 12px; white-space: pre-wrap; max-height: 44px; overflow-y: auto; }
+.ct [data-ct=admission] { color: #f2b8b5; font-size: 12px; white-space: pre-wrap; max-height: 88px; overflow-y: auto;
   border-left: 3px solid #e06c75; }
 .ct [data-ct=convert], .ct [data-ct=report] { border-left: 3px solid var(--edit); font-size: 12px; }
 .ct [data-ct=convert] { display: flex; gap: .4rem .6rem; align-items: center; flex-wrap: wrap; }
 .ct [data-ct=convertText] { flex: 1 1 40ch; }
 .ct [data-ct=report] { max-height: 30vh; overflow-y: auto; }
 .ct [data-ct=report]:focus-visible { box-shadow: 0 0 0 2px var(--accent); outline: none; }
-.ct [data-ct=reportList] { margin: .3rem 0 0; padding-left: 1.4rem; color: var(--dim); font-size: 11px; }
+.ct [data-ct=reportList] { margin: .3rem 0 0; padding-left: 1.4rem; color: var(--dim); font-size: 12px; }
 .ct [data-ct=instBar], .ct [data-ct=structBar], .ct [data-ct=sidBar], .ct [data-ct=keyHelp] { display: none; }
 .ct [data-ct=instBar].show, .ct [data-ct=structBar].show, .ct [data-ct=sidBar].show { display: flex; }
-.ct [data-ct=structBar] { padding: .35rem .6rem; gap: .45rem .8rem; font-size: 11px; }
+.ct [data-ct=structBar] { padding: .35rem .6rem; gap: .45rem .8rem; font-size: 12px; }
 .ct [data-ct=structBar] .grp { display: inline-flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
-.ct [data-ct=structBar] button { padding: .18rem .45rem; font-size: 11px; }
+.ct [data-ct=structBar] button { padding: .18rem .45rem; font-size: 12px; }
 .ct [data-ct=structBar] input[type=text], .ct [data-ct=structBar] input[type=number], .ct [data-ct=structBar] select {
-  padding: .16rem .35rem; font-size: 11px; }
-.ct [data-ct=keyHelp].show { display: block; color: var(--dim); font-size: 11px; }
-.ct [data-ct=sidStats] { color: var(--dim); font-size: 11px; }
+  padding: .16rem .35rem; font-size: 12px; }
+.ct [data-ct=keyHelp].show { display: block; color: var(--dim); font-size: 12px; }
+.ct [data-ct=sidStats] { color: var(--dim); font-size: 12px; }
 .ct [data-ct=toolbar] { display: contents; }
 `;
 
@@ -406,7 +413,7 @@ const TEMPLATE = `<style>${CSS}</style>
   <input type="text" data-ct="instPath" aria-label="sample path" placeholder="samples/….wav" style="flex:1; min-width:160px">
   <label data-ct="instLoopLabel"><input type="checkbox" data-ct="instLoop" checked> single-cycle loop</label>
   <button data-ct="instAdd">+ add</button>
-  <input type="file" data-ct="instFile" aria-label="add wav instrument" accept=".wav" style="font-size:11px; max-width:160px">
+  <input type="file" data-ct="instFile" aria-label="add wav instrument" accept=".wav" style="font-size:12px; max-width:160px">
   <button data-ct="instDel">✕ remove</button>
   <span style="flex:1"></span>
   <button data-ct="dlJson">⬇ json</button>
@@ -706,7 +713,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       const y = centerY + (r - dispRow) * rowH;
       if (r % 16 === 0) { ctx.fillStyle = 'rgba(255,255,255,.05)'; ctx.fillRect(0, y - rowH / 2, w, rowH); }
       else if (r % 4 === 0) { ctx.fillStyle = 'rgba(255,255,255,.02)'; ctx.fillRect(0, y - rowH / 2, w, rowH); }
-      ctx.fillStyle = r % 4 === 0 ? '#9aa3b5' : '#525a6b';
+      ctx.fillStyle = r % 4 === 0 ? GRID_TEXT.rownumBeat : GRID_TEXT.rownum;
       ctx.textAlign = 'right';
       ctx.fillText(String(r).padStart(2, '0'), rowNumW - 6, y);
       ctx.textAlign = 'left';
@@ -715,7 +722,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
         const x = rowNumW + (ch - first) * chW + 6;
         const cell = row[ch] || '';
         const empty = !cell.trim() || /^[.\s]+$/.test(cell);
-        if (empty) { ctx.fillStyle = 'rgba(120,130,150,.18)'; ctx.fillText('···', x, y); continue; }
+        if (empty) { ctx.fillStyle = GRID_TEXT.empty; ctx.fillText('···', x, y); continue; }
         let dx = 0;
         for (let seg = 0; seg < SEG.length; seg++) {
           const part = seg === 2 ? volDecimal(cell.slice(SEG[seg][0], SEG[seg][1])) : cell.slice(SEG[seg][0], SEG[seg][1]);
@@ -757,7 +764,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     if (!grid || !grid.patterns || !grid.patterns.length) {
       // A module only the worklet reads (MOD, XM, S3M): say where its patterns are, not a blank area.
       if (binary && !binary.sid) {
-        ctx.fillStyle = '#9aa3b5'; ctx.font = '13px ui-monospace, Menlo, monospace';
+        ctx.fillStyle = GRID_TEXT.note; ctx.font = '13px ui-monospace, Menlo, monospace';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText('press ▶ to see the patterns', w / 2, h / 2);
       }
@@ -778,15 +785,11 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
 
     drawRows(ctx, grid.patterns[patIdx], w, h, chW, first, visible, nCh); // the header covers rows above it
 
-    // playhead band
+    // playhead band: one flat row, as in the player panel
     const phY = centerY;
-    const grad = ctx.createLinearGradient(0, phY - rowH, 0, phY + rowH);
     const col = editMode && !playing() ? '224,164,88' : '79,193,255';
-    grad.addColorStop(0, `rgba(${col},0)`);
-    grad.addColorStop(0.5, `rgba(${col},.14)`);
-    grad.addColorStop(1, `rgba(${col},0)`);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, phY - rowH, w, rowH * 2);
+    ctx.fillStyle = `rgba(${col},.16)`;
+    ctx.fillRect(0, phY - rowH / 2, w, rowH);
     ctx.fillStyle = `rgba(${col},.9)`;
     ctx.fillRect(0, phY - rowH / 2, 3, rowH);
     ctx.fillRect(w - 3, phY - rowH / 2, 3, rowH);
@@ -817,20 +820,21 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
       ctx.fillStyle = 'rgba(255,255,255,.07)';
       ctx.fillRect(x, headH - 10, chW - 14, 5);
       ctx.fillStyle = chColor(c, 60, chMuted ? 0.25 : 0.95);
-      ctx.shadowColor = chColor(c, 60, .9); ctx.shadowBlur = chMuted ? 0 : vuDisp[c] * 10;
       ctx.fillRect(x, headH - 10, (chW - 14) * vuDisp[c], 5);
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = editMode && c === cursor.ch ? '#e0a458' : chColor(c, 72, chMuted ? 0.35 : 1);
+      ctx.fillStyle = editMode && c === cursor.ch ? '#e0a458' : chText(c);
+      ctx.globalAlpha = chMuted ? 0.5 : 1;
       ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-      ctx.font = `bold 11px ui-monospace, Menlo, monospace`;
-      ctx.fillText((grid.channels[c] || `ch ${c}`).slice(0, Math.floor((chW - 40) / 7)), x, headH - 16);
+      ctx.font = `bold 12px ui-monospace, Menlo, monospace`;
+      ctx.fillText((grid.channels[c] || `ch ${c}`).slice(0, Math.floor((chW - 48) / 7.2)), x, headH - 16);
+      ctx.globalAlpha = 1;
       // M / S buttons
       for (const [i, [label, on, color]] of [['M', chMute[c], '#e05a5a'], ['S', chSolo === c, '#e0c058']].entries()) {
         const bx = x + chW - 44 + i * 16;
-        ctx.fillStyle = on ? color : 'rgba(255,255,255,.08)';
+        ctx.fillStyle = on ? color : '#1b1f2b';
         ctx.fillRect(bx, 5, 13, 13);
-        ctx.fillStyle = on ? '#0d0f14' : 'rgba(255,255,255,.45)';
-        ctx.font = `bold 9px ui-monospace, Menlo, monospace`;
+        if (!on) { ctx.strokeStyle = '#6b7490'; ctx.lineWidth = 1; ctx.strokeRect(bx + .5, 5.5, 12, 12); }
+        ctx.fillStyle = on ? '#0d0f14' : '#b7bfd0';
+        ctx.font = `bold 10px ui-monospace, Menlo, monospace`;
         ctx.fillText(label, bx + 3.5, 15);
       }
     }
@@ -853,9 +857,7 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     const analyser = player?.analyser;
     if (!analyser) return;
     analyser.getFloatTimeDomainData(scopeData);
-    const grad = ctx.createLinearGradient(0, 0, w, 0);
-    grad.addColorStop(0, '#4fc1ff'); grad.addColorStop(0.5, '#7ee787'); grad.addColorStop(1, '#e0a458');
-    ctx.strokeStyle = grad;
+    ctx.strokeStyle = '#4fc1ff';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     const step = scopeData.length / w;
