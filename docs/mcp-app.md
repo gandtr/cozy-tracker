@@ -118,6 +118,18 @@ through the libopenmpt AudioWorklet and WebAssembly, and all of its diagnostics 
 was of the earlier player, before mute, solo and editing; the editing, the save and the
 model-context update have been checked in the local test host only.
 
+On 2026-12-19 the maintainer ran the current player on Linux in two apps:
+
+- **The Claude desktop app** (19.28495, Anthropic's Linux build), in a Code session with the
+  server started by the Claude Code plugin. The panel rendered inline and played two songs.
+- **The ChatGPT desktop app** (26.1212, a repackaged build of OpenAI's binary), in Codex with the
+  server started from a `.codex/config.toml` entry ([plugin.md](plugin.md#codex)). The panel
+  rendered inline and played through libopenmpt. The grid followed playback, and mute and solo
+  worked.
+
+In both apps the panel showed a generator song as read-only, as it should. Editing and saving
+were not tried in either app.
+
 Claude's documentation ([Get started with MCP Apps](https://claude.com/docs/connectors/building/mcp-apps/getting-started))
 says MCP Apps render in Claude Desktop for local servers. Interactive connectors also work in
 claude.ai on the web and in the mobile apps

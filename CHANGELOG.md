@@ -58,8 +58,8 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 - The repository is a plugin for AI assistants: `.claude-plugin/plugin.json` (the MCP server,
   started from the plugin's own copy with the project as its workspace), a `cozy-audio`
   marketplace in `.claude-plugin/marketplace.json`, the skill `skills/cozy-tracker/SKILL.md`,
-  and `.codex-plugin/plugin.json` for Codex (the skill; the server is added to each project's
-  `.codex/config.toml`). See [docs/plugin.md](docs/plugin.md) and
+  and `.codex-plugin/plugin.json` for Codex (the skill; the server is one entry in Codex's
+  `config.toml`). See [docs/plugin.md](docs/plugin.md) and
   [docs/plugin-submission.md](docs/plugin-submission.md). The site has a privacy page,
   `privacy/index.html`.
 - `cozy-mcp` (`tools/mcp-server.js`): a Model Context Protocol server over stdio, with no
@@ -116,6 +116,12 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Changed
 
+- **The Codex setup is one entry for every project**, in Codex's own `config.toml` (`codex mcp add`), with no `--root`:
+  the Codex CLI and the Codex in the ChatGPT desktop app start the server in the session's folder,
+  which it serves. An entry in a project's `.codex/config.toml` may still pin that project. The
+  plugin docs also note that Claude Code's server keeps the folder it started in when a session
+  moves, give Claude Desktop's configuration folder on Linux, and record the player panel running
+  in both desktop apps on Linux. See [docs/plugin.md](docs/plugin.md#codex).
 - **Default outputs go under `./build/` of the directory you run a command in**, not under the
   package's own directory (`json2it`, `json2mod`, `json2midi`, `json2sid`, `render`,
   `sound-library --audition`, `hosted-build-cli`). A song's relative `file` samples resolve
