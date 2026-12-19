@@ -15,6 +15,9 @@
 const NOTES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
 const EMPTY = '... .. .. ...';
 const MAX_ROWS = 1024, MAX_CHANNELS = 64;
+// Packed pattern bytes read at most, summed over the patterns (many pointers may share one
+// block): past it there is no preview. tools/it2json-core.js holds an import to the same count.
+const MAX_PACKED = 1 << 22;
 const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
 
 // The volume column byte as libopenmpt shows it: a letter and two hex digits.
@@ -75,8 +78,8 @@ export const isIt = (bytes) => bytes?.length >= 0xC0 && bytes[0] === 0x49 && byt
 
 /**
  * The grid of an IT module: { title, channels: string[], patterns: [{ name, rows }], orders:
- * [{ name, pat }] }, or null when the bytes are not an IT module or its tables do not fit in
- * the file. `rows` is unpacked on first read. Channels: as many as the patterns use (packed
+ * [{ name, pat }] }, or null when the bytes are not an IT module, its tables do not fit in
+ * the file, or its patterns hold more packed data than MAX_PACKED. `rows` is unpacked on first read. Channels: as many as the patterns use (packed
  * data is scanned for the highest channel, as libopenmpt does) or the file names, at least one.
  */
 export function gridFromIt(input) {
@@ -100,7 +103,9 @@ export function gridFromIt(input) {
   for (let i = 0; i < patNum; i++, off += 4) patPtr.push(u32(off));
 
   // Between the tables and the first data block: edit history, MIDI macros, then named chunks.
-  const firstData = Math.min(bytes.length, ...[...pointers, ...patPtr].filter((p) => p > 0));
+  let firstData = bytes.length;
+  for (const p of pointers) if (p > 0 && p < firstData) firstData = p;
+  for (const p of patPtr) if (p > 0 && p < firstData) firstData = p;
   if (special & 0x02 && off + 2 <= firstData) {
     const n = u16(off);
     if (off + 2 + 8 * n <= firstData && !/^(PNAM|CNAM)$/.test(str(off, 4))) off += 2 + 8 * n;
@@ -122,6 +127,10 @@ export function gridFromIt(input) {
     if (rows < 1 || rows > MAX_ROWS) return { rows: 64, data: null };
     return { rows, data: bytes.subarray(p + 8, Math.min(bytes.length, p + 8 + len)) };
   });
+
+  let total = 0;
+  for (const p of packed) total += p.data ? p.data.length : 0;
+  if (total > MAX_PACKED) return null;
 
   // The channel count: the highest channel any pattern's packed data names.
   let count = 1;
