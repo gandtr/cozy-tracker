@@ -389,7 +389,8 @@ MIDI cannot carry.
   Keys: `z s x d c v g b h n j m` = C..B, `q 2 w 3 e …` = octave up, `a` = note off (`==`),
   `1` = note cut (`^^`), Delete = remove, arrows/PgUp/PgDn = cursor, `[ ]` = octave.
 - `listen/` is the jukebox (`listen/jukebox.js`: playlist, transport, wave/bars/rings
-  visualizers), embedded on the landing page too.
+  visualizers), embedded on the landing page too. It plays modules and `.sid` tunes; a SID track's
+  `seconds` is where it moves on to the next.
 - `player/cozy-score.js` (CozyScore) is for a soundtrack of separate modules: it cues the next
   module on the playing one's bar line and crossfades.
 - `embed/` is a small player for one song in an iframe (`embed/?song=<url>`), and `cozy-share`
@@ -410,9 +411,10 @@ bounded build from the command line.
 
 ## Demos
 
-`demos/` holds 34 prebuilt modules and four adaptive manifests, among them the 21 modules the
-landing page and the jukebox play. Each was written as song JSON by a model (for those 21 the
-pages credit which one, and when) and compiled with `json2it`. Their samples are synthesized,
+`demos/` holds 34 prebuilt modules and four adaptive manifests, plus two C64 SID tunes with their song JSON, among them
+the 23 tracks the landing page and the jukebox play. Each was written as song JSON by a model (for
+those 23 the pages credit which one, and when) and compiled with `json2it` (`json2sid` for the SID
+tunes). Their samples are synthesized,
 plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tracker: `player/?song=../demos/night_bus.it`.
 
 ## Layout

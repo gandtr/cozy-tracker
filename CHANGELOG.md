@@ -10,6 +10,11 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- The jukebox plays C64 SID tunes: a `.sid` track goes through the SID engine (cRSID), which is
+  fetched when the first one is chosen. A track's `seconds` is how long the jukebox plays a SID
+  tune before it moves on. The showcase has two, Crystal Courier and Hedgerow Reel
+  (`demos/*.sid`, with the song JSON each was built from), with share pages that play the song
+  JSON and show its patterns.
 - An embed player for posted links: `embed/?song=<url>` (on the site,
   <https://tracker.coze.org/embed/>) plays one module (`.it`, `.mod`, `.xm`, `.s3m`, `.sid`) or song
   JSON in an iframe, with Play/Stop, seek, volume, a level meter and a link to the full tracker; in

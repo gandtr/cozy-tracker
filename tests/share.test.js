@@ -14,6 +14,8 @@ import {
 import { showcaseTracks, trackShare, slugOf } from '../tools/share-site.js';
 import { encodePng, decodePng, pngSize, pngText, samePixels } from '../tools/png.js';
 import { drawable, drawText, textWidth } from '../tools/pixel-font.js';
+import { compileSong } from '../tools/listen-core.js';
+import { estimateSeconds } from '../player/compile.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const SHARE = path.join(ROOT, 'tools/share.js');
@@ -279,7 +281,24 @@ test('the sitemap lists every share page, and the jukebox links the same pages',
   const sitemap = fs.readFileSync(path.join(ROOT, 'sitemap.xml'), 'utf8');
   for (const t of showcaseTracks()) assert.match(sitemap, new RegExp(`<loc>https://tracker\\.coze\\.org/s/${slugOf(t.file)}/</loc>`));
   const jukebox = fs.readFileSync(path.join(ROOT, 'listen/jukebox.js'), 'utf8');
-  assert.match(jukebox, /replace\(\/\\\.it\$\/i, ''\)\.replace\(\/_\/g, '-'\)/, 'the jukebox derives the slug as slugOf does');
+  assert.match(jukebox, /replace\(\/\\\.\(\?:it\|sid\)\$\/i, ''\)\.replace\(\/_\/g, '-'\)/, 'the jukebox derives the slug as slugOf does');
+});
+
+test('the showcase\'s SID tunes: each .sid is its song JSON compiled, its seconds one pass, and its page plays the song', async () => {
+  const tunes = showcaseTracks().filter((t) => /\.sid$/.test(t.file));
+  assert.deepEqual(tunes.map((t) => [t.file, t.song]), [['crystal_courier.sid', 'crystal_courier.json'], ['hedgerow_reel.sid', 'hedgerow_reel.json']]);
+  for (const t of tunes) {
+    const song = JSON.parse(fs.readFileSync(path.join(ROOT, 'demos', t.song), 'utf8'));
+    const built = compileSong(song);
+    assert.equal(built.kind, 'sid');
+    assert.ok(Buffer.from(built.bytes).equals(fs.readFileSync(path.join(ROOT, 'demos', t.file))), `run node tools/json2sid.js demos/${t.song} demos/${t.file}`);
+    // A SID tune has no end: the jukebox moves on after one pass.
+    assert.equal(t.seconds, Math.round(estimateSeconds(song) * 100) / 100);
+    // The page plays the song JSON (the player compiles it and shows its patterns), not the .sid.
+    const page = fs.readFileSync(path.join(ROOT, 's', slugOf(t.file), 'index.html'), 'utf8');
+    assert.ok(page.includes(`embed/?song=${encodeURIComponent(`https://tracker.coze.org/demos/${t.song}`)}&amp;title=`), 'the player is given the song JSON');
+    assert.match(metaOf(page)['og:description'], /^C64 SID · /);
+  }
 });
 
 test('the share pages are not part of the npm package', () => {
