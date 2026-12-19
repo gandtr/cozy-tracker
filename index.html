@@ -3,22 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cozy Tracker — soundtrack as code</title>
-<meta name="description" content="Soundtrack as code in your repo: adaptive game music written as JSON, compiled to tracker modules that react to your game, in kilobytes, not megabytes.">
+<title>Cozy Tracker: soundtrack as code</title>
+<meta name="description" content="Adaptive game music kept in your repository as JSON and compiled to Impulse Tracker modules. Web and Godot runtimes mute layers and change sections while the game runs. Also a plugin for Claude and Codex.">
 <link rel="canonical" href="https://tracker.coze.org/">
 <link rel="icon" href="assets/logo.png">
 <meta property="og:site_name" content="Cozy Tracker">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://tracker.coze.org/">
-<meta property="og:title" content="Cozy Tracker — soundtrack as code">
-<meta property="og:description" content="Soundtrack as code in your repo: adaptive game music as JSON, compiled to tracker modules that react to your game.">
+<meta property="og:title" content="Cozy Tracker: soundtrack as code">
+<meta property="og:description" content="Adaptive game music kept in your repository as JSON and compiled to Impulse Tracker modules, with web and Godot runtimes and a plugin for Claude and Codex.">
 <meta property="og:image" content="https://tracker.coze.org/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Cozy Tracker — Soundtrack as code. tracker.coze.org">
+<meta property="og:image:alt" content="Cozy Tracker. Soundtrack as code. tracker.coze.org">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Cozy Tracker — soundtrack as code">
-<meta name="twitter:description" content="Soundtrack as code in your repo: adaptive game music as JSON, compiled to tracker modules that react to your game.">
+<meta name="twitter:title" content="Cozy Tracker: soundtrack as code">
+<meta name="twitter:description" content="Adaptive game music kept in your repository as JSON and compiled to Impulse Tracker modules, with web and Godot runtimes and a plugin for Claude and Codex.">
 <meta name="twitter:image" content="https://tracker.coze.org/assets/og.png">
 <script type="application/ld+json">
 {
@@ -62,13 +62,16 @@
     --line:#242938;
     --line-bar:#232833;
     --text:#eef0f6;
-    --dim:#8a93aa;
-    --muted:#7a839b; /* text only: at least 4.5:1 on every surface it is used on (tests/pages-a11y.test.js) */
+    --dim:#b7bfd0;   /* body copy: 7:1 or more on every surface (tests/pages-a11y.test.js) */
+    --muted:#a4adc0; /* labels, text only: 7:1 or more on every surface it is used on */
     --cyan:#4fc1ff;
-    --magenta:#ff5ac0;
+    --cyan-hover:#7dd1ff;
+    --magenta:#ff6cc7;
     --gold:#e0a458;
     --green:#7ee787;
-    --grad:linear-gradient(92deg,#4fc1ff 0%,#cf64e0 48%,#f2ab5e 100%);
+    --ink:#0b0d12;   /* text on a solid accent fill */
+    --ctl-line:#6b7490;       /* control boundaries: 3:1 or more on the page and panel surfaces */
+    --ctl-line-hover:#8f9ab3;
     --font-display:"Archivo",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
     --font-sans:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
     --font-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
@@ -79,13 +82,14 @@
     margin:0;
     background:var(--bg);
     color:var(--text);
-    font:400 15px/1.65 var(--font-sans);
+    font:400 16px/1.65 var(--font-sans);
     -webkit-font-smoothing:antialiased;
     overflow-x:hidden;
   }
   code, pre, .mono { font-family:var(--font-mono); }
   a { color:var(--cyan); text-decoration:none; }
   a:hover { text-decoration:none; }
+  :focus-visible { outline:2px solid var(--cyan); outline-offset:2px; border-radius:3px; }
   .wrap { max-width:1248px; margin:0 auto; padding:0 24px; }
 
   /* ---------- 48px Cozy Audio Family Switcher Bar ---------- */
@@ -110,7 +114,7 @@
   .fam-label {
     display:flex;
     align-items:center;
-    font:600 10.5px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     letter-spacing:.15em;
     color:var(--muted);
     text-transform:uppercase;
@@ -142,7 +146,7 @@
     position:absolute;
     left:0; right:0; bottom:0;
     height:2px;
-    background:var(--grad);
+    background:var(--cyan);
   }
   .fam-tab img, .fam-tab svg.fam-ic {
     width:20px; height:20px;
@@ -152,13 +156,13 @@
   }
   .fam-tab .ft-txt { display:flex; flex-direction:column; gap:1px; line-height:1.1; }
   .fam-tab .ft-name { font:600 12px/1.15 var(--font-sans); color:inherit; }
-  .fam-tab .ft-sub { font:400 10px/1.1 var(--font-mono); color:var(--muted); }
+  .fam-tab .ft-sub { font:400 12px/1.1 var(--font-mono); color:var(--muted); }
   .fam-tab.on .ft-sub { color:var(--dim); }
   .fam-tagline {
     margin-left:auto;
     display:flex;
     align-items:center;
-    font:400 11px/1 var(--font-mono);
+    font:400 12px/1 var(--font-mono);
     color:var(--muted);
     white-space:nowrap;
   }
@@ -199,7 +203,7 @@
     margin-left:8px;
   }
   .pnav-links a {
-    font:500 13.5px/1 var(--font-sans);
+    font:500 14px/1 var(--font-sans);
     color:var(--dim);
     transition:color .15s;
   }
@@ -219,36 +223,29 @@
     gap:8px;
     padding:9px 16px;
     border-radius:8px;
-    font:600 13.5px/1 var(--font-sans);
-    border:1px solid var(--line);
+    font:600 14px/1 var(--font-sans);
+    border:1px solid var(--ctl-line);
     color:var(--text);
     background:var(--panel);
     cursor:pointer;
-    transition:border-color .15s, background .15s, transform .12s, box-shadow .15s;
+    transition:border-color .15s, background .15s;
     white-space:nowrap;
   }
-  .btn:hover { border-color:#3a435a; background:var(--panel2); }
+  .btn:hover { border-color:var(--ctl-line-hover); background:var(--panel2); }
   .btn:disabled { opacity:.55; cursor:default; }
   .btn.primary {
-    background:var(--grad);
-    color:#0b0d12;
-    border:1px solid transparent;
+    background:var(--cyan);
+    color:var(--ink);
+    border:1px solid var(--cyan);
     font-weight:700;
-    box-shadow:0 6px 24px rgba(207,100,224,.18);
   }
-  .btn.primary:hover {
-    filter:brightness(1.06);
-    box-shadow:0 8px 28px rgba(79,193,255,.22);
-  }
-  .btn.lg { padding:12px 20px; font-size:14px; border-radius:9px; }
+  .btn.primary:hover { background:var(--cyan-hover); border-color:var(--cyan-hover); }
+  .btn.lg { padding:12px 20px; font-size:15px; border-radius:9px; }
 
   /* ---------- Hero ---------- */
   .hero {
     position:relative;
     padding:64px 0 56px;
-    background:
-      radial-gradient(640px 360px at 14% 0%, rgba(79,193,255,.07), transparent 72%),
-      radial-gradient(560px 340px at 84% 12%, rgba(255,90,192,.06), transparent 72%);
   }
   .hero-grid {
     display:grid;
@@ -257,7 +254,7 @@
     align-items:center;
   }
   .eyebrow {
-    font:600 11px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     letter-spacing:.14em;
     text-transform:uppercase;
     color:var(--cyan);
@@ -268,10 +265,7 @@
     margin:0 0 22px;
     font:800 clamp(3.15rem, 5.4vw, 4.75rem)/.96 var(--font-display);
     letter-spacing:-.035em;
-    background:linear-gradient(96deg, #4fc1ff 0%, #c864e6 46%, #ff5ac0 68%, #f4b266 100%);
-    -webkit-background-clip:text;
-    background-clip:text;
-    color:transparent;
+    color:var(--text);
   }
   .hero-tagline {
     margin:0 0 16px;
@@ -281,14 +275,14 @@
   }
   .hero-sub {
     margin:0 0 28px;
-    font:400 15px/1.65 var(--font-sans);
+    font:400 17px/1.65 var(--font-sans);
     color:var(--dim);
-    max-width:48ch;
+    max-width:62ch;
   }
   .hero-cta { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
   .hero-foot {
     margin:18px 0 0;
-    font:400 11.5px/1.5 var(--font-mono);
+    font:400 13px/1.5 var(--font-mono);
     color:var(--muted);
   }
 
@@ -315,10 +309,7 @@
     flex-shrink:0;
     transition:background .2s, box-shadow .2s;
   }
-  .hero-card.live .hc-dot {
-    background:var(--magenta);
-    box-shadow:0 0 10px rgba(255,90,192,.85);
-  }
+  .hero-card.live .hc-dot { background:var(--magenta); }
   .hc-file {
     font:600 12px/1 var(--font-mono);
     color:var(--text);
@@ -328,7 +319,7 @@
   }
   .hc-status {
     margin-left:auto;
-    font:400 11px/1 var(--font-mono);
+    font:400 12px/1 var(--font-mono);
     color:var(--dim);
     white-space:nowrap;
   }
@@ -338,20 +329,16 @@
     gap:5px;
     padding:5px 10px;
     border-radius:6px;
-    border:1px solid #2c3347;
+    border:1px solid var(--ctl-line);
     background:#181c27;
     color:var(--text);
-    font:600 11px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     cursor:pointer;
     transition:border-color .15s, background .15s, color .15s;
     flex-shrink:0;
   }
   .hc-play:hover { border-color:var(--cyan); color:var(--cyan); }
-  .hero-card.live .hc-play {
-    border-color:rgba(255,90,192,.55);
-    color:var(--magenta);
-    background:rgba(255,90,192,.09);
-  }
+  .hero-card.live .hc-play { border-color:var(--magenta); color:var(--magenta); }
   .hc-vu-wrap {
     padding:18px 18px 14px;
     border-bottom:1px solid #1d2230;
@@ -367,7 +354,7 @@
     gap:5px;
     margin-top:8px;
     text-align:center;
-    font:500 10px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
     color:var(--muted);
   }
   .hc-layer-strip {
@@ -380,7 +367,7 @@
     text-align:center;
     padding-top:5px;
     border-top:1.5px solid var(--lcolor, var(--cyan));
-    font:500 10.5px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
     color:var(--dim);
     transition:opacity .2s, color .2s;
   }
@@ -390,7 +377,7 @@
     border-bottom:1px solid #1d2230;
   }
   .hc-micro {
-    font:600 9.5px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     letter-spacing:.14em;
     text-transform:uppercase;
     color:var(--muted);
@@ -404,7 +391,7 @@
   .hc-foot {
     padding:11px 16px;
     background:#0d1016;
-    font:400 11px/1.3 var(--font-mono);
+    font:400 12px/1.3 var(--font-mono);
     color:var(--dim);
     display:flex;
     align-items:center;
@@ -438,7 +425,7 @@
     margin-bottom:7px;
   }
   .metric .m-lbl {
-    font:400 11.5px/1.45 var(--font-mono);
+    font:400 13px/1.45 var(--font-mono);
     color:var(--muted);
   }
 
@@ -461,13 +448,13 @@
     background:var(--tick, var(--cyan));
   }
   .sec-kicker {
-    font:600 11px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     letter-spacing:.15em;
     text-transform:uppercase;
     color:var(--dim);
   }
   .sec-count {
-    font:500 11px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
     letter-spacing:.08em;
     color:var(--muted);
   }
@@ -477,15 +464,104 @@
     letter-spacing:-.025em;
     color:var(--text);
   }
-  h2.sec-h .accent { color:var(--magenta); }
   .lead {
     margin:0 0 24px;
-    font:400 15.5px/1.68 var(--font-sans);
+    font:400 17px/1.65 var(--font-sans);
     color:var(--dim);
-    max-width:60ch;
+    max-width:65ch;
   }
+  .lead a, .prose a { text-decoration:underline; text-underline-offset:3px; }
 
-  /* ---------- 02 / 06 Why It Exists ---------- */
+  /* ---------- 02 / 07 Plugin for Claude and Codex ---------- */
+  .plug-grid {
+    display:grid;
+    grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
+    gap:48px;
+    align-items:start;
+  }
+  .prose p, .prose li {
+    font:400 17px/1.65 var(--font-sans);
+    color:var(--dim);
+    max-width:65ch;
+  }
+  .prose p { margin:0 0 18px; }
+  .prose ul { margin:0 0 22px; padding-left:22px; }
+  .prose li { margin:0 0 10px; }
+  .prose li::marker { color:var(--muted); }
+  .prose code, .install code, .install-req code { font-size:.88em; color:var(--text); }
+  .plug-rule {
+    margin:0 0 18px;
+    padding:14px 18px;
+    background:var(--panel);
+    border:1px solid var(--line);
+    border-left:3px solid var(--gold);
+    border-radius:8px;
+    font:400 16px/1.6 var(--font-sans);
+    color:var(--text);
+    max-width:65ch;
+  }
+  .demo-video { margin:0; min-width:0; }
+  .demo-video video {
+    display:block;
+    width:100%;
+    height:auto;
+    aspect-ratio:1104 / 900;
+    background:#0f1219;
+    border:1px solid var(--line);
+    border-radius:12px;
+  }
+  .demo-video figcaption {
+    margin-top:12px;
+    font:400 15px/1.6 var(--font-sans);
+    color:var(--dim);
+    max-width:65ch;
+  }
+  .install-h {
+    margin:52px 0 8px;
+    font:700 22px/1.25 var(--font-display);
+    color:var(--text);
+  }
+  .install-req { margin:0 0 22px; }
+  .install {
+    display:grid;
+    grid-template-columns:repeat(2, minmax(0, 1fr));
+    grid-template-rows:auto 1fr; /* the tall Codex card's extra height goes to the second row */
+    gap:16px;
+    align-items:start;
+  }
+  .install-card {
+    min-width:0;
+    background:var(--panel);
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:22px 24px;
+  }
+  .install-card.tall { grid-row:span 2; }
+  .install-card h4 {
+    margin:0 0 8px;
+    font:700 18px/1.25 var(--font-display);
+    color:var(--text);
+  }
+  .install-card p {
+    margin:0 0 12px;
+    font:400 16px/1.6 var(--font-sans);
+    color:var(--dim);
+  }
+  .install-card p:last-child { margin-bottom:0; }
+  .install-card a { text-decoration:underline; text-underline-offset:3px; }
+  /* Commands wrap instead of scrolling; each one hangs, so a wrapped line reads as one command. */
+  pre.cmd {
+    margin:0 0 14px;
+    padding:12px 14px;
+    border:1px solid var(--line);
+    border-radius:8px;
+    font-size:13.5px;
+    white-space:pre-wrap;
+    overflow-wrap:anywhere;
+  }
+  pre.cmd > span { display:block; padding-left:2ch; text-indent:-2ch; }
+
+  /* ---------- 03 / 07 How It Works ---------- */
   .why-grid {
     display:grid;
     grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
@@ -494,8 +570,9 @@
   }
   .why-copy p {
     margin:0 0 18px;
-    font:400 15.5px/1.72 var(--font-sans);
+    font:400 17px/1.65 var(--font-sans);
     color:var(--dim);
+    max-width:65ch;
   }
   .why-copy p:last-child { margin-bottom:0; }
   .why-copy em { color:var(--text); font-style:italic; }
@@ -510,42 +587,36 @@
     gap:16px;
   }
   .cmp-row .cmp-lbl {
-    font:500 11px/1 var(--font-mono);
-    color:var(--muted);
-    margin-bottom:7px;
+    font:500 13px/1.3 var(--font-mono);
+    color:var(--text);
+    margin-bottom:9px;
     display:flex;
     justify-content:space-between;
+    gap:12px;
+    flex-wrap:wrap;
   }
-  .cmp-row.hl .cmp-lbl { color:var(--text); }
-  .cmp-bar {
-    height:5px;
-    border-radius:3px;
-    background:#262c3b;
-  }
-  .cmp-stems {
-    display:flex;
-    flex-direction:column;
-    gap:4px;
-  }
-  .cmp-stems span {
-    display:block;
-    height:4px;
-    border-radius:2px;
-    background:#2a3142;
-  }
+  /* Iron Lantern's order list: one segment per section, as wide as its orders (1, 8, 1, 8, 8). */
   .cmp-cozy {
     display:grid;
-    grid-template-columns:36fr 8fr 30fr 26fr;
+    grid-template-columns:1fr 8fr 1fr 8fr 8fr;
     gap:3px;
-    height:7px;
+    height:10px;
   }
-  .cmp-cozy i { display:block; border-radius:3px; }
-  .cmp-cozy i:nth-child(1) { background:var(--cyan); }
-  .cmp-cozy i:nth-child(2) { background:#9b7bff; }
-  .cmp-cozy i:nth-child(3) { background:var(--magenta); }
-  .cmp-cozy i:nth-child(4) { background:var(--gold); }
+  .cmp-cozy i { display:block; border-radius:3px; background:var(--c); }
+  .cmp-legend {
+    list-style:none;
+    margin:0;
+    padding:0;
+    display:grid;
+    gap:6px;
+    font:400 13px/1.4 var(--font-mono);
+    color:var(--dim);
+  }
+  .cmp-legend li { display:grid; grid-template-columns:12px 8ch minmax(0, 1fr); gap:10px; align-items:center; }
+  .cmp-legend li::before { content:""; width:12px; height:12px; border-radius:3px; background:var(--c); }
+  .cmp-legend b { font-weight:500; color:var(--text); }
 
-  /* ---------- 03 / 06 Bento Features ---------- */
+  /* ---------- 04 / 07 Features ---------- */
   .bento {
     display:grid;
     grid-template-columns:repeat(12, 1fr);
@@ -556,7 +627,7 @@
     background:var(--panel);
     border:1px solid var(--line);
     border-radius:12px;
-    padding:22px 24px;
+    padding:24px;
     display:flex;
     flex-direction:column;
     justify-content:space-between;
@@ -569,7 +640,7 @@
     display:inline-flex;
     align-items:center;
     gap:8px;
-    font:600 10.5px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     color:var(--muted);
     margin-bottom:14px;
   }
@@ -580,15 +651,17 @@
     border-radius:1px;
   }
   .bcard h3 {
-    margin:0 0 8px;
-    font:700 16.5px/1.25 var(--font-display);
+    margin:0 0 10px;
+    font:700 18px/1.25 var(--font-display);
     color:var(--text);
   }
   .bcard p {
     margin:0;
-    font:400 13.5px/1.6 var(--font-sans);
+    font:400 16px/1.6 var(--font-sans);
     color:var(--dim);
+    max-width:65ch;
   }
+  .bcard code { font-size:14px; color:var(--text); }
   .bcard-split {
     display:grid;
     grid-template-columns:minmax(0, 1.15fr) minmax(0, .85fr);
@@ -607,10 +680,10 @@
   }
   .ml-row {
     display:grid;
-    grid-template-columns:42px 1fr;
+    grid-template-columns:48px 1fr;
     align-items:center;
     gap:10px;
-    font:500 10.5px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
     color:var(--muted);
   }
   .ml-track {
@@ -630,18 +703,15 @@
   .kb-callout .kb-big {
     font:800 clamp(2rem, 3vw, 2.55rem)/1 var(--font-display);
     letter-spacing:-.03em;
-    background:var(--grad);
-    -webkit-background-clip:text;
-    background-clip:text;
-    color:transparent;
+    color:var(--text);
     margin-bottom:8px;
   }
   .kb-callout .kb-sub {
-    font:400 11px/1.45 var(--font-mono);
+    font:400 13px/1.45 var(--font-mono);
     color:var(--muted);
   }
 
-  /* ---------- 04 / 06 Drop It In ---------- */
+  /* ---------- 05 / 07 Runtimes ---------- */
   .drop-grid {
     display:grid;
     grid-template-columns:minmax(0, .92fr) minmax(0, 1.08fr);
@@ -661,15 +731,17 @@
     padding:10px 16px;
     border-bottom:1px solid #1d2230;
     background:#12151f;
-    font:500 11px/1 var(--font-mono);
+    font:500 12px/1.3 var(--font-mono);
     color:var(--dim);
+    gap:12px;
+    flex-wrap:wrap;
   }
   .cw-head span:last-child { color:var(--muted); }
   pre {
     margin:0;
     padding:16px 18px;
     overflow-x:auto;
-    font:400 13px/1.62 var(--font-mono);
+    font:400 14px/1.6 var(--font-mono);
     color:#dce1ee;
     background:#0e1118;
   }
@@ -683,7 +755,7 @@
     gap:4px;
     padding:4px;
     background:var(--panel);
-    border:1px solid var(--line);
+    border:1px solid var(--ctl-line);
     border-radius:9px;
     margin-bottom:12px;
   }
@@ -698,15 +770,15 @@
     transition:background .15s, color .15s;
   }
   .tab:hover { color:var(--text); }
-  .tab.on { color:#0b0d12; background:var(--text); }
+  .tab.on { color:var(--ink); background:var(--text); }
   #snippet {
     border:1px solid var(--line);
     border-radius:12px;
     min-height:118px;
-    font-size:12.2px;
+    font-size:13px;
   }
 
-  /* ---------- 05 / 06 Feel It (Interactive Adaptive Demo) ---------- */
+  /* ---------- 06 / 07 Live Demo ---------- */
   .feel-grid {
     display:grid;
     grid-template-columns:minmax(0, .86fr) minmax(0, 1.14fr);
@@ -726,10 +798,10 @@
     gap:12px;
     padding:7px 18px 7px 7px;
     border-radius:999px;
-    border:1px solid var(--line);
+    border:1px solid var(--ctl-line);
     background:var(--panel);
     color:var(--text);
-    font:600 14px/1 var(--font-sans);
+    font:600 15px/1 var(--font-sans);
     cursor:pointer;
     transition:border-color .15s, background .15s, transform .12s;
   }
@@ -738,8 +810,8 @@
   .btn-play-pill .orb {
     width:36px; height:36px;
     border-radius:50%;
-    background:var(--grad);
-    color:#0b0d12;
+    background:var(--cyan);
+    color:var(--ink);
     display:inline-flex;
     align-items:center;
     justify-content:center;
@@ -754,7 +826,7 @@
     margin-top:20px;
     border:1px solid var(--line);
     border-radius:10px;
-    font-size:11.5px;
+    font-size:13px;
     padding:12px 14px;
     white-space:pre-wrap;
     overflow-wrap:anywhere;
@@ -767,7 +839,7 @@
     box-shadow:0 18px 48px rgba(0,0,0,.38);
   }
   .dc-label {
-    font:600 10px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     letter-spacing:.14em;
     text-transform:uppercase;
     color:var(--muted);
@@ -785,18 +857,18 @@
   .sec-btn {
     padding:8px 16px;
     border-radius:8px;
-    border:1px solid var(--line);
+    border:1px solid var(--ctl-line);
     background:var(--panel2);
     color:var(--dim);
-    font:600 13px/1 var(--font-sans);
+    font:600 14px/1 var(--font-sans);
     cursor:pointer;
     transition:border-color .15s, background .15s, color .15s;
   }
-  .sec-btn:hover { color:var(--text); border-color:#3a435a; }
+  .sec-btn:hover { color:var(--text); border-color:var(--ctl-line-hover); }
   .sec-btn.active {
     background:var(--magenta);
     border-color:var(--magenta);
-    color:#0b0d12;
+    color:var(--ink);
   }
   .sec-btn.queued {
     border-color:var(--gold);
@@ -807,7 +879,7 @@
     align-items:center;
     gap:6px;
     margin-left:6px;
-    font:400 12px/1 var(--font-sans);
+    font:400 14px/1.2 var(--font-sans);
     color:var(--dim);
     cursor:pointer;
   }
@@ -816,7 +888,7 @@
     margin-left:auto;
     padding:7px 12px;
     border-radius:8px;
-    border:1px solid var(--line);
+    border:1px solid var(--ctl-line);
     background:var(--panel);
     color:var(--dim);
     font:600 12px/1 var(--font-mono);
@@ -829,7 +901,7 @@
     position:relative;
     margin:16px 0 6px;
     display:grid;
-    grid-template-columns:8fr 1.6fr 8fr 8fr;
+    grid-template-columns:8fr minmax(max-content, 1.6fr) 8fr 8fr;
     gap:4px;
     padding:4px;
     background:#0a0c12;
@@ -839,10 +911,12 @@
   .dc-seg {
     padding:5px 8px;
     border-radius:5px;
-    font:500 10.5px/1 var(--font-mono);
-    color:rgba(238,240,246,.72);
+    font:500 12px/1 var(--font-mono);
+    color:var(--muted);
     background:#171c28;
     border:1px solid transparent;
+    overflow:hidden;
+    white-space:nowrap;
     transition:background .2s, color .2s, border-color .2s;
   }
   .dc-seg.on[data-tsec="explore"] { background:rgba(79,193,255,.22); border-color:rgba(79,193,255,.55); color:#dff5ff; }
@@ -854,7 +928,6 @@
     top:2px; bottom:2px;
     width:2px;
     background:#fff;
-    box-shadow:0 0 8px rgba(255,255,255,.85);
     border-radius:2px;
     left:4px;
     opacity:0;
@@ -862,7 +935,7 @@
     transition:left .12s linear, opacity .2s;
   }
   .dc-next {
-    font:400 11px/1.3 var(--font-mono);
+    font:400 12px/1.4 var(--font-mono);
     color:var(--muted);
     margin-bottom:16px;
     min-height:15px;
@@ -887,7 +960,7 @@
     display:flex;
     align-items:center;
     justify-content:space-between;
-    font:500 11px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
     color:var(--green);
     margin-bottom:10px;
   }
@@ -901,16 +974,16 @@
     grid-template-columns:12px 52px 68px 1fr 64px;
     align-items:center;
     gap:10px;
-    font:500 11.5px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
   }
   .lrow .ldot {
     width:7px; height:7px;
     border-radius:50%;
     background:var(--lc, var(--cyan));
-    transition:opacity .2s, box-shadow .2s;
+    transition:opacity .2s;
   }
   .lrow .lname { color:var(--text); }
-  .lrow .lthresh { color:var(--muted); font-size:10.5px; }
+  .lrow .lthresh { color:var(--muted); }
   .lrow .ltrack {
     height:6px;
     border-radius:3px;
@@ -922,15 +995,14 @@
     height:100%;
     width:0%;
     border-radius:3px;
-    background:var(--lgrad, linear-gradient(90deg, var(--cyan), var(--magenta)));
+    background:var(--lc, var(--cyan));
     transition:width .08s linear, opacity .2s;
   }
   .lrow .lstat {
     text-align:right;
-    font-size:10.5px;
     color:var(--dim);
   }
-  .lrow.muted .ldot { opacity:.25; box-shadow:none; }
+  .lrow.muted .ldot { opacity:.25; }
   .lrow.muted .lname { color:var(--muted); }
   .lrow.muted .lfill { opacity:.18; }
   .lrow.muted .lstat { color:var(--muted); }
@@ -950,20 +1022,22 @@
     display:flex;
     align-items:center;
     justify-content:space-between;
-    font:400 11.5px/1 var(--font-mono);
+    font:400 12px/1.3 var(--font-mono);
     color:var(--muted);
+    gap:12px;
+    flex-wrap:wrap;
   }
   .dc-preview-note button {
     background:none;
     border:none;
     color:var(--cyan);
-    font:600 11.5px/1 var(--font-mono);
+    font:600 12px/1 var(--font-mono);
     cursor:pointer;
     padding:0;
   }
   .dc-preview-note button:hover { text-decoration:underline; }
 
-  /* ---------- 06 / 06 Hear It (Jukebox + 21-module catalog) ---------- */
+  /* ---------- 07 / 07 Listen (Jukebox + 21-module catalog) ---------- */
   #jukebox { margin-bottom:28px; }
   /* Harmonize jukebox with Moda surfaces without changing any .jb-* structure */
   #jukebox .jb {
@@ -974,7 +1048,7 @@
   }
   #jukebox .jb canvas.jb-viz { height:136px; background:#090b10; }
   #jukebox .jb .jb-vizbar { background:#12151f; border-top-color:#1e2331; }
-  #jukebox .jb .jb-btn.main { background:var(--grad); color:#0b0d12; }
+  #jukebox .jb .jb-btn.main { background:var(--cyan); color:var(--ink); }
   #jukebox .jb .jb-title { font-family:var(--font-display); }
 
   .catalog {
@@ -998,12 +1072,12 @@
     border-bottom-color:#2d354a;
   }
   .cat-num {
-    font:500 11px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
     color:var(--muted);
   }
   .cat-meta { min-width:0; }
   .cat-title {
-    font:600 13.5px/1.25 var(--font-sans);
+    font:600 15px/1.3 var(--font-sans);
     color:var(--text);
     white-space:nowrap;
     overflow:hidden;
@@ -1011,14 +1085,14 @@
   }
   .cat-item:hover .cat-title { color:var(--cyan); }
   .cat-sub {
-    font:400 11.5px/1.35 var(--font-mono);
+    font:400 13px/1.4 var(--font-mono);
     color:var(--muted);
     white-space:nowrap;
     overflow:hidden;
     text-overflow:ellipsis;
   }
   .cat-model {
-    font:500 10.5px/1 var(--font-mono);
+    font:500 12px/1 var(--font-mono);
     color:var(--muted);
     white-space:nowrap;
     text-align:right;
@@ -1035,13 +1109,11 @@
 
   /* ---------- Closing CTA Band ---------- */
   .closing-rule {
-    height:1.5px;
-    background:var(--grad);
-    opacity:.75;
+    height:1px;
+    background:var(--line);
   }
   .closing {
     padding:68px 0;
-    background:radial-gradient(540px 260px at 82% 50%, rgba(207,100,224,.09), transparent 72%);
   }
   .closing-grid {
     display:grid;
@@ -1059,7 +1131,7 @@
     width:116px; height:116px;
     border-radius:26px;
     display:block;
-    box-shadow:0 18px 48px rgba(0,0,0,.55), 0 0 42px rgba(79,193,255,.15);
+    box-shadow:0 18px 48px rgba(0,0,0,.55);
     border:1px solid rgba(255,255,255,.08);
   }
 
@@ -1086,7 +1158,7 @@
   }
   .ff-brand p {
     margin:0;
-    font:400 12.5px/1.55 var(--font-sans);
+    font:400 14px/1.55 var(--font-sans);
     color:var(--muted);
     max-width:34ch;
   }
@@ -1108,11 +1180,11 @@
     transition:border-color .15s, background .15s;
   }
   .ff-site:hover { border-color:#343d54; background:#141822; }
-  .ff-site.on { border-color:rgba(79,193,255,.4); }
+  .ff-site.on { border-color:var(--cyan); }
   .ff-site img, .ff-site svg.fam-ic { width:22px; height:22px; border-radius:5px; display:block; flex-shrink:0; }
   .ff-site span { display:flex; flex-direction:column; gap:1px; min-width:0; }
-  .ff-site strong { font:600 12.5px/1.15 var(--font-sans); color:var(--text); }
-  .ff-site small { font:400 10.5px/1.2 var(--font-mono); color:var(--muted); overflow-wrap:anywhere; }
+  .ff-site strong { font:600 13px/1.15 var(--font-sans); color:var(--text); }
+  .ff-site small { font:400 12px/1.2 var(--font-mono); color:var(--muted); overflow-wrap:anywhere; }
   .ff-bot {
     padding-top:20px;
     display:flex;
@@ -1120,14 +1192,16 @@
     justify-content:space-between;
     gap:18px;
     flex-wrap:wrap;
-    font:400 11px/1.5 var(--font-mono);
+    font:400 12px/1.5 var(--font-mono);
     color:var(--muted);
   }
 
   /* ---------- Responsive ---------- */
   @media (max-width: 1020px) {
-    .hero-grid, .why-grid, .drop-grid, .feel-grid { grid-template-columns:minmax(0, 1fr); gap:32px; }
-    .hero-grid > *, .why-grid > *, .drop-grid > *, .feel-grid > * { min-width:0; }
+    .hero-grid, .plug-grid, .why-grid, .drop-grid, .feel-grid { grid-template-columns:minmax(0, 1fr); gap:32px; }
+    .hero-grid > *, .plug-grid > *, .why-grid > *, .drop-grid > *, .feel-grid > * { min-width:0; }
+    .install { grid-template-columns:minmax(0, 1fr); grid-template-rows:none; }
+    .install-card.tall { grid-row:auto; }
     .metrics-grid { grid-template-columns:repeat(3, minmax(0, 1fr)); }
     .metric:nth-child(3) { border-right:none; }
     .metric:nth-child(4), .metric:nth-child(5) { border-top:1px solid var(--line); }
@@ -1136,6 +1210,11 @@
     .ff-top { grid-template-columns:minmax(0, 1fr); }
     .ff-sites { grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .fam-tagline { display:none; }
+    .pnav { gap:20px; }
+    .pnav-links { gap:16px; margin-left:0; }
+  }
+  @media (max-width: 900px) {
+    .pnav-links { display:none; }
   }
   @media (max-width: 720px) {
     .wrap, .fam-inner { padding:0 16px; }
@@ -1153,7 +1232,7 @@
     .catalog { grid-template-columns:minmax(0, 1fr); }
     .closing-grid { grid-template-columns:minmax(0, 1fr); }
     .closing-logo { width:84px; height:84px; border-radius:20px; }
-    .lrow { grid-template-columns:10px 46px 58px 1fr 56px; gap:7px; }
+    .lrow { grid-template-columns:10px 44px 60px minmax(0, 1fr) 60px; gap:6px; }
     .hc-head { flex-wrap:wrap; }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -1202,11 +1281,12 @@
       <span>Cozy Tracker</span>
     </a>
     <nav class="pnav-links" aria-label="Page sections">
-      <a href="#why">Why</a>
-      <a href="#features">Different</a>
-      <a href="#dropin">Drop it in</a>
-      <a href="#live">Feel it</a>
-      <a href="#demos">Hear it</a>
+      <a href="#plugin">Plugin</a>
+      <a href="#why">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#dropin">Runtimes</a>
+      <a href="#live">Demo</a>
+      <a href="#demos">Listen</a>
     </nav>
     <div class="pnav-actions">
       <a class="btn" href="https://github.com/gandtr/cozy-tracker">GitHub</a>
@@ -1216,22 +1296,23 @@
 </header>
 
 <main>
-  <!-- 01 / 06 Hero -->
+  <!-- 01 / 07 Hero -->
   <section class="hero">
     <div class="wrap">
       <div class="hero-grid">
         <div>
           <p class="eyebrow">OPEN SOURCE · MIT / MIT-0 · WEB + GODOT</p>
           <h1>soundtrack<br>as code</h1>
-          <p class="hero-tagline">Adaptive game music that lives in your repo and reacts to your game.</p>
-          <p class="hero-sub">Songs are JSON that you or your coding agent write, diff and build. One tiny module
-            layers, transitions and re-scores itself in real time. No stem stacks. No crossfade rigs.
-            Kilobytes, not megabytes.</p>
+          <p class="hero-tagline">Adaptive music for web and Godot games, kept in your repository as JSON.</p>
+          <p class="hero-sub">You or your coding agent write a song as a JSON file. The tools compile it to an
+            Impulse Tracker module and a small manifest. In the game, two calls control it:
+            <span class="mono">setIntensity()</span> mutes and unmutes layers, and
+            <span class="mono">transitionTo()</span> moves to another section when the playing pattern ends.</p>
           <div class="hero-cta">
             <a class="btn primary lg" href="player/?song=../demos/iron_lantern.it">Open the tracker</a>
             <a class="btn lg" href="#demos">Listen</a>
           </div>
-          <p class="hero-foot">MIT licensed. The runtimes you ship are MIT-0: no attribution.</p>
+          <p class="hero-foot">The tools are MIT licensed. The runtime code you ship in a game is MIT-0 and needs no attribution.</p>
         </div>
 
         <!-- Interactive 13-channel Segmented VU + Live Waveform Card -->
@@ -1251,7 +1332,7 @@
               <span class="hc-ltag" data-hlayer="bed" style="--lcolor:#4fc1ff;">bed</span>
               <span class="hc-ltag" data-hlayer="pulse" style="--lcolor:#6fa9ff;">pulse</span>
               <span class="hc-ltag" data-hlayer="drums" style="--lcolor:#d95ce0;">drums</span>
-              <span class="hc-ltag" data-hlayer="lead" style="--lcolor:#ff5ac0;">lead</span>
+              <span class="hc-ltag" data-hlayer="lead" style="--lcolor:#ff6cc7;">lead</span>
               <span class="hc-ltag" data-hlayer="iron" style="--lcolor:#e0a458;">iron</span>
             </div>
           </div>
@@ -1274,7 +1355,7 @@
       <div class="metrics-grid">
         <div class="metric">
           <div class="m-val">226 KB</div>
-          <div class="m-lbl">the adaptive score, one module</div>
+          <div class="m-lbl">Iron Lantern, the adaptive demo, in one module</div>
         </div>
         <div class="metric">
           <div class="m-val">5</div>
@@ -1286,163 +1367,262 @@
         </div>
         <div class="metric">
           <div class="m-val">2</div>
-          <div class="m-lbl">calls: setIntensity() and transitionTo()</div>
+          <div class="m-lbl">runtime calls: setIntensity() and transitionTo()</div>
         </div>
         <div class="metric">
           <div class="m-val">21</div>
-          <div class="m-lbl">modules to hear, composed by models</div>
+          <div class="m-lbl">tracks in the jukebox, each composed by a model</div>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- 02 / 06 Why It Exists -->
-  <section class="band" id="why">
+  <!-- 02 / 07 Plugin for Claude and Codex -->
+  <section class="band" id="plugin">
     <div class="wrap">
-      <div class="sec-bar" style="--tick:var(--cyan);">
-        <span class="sec-kicker">Why it exists</span>
-        <span class="sec-count">02 / 06</span>
+      <div class="sec-bar" style="--tick:var(--gold);">
+        <span class="sec-kicker">Claude and Codex plugin</span>
+        <span class="sec-count">02 / 07</span>
       </div>
-      <div class="why-grid">
-        <div>
-          <h2 class="sec-h">Game music shouldn't be a flat loop.</h2>
-          <div class="compare-box" role="group" aria-label="Comparison of game music approaches">
-            <div class="cmp-row">
-              <div class="cmp-lbl"><span>eight-bar loop</span><span>static</span></div>
-              <div class="cmp-bar"></div>
-            </div>
-            <div class="cmp-row">
-              <div class="cmp-lbl"><span>five-stem crossfade rig · tens of MB</span><span>fixed mixes</span></div>
-              <div class="cmp-stems">
-                <span></span><span></span><span></span><span></span><span></span>
-              </div>
-            </div>
-            <div class="cmp-row hl">
-              <div class="cmp-lbl"><span>one cozy module · 226 KB</span><span>explore · bridge · combat · boss</span></div>
-              <div class="cmp-cozy"><i></i><i></i><i></i><i></i></div>
-            </div>
-          </div>
+      <div class="plug-grid">
+        <div class="prose">
+          <h2 class="sec-h">Cozy Tracker as a plugin for Claude and Codex</h2>
+          <p>Cozy Tracker now runs inside Claude and inside Codex, including the Codex in the ChatGPT
+            desktop app. The plugin is unofficial: it is not listed in Anthropic's or OpenAI's plugin
+            directories, and you install it yourself from this repository. Everything runs on your
+            computer. Nothing is hosted, and the plugin sends nothing anywhere.</p>
+          <p>It adds three things to the assistant:</p>
+          <ul>
+            <li>A skill that teaches it the loop of writing a song, building it and checking it.</li>
+            <li>A local MCP server with fifteen tools that read and write only inside your project. They
+              validate and lint songs, build them to Impulse Tracker, MOD, SID or MIDI, render and
+              measure them, check an adaptive song's sections and layers, and show what changed
+              between two versions.</li>
+            <li>In apps that show MCP App panels, a player and editor in the conversation. The recording
+              shows it in the Claude desktop app.</li>
+          </ul>
+          <p class="plug-rule">The assistant cannot hear the music. The tools measure levels, loudness and
+            clicks, but a measurement is not listening, so the assistant reports whether a person has
+            heard each build.</p>
+          <p>The panel has been seen working in the Claude desktop app, and in Codex in the ChatGPT
+            desktop app on Linux. What was tested, and what the panel does, is in
+            <a href="https://github.com/gandtr/cozy-tracker/blob/main/docs/mcp-app.md">docs/mcp-app.md</a>.</p>
         </div>
-        <div class="why-copy">
-          <p>You get two bad options: license an eight-bar loop that plays the same whether the
-            player is picking flowers or fighting for their life — or hand-build a multi-stem crossfade rig
-            that bloats your download and still only fades between fixed mixes.</p>
-          <p>cozy-tracker builds music that <em>is</em> the adaptive system: written as JSON by you
-            or your coding agent, voiced by a synthesized sound library, dropped into your engine
-            with two lines of code.</p>
+        <figure class="demo-video">
+          <video controls preload="none" playsinline width="1104" height="900" poster="assets/panel-demo-poster.jpg"
+            aria-describedby="demoVideoCaption">
+            <source src="assets/panel-demo.mp4" type="video/mp4">
+            <a href="assets/panel-demo.mp4">Download the recording (MP4, 2.4 MB)</a>
+          </video>
+          <figcaption id="demoVideoCaption">A one-minute recording in the Claude desktop app, with music and no
+            speech. The user asks Claude to open a game's title theme, and Claude opens the Cozy Tracker
+            panel in the conversation. The song plays while the pattern scrolls. The user then mutes
+            channels, loops one pattern, turns on Edit, changes two notes and presses Save, which writes
+            the song file.</figcaption>
+        </figure>
+      </div>
+
+      <h3 class="install-h">Install</h3>
+      <p class="lead install-req">You need Node 24 or later, as <code>node</code> on your PATH. There are no npm
+        packages to install and nothing to build. The
+        <a href="https://github.com/gandtr/cozy-tracker/blob/main/docs/plugin.md">plugin guide</a> covers every
+        client, updates and removal.</p>
+      <div class="install">
+        <div class="install-card">
+          <h4>Claude Code</h4>
+          <p>In a terminal. The same plugin works in the IDE extensions and in the Code tab of the Claude
+            desktop app.</p>
+          <pre class="cmd"><span>claude plugin marketplace add gandtr/cozy-tracker</span><span>claude plugin install cozy-tracker@cozy-audio</span></pre>
+          <p>Then run <code>/reload-plugins</code> or start a new session. The skill loads when you ask for
+            music.</p>
+        </div>
+        <div class="install-card tall">
+          <h4>Codex CLI and the ChatGPT desktop app</h4>
+          <p>The plugin installs the skill. The tools need a clone of the repository and one server entry in
+            Codex's configuration.</p>
+          <pre class="cmd"><span>codex plugin marketplace add gandtr/cozy-tracker</span><span>codex plugin add cozy-tracker@cozy-audio</span><span>git clone https://github.com/gandtr/cozy-tracker.git ~/cozy-tracker</span><span>codex mcp add cozy-tracker -- node /Users/you/cozy-tracker/tools/mcp-server.js</span></pre>
+          <p>Write the absolute path of your clone in place of <code>/Users/you/cozy-tracker</code>. Then open
+            <code>config.toml</code> in Codex's home folder (<code>~/.codex/</code> unless
+            <code>CODEX_HOME</code> names another) and add a timeout to the entry. Codex's default is 60
+            seconds, and a render or an adaptive check can take up to the server's own limit of 120.</p>
+          <pre class="cmd"><span>[mcp_servers.cozy-tracker]</span><span>command = "node"</span><span>args = ["/Users/you/cozy-tracker/tools/mcp-server.js"]</span><span>tool_timeout_sec = 180</span></pre>
+          <p>Start Codex in the project you want the tools in. The server works in the folder the session
+            starts in, and only there.</p>
+        </div>
+        <div class="install-card">
+          <h4>Claude Desktop, chat</h4>
+          <p>In chat, the Claude apps do not start a plugin's local server. Clone the repository and add the
+            server to <code>claude_desktop_config.json</code> with your project's path. That gives chat the
+            tools and the player panel, without the skill.</p>
+          <p><a href="https://github.com/gandtr/cozy-tracker/blob/main/docs/plugin.md#claude-desktop-chat">The
+            entry to copy, and where the file is</a></p>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- 03 / 06 What Makes It Different -->
+  <!-- 03 / 07 How It Works -->
+  <section class="band" id="why">
+    <div class="wrap">
+      <div class="sec-bar" style="--tick:var(--cyan);">
+        <span class="sec-kicker">How it works</span>
+        <span class="sec-count">03 / 07</span>
+      </div>
+      <div class="why-grid">
+        <div>
+          <h2 class="sec-h">How an adaptive song works</h2>
+          <div class="compare-box" role="group" aria-label="Iron Lantern's order list, by section">
+            <div class="cmp-row">
+              <div class="cmp-lbl"><span>iron_lantern.it · 26 orders</span><span>226 KB</span></div>
+              <div class="cmp-cozy" aria-hidden="true">
+                <i style="--c:#a4adc0;"></i><i style="--c:var(--cyan);"></i><i style="--c:#a071ff;"></i><i style="--c:var(--magenta);"></i><i style="--c:var(--gold);"></i>
+              </div>
+            </div>
+            <ul class="cmp-legend">
+              <li style="--c:#a4adc0;"><b>intro</b><span>order 0</span></li>
+              <li style="--c:var(--cyan);"><b>explore</b><span>orders 1 to 8, where playback starts</span></li>
+              <li style="--c:#a071ff;"><b>bridge</b><span>order 9</span></li>
+              <li style="--c:var(--magenta);"><b>combat</b><span>orders 10 to 17</span></li>
+              <li style="--c:var(--gold);"><b>boss</b><span>orders 18 to 25</span></li>
+            </ul>
+          </div>
+        </div>
+        <div class="why-copy">
+          <p>A song is a JSON file with the tempo, the instruments, the patterns and the order they play in.
+            Each instrument that should come and go gets its own channel. You group channels into layers,
+            give each layer an intensity threshold, and name ranges of the order list as sections.</p>
+          <p>The compiler writes an Impulse Tracker module and, beside it, a small manifest of those layers
+            and sections. In the game, <span class="mono">setIntensity()</span> plays every layer whose
+            threshold is at or below the current intensity. <span class="mono">transitionTo()</span> asks
+            for another section, and the runtime jumps when the playing pattern ends.</p>
+          <p>Iron Lantern, the demo on this page, is one 226&nbsp;KB module with five layers and five
+            sections. A section loops until the game asks for another one.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 / 07 Features -->
   <section class="band" id="features">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--magenta);">
-        <span class="sec-kicker">What makes it different</span>
-        <span class="sec-count">03 / 06</span>
+        <span class="sec-kicker">Features</span>
+        <span class="sec-count">04 / 07</span>
       </div>
-      <h2 class="sec-h">Not a music player. <span class="accent">A music system.</span></h2>
+      <h2 class="sec-h">What the toolchain does</h2>
       <div class="bento">
         <div class="bcard s6">
           <div class="bcard-split">
             <div>
               <div class="bcard-num" style="--baccent:var(--cyan);">01</div>
-              <h3>Adaptive by construction</h3>
-              <p>Each instrument is its own channel. Intensity is just muting layers; transitions are jumps between named sections — one file, with transitions scheduled at pattern boundaries.</p>
+              <h3>Layers and sections</h3>
+              <p>Intensity mutes and unmutes layers of channels while the song plays. A section change waits
+                for the end of the playing pattern, and the web runtime makes the jump on that exact audio
+                frame.</p>
             </div>
             <div class="mini-layers" aria-hidden="true">
               <div class="ml-row"><span>bed</span><span class="ml-track"><i style="width:100%; background:#4fc1ff;"></i></span></div>
-              <div class="ml-row"><span>pulse</span><span class="ml-track"><i style="width:82%; background:#7fa5ff;"></i></span></div>
-              <div class="ml-row"><span>drums</span><span class="ml-track"><i style="width:94%; background:linear-gradient(90deg,#4fc1ff,#ff5ac0);"></i></span></div>
-              <div class="ml-row"><span>lead</span><span class="ml-track"><i style="width:68%; background:#ff5ac0;"></i></span></div>
-              <div class="ml-row"><span>iron</span><span class="ml-track"><i style="width:54%; background:linear-gradient(90deg,#ff5ac0,#e0a458);"></i></span></div>
+              <div class="ml-row"><span>pulse</span><span class="ml-track"><i style="width:82%; background:#6fa9ff;"></i></span></div>
+              <div class="ml-row"><span>drums</span><span class="ml-track"><i style="width:94%; background:#d95ce0;"></i></span></div>
+              <div class="ml-row"><span>lead</span><span class="ml-track"><i style="width:68%; background:#ff6cc7;"></i></span></div>
+              <div class="ml-row"><span>iron</span><span class="ml-track"><i style="width:54%; background:#e0a458;"></i></span></div>
             </div>
           </div>
         </div>
         <div class="bcard s3">
           <div>
             <div class="bcard-num" style="--baccent:var(--magenta);">02</div>
-            <h3>Written by your agent</h3>
-            <p>Songs are plain JSON and small generator scripts. Hand the format to Claude Code or Codex, review the diff, build the whole soundtrack in CI.</p>
+            <h3>Written by you or an agent</h3>
+            <p>A song is a JSON file, or a short JavaScript generator that writes one. A coding agent can
+              write and revise it, and you review the change as a diff.</p>
           </div>
         </div>
         <div class="bcard s3">
           <div>
             <div class="bcard-num" style="--baccent:var(--gold);">03</div>
-            <h3>Composed transitions</h3>
-            <p>Merge two songs and a bridge that walks your combat theme into exploration, matched in key and tempo, into one module that connects them.</p>
+            <h3>Bridges between songs</h3>
+            <p><code>tools/merge.js</code> joins two songs and a bridge you compose into one module. The game
+              crosses over with <code>transitionTo(section, { via: 'bridge' })</code>.</p>
           </div>
         </div>
         <div class="bcard s3">
           <div>
             <div class="bcard-num" style="--baccent:var(--gold);">04</div>
-            <h3>No sample-license landmines</h3>
-            <p>Sounds are synthesized from the built-in library or come from samples you choose. The demos here use only synthesis and CC0 waveforms.</p>
+            <h3>Instruments</h3>
+            <p>Use the built-in library of synthesized presets, or WAV files you add to the repository. The
+              jukebox tracks on this page use synthesized instruments only.</p>
           </div>
         </div>
         <div class="bcard s6">
           <div class="bcard-split">
             <div>
               <div class="bcard-num" style="--baccent:var(--cyan);">05</div>
-              <h3>Kilobytes, not megabytes</h3>
-              <p>The adaptive score here is 226&nbsp;KB, and the chiptune demos are ~20–110&nbsp;KB. A five-stem rig is tens of MB.</p>
+              <h3>File size</h3>
+              <p>Iron Lantern is 226&nbsp;KB. The other jukebox tracks run from 20&nbsp;KB to 1.2&nbsp;MB,
+                depending on how much sample data their instruments carry.</p>
             </div>
             <div class="kb-callout">
               <div class="kb-big">226 KB</div>
-              <div class="kb-sub">decides whether your web or mobile game ships with music</div>
+              <div class="kb-sub">Iron Lantern: 26 orders, 13 channels in 5 layers</div>
             </div>
           </div>
         </div>
         <div class="bcard s3">
           <div>
             <div class="bcard-num" style="--baccent:var(--magenta);">06</div>
-            <h3>Music QA, automated</h3>
-            <p>A linter catches dissonance and register clashes before you hear them. Offline rendering + metering make a soundtrack you can regression-test.</p>
+            <h3>Checks you can run in CI</h3>
+            <p>The linter reports held-note clashes, arpeggio clashes and passages with too many voices. The
+              renderer measures level, clipping and loudness offline. Neither can tell you whether the music
+              is good: someone has to listen.</p>
           </div>
         </div>
         <div class="bcard s6">
           <div>
             <div class="bcard-num" style="--baccent:var(--cyan);">07</div>
-            <h3>Data-driven</h3>
-            <p>Songs are JSON — diffable, versioned, seedable, parameterizable by the game itself. Your soundtrack is source code.</p>
+            <h3>Other formats</h3>
+            <p>The same song exports to a 4-channel ProTracker MOD for the Amiga, to a C64 SID when it has a
+              <code>sid</code> block, and to MIDI for a DAW. The MOD and MIDI exporters list what they
+              dropped or approximated.</p>
           </div>
         </div>
         <div class="bcard s6">
           <div>
             <div class="bcard-num" style="--baccent:var(--magenta);">08</div>
-            <h3>Drop-in runtimes</h3>
-            <p>Small runtimes for the web and Godot expose the same two calls, MIT-0 licensed: ship them with no attribution. The hard part, reaching in to mute layers, is done for you.</p>
+            <h3>Runtimes for web and Godot</h3>
+            <p>The web runtime (<code>player/cozy-adaptive.js</code>) and the Godot runtime
+              (<code>engines/godot/</code>) offer the same two calls. Both are MIT-0: ship them in your game
+              without attribution or a licence text.</p>
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- 04 / 06 Drop It Into Your Game -->
+  <!-- 05 / 07 Runtimes -->
   <section class="band" id="dropin">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--gold);">
-        <span class="sec-kicker">Drop it into your game</span>
-        <span class="sec-count">04 / 06</span>
+        <span class="sec-kicker">Runtimes</span>
+        <span class="sec-count">05 / 07</span>
       </div>
       <div class="drop-grid">
         <div>
-          <h2 class="sec-h">Do your <span class="mono">.it</span>, wrap, drop in.</h2>
-          <p class="lead">Alongside every adaptive module, cozy emits a manifest describing its layers and sections.
-            Your game reads the module + manifest and gets <span class="mono">setIntensity()</span> and
-            <span class="mono">transitionTo()</span>.</p>
+          <h2 class="sec-h">Use it in a web or Godot game</h2>
+          <p class="lead"><span class="mono">json2it</span> writes the manifest
+            <span class="mono">iron_lantern.cozy.json</span> next to <span class="mono">iron_lantern.it</span>.
+            Load both, and the runtime gives you <span class="mono">setIntensity()</span> and
+            <span class="mono">transitionTo()</span>. The Godot runtime plays through the godot-openmpt
+            extension, and its transitions are not sample-accurate. There is no Unity runtime.</p>
           <div class="tabs" role="tablist" aria-label="engine">
             <button type="button" class="tab on" role="tab" aria-selected="true" aria-controls="snippet" data-t="web">web</button>
             <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="snippet" data-t="godot">godot</button>
-            <button type="button" class="tab" role="tab" aria-selected="false" aria-controls="snippet" data-t="unity">unity</button>
           </div>
           <pre id="snippet" role="tabpanel"></pre>
         </div>
         <div class="code-win">
           <div class="cw-head">
             <span>iron_lantern.cozy.json</span>
-            <span>emitted next to iron_lantern.it</span>
+            <span>written next to iron_lantern.it</span>
           </div>
           <pre>{ <span class="str">"layers"</span>: [
     { <span class="str">"name"</span>: <span class="str">"bed"</span>,   <span class="str">"channels"</span>: [<span class="num">1</span>,<span class="num">2</span>,<span class="num">3</span>],    <span class="str">"above"</span>: <span class="num">0</span>    },
@@ -1465,23 +1645,23 @@
     </div>
   </section>
 
-  <!-- 05 / 06 Feel It (Interactive Iron Lantern Adaptive Demo) -->
+  <!-- 06 / 07 Live Demo (Interactive Iron Lantern Adaptive Demo) -->
   <section class="band" id="live">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--magenta);">
-        <span class="sec-kicker">Feel it</span>
-        <span class="sec-count">05 / 06</span>
+        <span class="sec-kicker">Live demo</span>
+        <span class="sec-count">06 / 07</span>
       </div>
       <div class="feel-grid">
         <div>
-          <h2 class="sec-h">The score reacts.<br>Right here.</h2>
-          <p class="lead">This is <em>Iron Lantern</em> — one 226&nbsp;KB module + its manifest,
-            driven by the same two calls your game would make. Change the game state; the music
-            transitions at the next musical boundary. Drag intensity; five layers drop in and out live.</p>
+          <h2 class="sec-h">Iron Lantern in the web runtime</h2>
+          <p class="lead">This is the module and manifest shown above, driven by the calls a game would make.
+            Choose a game state, and the music moves there when the playing pattern ends. Drag the intensity
+            slider to add or remove layers. Nothing plays until you press Start.</p>
           <div class="start-row">
             <button type="button" class="btn-play-pill" id="dStart">
               <span class="orb" aria-hidden="true">▶</span>
-              <span>start the demo</span>
+              <span>Start the demo</span>
             </button>
             <span id="dState" class="mono"></span>
           </div>
@@ -1504,21 +1684,21 @@
               <div class="dc-seg" data-tsec="combat">combat</div>
               <div class="dc-seg" data-tsec="boss">boss</div>
             </div>
-            <div class="dc-next">Ready · click start the demo to drive the live module</div>
+            <div class="dc-next">Press Start the demo to load the module</div>
             <div class="dc-int-head">
               <span class="dc-label" style="margin:0;">Intensity</span>
               <span class="dc-int-val">1.00</span>
             </div>
             <div class="layer-rows">
-              <div class="lrow"><span class="ldot" style="--lc:#4fc1ff;"></span><span class="lname">bed</span><span class="lthresh">always</span><span class="ltrack"><i class="lfill" style="width:100%; opacity:.35; --lgrad:linear-gradient(90deg,#4fc1ff,#79b4ff);"></i></span><span class="lstat">ready</span></div>
-              <div class="lrow"><span class="ldot" style="--lc:#6fa9ff;"></span><span class="lname">pulse</span><span class="lthresh">from 20%</span><span class="ltrack"><i class="lfill" style="width:80%; opacity:.35; --lgrad:linear-gradient(90deg,#4fc1ff,#a485ff);"></i></span><span class="lstat">ready</span></div>
-              <div class="lrow"><span class="ldot" style="--lc:#d95ce0;"></span><span class="lname">drums</span><span class="lthresh">from 45%</span><span class="ltrack"><i class="lfill" style="width:88%; opacity:.35; --lgrad:linear-gradient(90deg,#8b7dff,#ff5ac0);"></i></span><span class="lstat">ready</span></div>
-              <div class="lrow"><span class="ldot" style="--lc:#ff5ac0;"></span><span class="lname">lead</span><span class="lthresh">from 70%</span><span class="ltrack"><i class="lfill" style="width:72%; opacity:.35; --lgrad:linear-gradient(90deg,#ff5ac0,#f58da8);"></i></span><span class="lstat">ready</span></div>
-              <div class="lrow"><span class="ldot" style="--lc:#e0a458;"></span><span class="lname">iron</span><span class="lthresh">from 85%</span><span class="ltrack"><i class="lfill" style="width:60%; opacity:.35; --lgrad:linear-gradient(90deg,#ff5ac0,#e0a458);"></i></span><span class="lstat">ready</span></div>
+              <div class="lrow" style="--lc:#4fc1ff;"><span class="ldot"></span><span class="lname">bed</span><span class="lthresh">always</span><span class="ltrack"><i class="lfill" style="width:100%; opacity:.35;"></i></span><span class="lstat">ready</span></div>
+              <div class="lrow" style="--lc:#6fa9ff;"><span class="ldot"></span><span class="lname">pulse</span><span class="lthresh">from 20%</span><span class="ltrack"><i class="lfill" style="width:80%; opacity:.35;"></i></span><span class="lstat">ready</span></div>
+              <div class="lrow" style="--lc:#d95ce0;"><span class="ldot"></span><span class="lname">drums</span><span class="lthresh">from 45%</span><span class="ltrack"><i class="lfill" style="width:88%; opacity:.35;"></i></span><span class="lstat">ready</span></div>
+              <div class="lrow" style="--lc:#ff6cc7;"><span class="ldot"></span><span class="lname">lead</span><span class="lthresh">from 70%</span><span class="ltrack"><i class="lfill" style="width:72%; opacity:.35;"></i></span><span class="lstat">ready</span></div>
+              <div class="lrow" style="--lc:#e0a458;"><span class="ldot"></span><span class="lname">iron</span><span class="lthresh">from 85%</span><span class="ltrack"><i class="lfill" style="width:60%; opacity:.35;"></i></span><span class="lstat">ready</span></div>
             </div>
             <div class="dc-preview-note">
-              <span>iron_lantern.it · 13 music channels · 226 KB</span>
-              <button type="button" data-preview-start>▶ start live score</button>
+              <span>iron_lantern.it · 13 layered channels · 226&nbsp;KB</span>
+              <button type="button" data-preview-start>▶ Start</button>
             </div>
           </div>
 
@@ -1550,11 +1730,11 @@
               <span id="dLayers">bed + pulse + drums + lead + iron</span>
             </div>
             <div class="layer-rows" id="dLayerMeters">
-              <div class="lrow" data-lrow="bed"><span class="ldot" style="--lc:#4fc1ff;"></span><span class="lname">bed</span><span class="lthresh">always</span><span class="ltrack"><i class="lfill" style="--lgrad:linear-gradient(90deg,#4fc1ff,#79b4ff);"></i></span><span class="lstat">sounding</span></div>
-              <div class="lrow" data-lrow="pulse"><span class="ldot" style="--lc:#6fa9ff;"></span><span class="lname">pulse</span><span class="lthresh">from 20%</span><span class="ltrack"><i class="lfill" style="--lgrad:linear-gradient(90deg,#4fc1ff,#a485ff);"></i></span><span class="lstat">sounding</span></div>
-              <div class="lrow" data-lrow="drums"><span class="ldot" style="--lc:#d95ce0;"></span><span class="lname">drums</span><span class="lthresh">from 45%</span><span class="ltrack"><i class="lfill" style="--lgrad:linear-gradient(90deg,#8b7dff,#ff5ac0);"></i></span><span class="lstat">sounding</span></div>
-              <div class="lrow" data-lrow="lead"><span class="ldot" style="--lc:#ff5ac0;"></span><span class="lname">lead</span><span class="lthresh">from 70%</span><span class="ltrack"><i class="lfill" style="--lgrad:linear-gradient(90deg,#ff5ac0,#f58da8);"></i></span><span class="lstat">sounding</span></div>
-              <div class="lrow" data-lrow="iron"><span class="ldot" style="--lc:#e0a458;"></span><span class="lname">iron</span><span class="lthresh">from 85%</span><span class="ltrack"><i class="lfill" style="--lgrad:linear-gradient(90deg,#ff5ac0,#e0a458);"></i></span><span class="lstat">sounding</span></div>
+              <div class="lrow" data-lrow="bed" style="--lc:#4fc1ff;"><span class="ldot"></span><span class="lname">bed</span><span class="lthresh">always</span><span class="ltrack"><i class="lfill"></i></span><span class="lstat">sounding</span></div>
+              <div class="lrow" data-lrow="pulse" style="--lc:#6fa9ff;"><span class="ldot"></span><span class="lname">pulse</span><span class="lthresh">from 20%</span><span class="ltrack"><i class="lfill"></i></span><span class="lstat">sounding</span></div>
+              <div class="lrow" data-lrow="drums" style="--lc:#d95ce0;"><span class="ldot"></span><span class="lname">drums</span><span class="lthresh">from 45%</span><span class="ltrack"><i class="lfill"></i></span><span class="lstat">sounding</span></div>
+              <div class="lrow" data-lrow="lead" style="--lc:#ff6cc7;"><span class="ldot"></span><span class="lname">lead</span><span class="lthresh">from 70%</span><span class="ltrack"><i class="lfill"></i></span><span class="lstat">sounding</span></div>
+              <div class="lrow" data-lrow="iron" style="--lc:#e0a458;"><span class="ldot"></span><span class="lname">iron</span><span class="lthresh">from 85%</span><span class="ltrack"><i class="lfill"></i></span><span class="lstat">sounding</span></div>
             </div>
             <canvas id="dScope" aria-hidden="true"></canvas>
           </div>
@@ -1563,17 +1743,17 @@
     </div>
   </section>
 
-  <!-- 06 / 06 Hear It (Embedded Jukebox + 21-Module Grid) -->
+  <!-- 07 / 07 Listen (Embedded Jukebox + 21-Module Grid) -->
   <section class="band" id="demos">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--cyan);">
-        <span class="sec-kicker">Hear it</span>
-        <span class="sec-count">06 / 06</span>
+        <span class="sec-kicker">Listen</span>
+        <span class="sec-count">07 / 07</span>
       </div>
-      <h2 class="sec-h">Twenty-one modules, composed by<br>Opus 5.5 and GPT-6.3 Astra.</h2>
-      <p class="lead">Every track was written as song JSON by a model, from synthesized or CC0 samples, then compiled
-        to a self-contained module. Open one in the browser player — pattern view, per-channel
-        solo/mute, oscilloscope.</p>
+      <h2 class="sec-h">21 tracks composed by Claude Opus 5.5 and GPT-6.3 Astra</h2>
+      <p class="lead">Each track is an Impulse Tracker module, and the playlist names the model that composed
+        it. Every instrument in them is synthesized. Open a track in the browser tracker to see its patterns
+        and to mute or solo channels.</p>
 
       <div id="jukebox"></div>
 
@@ -1609,7 +1789,7 @@
     <div class="wrap">
       <div class="closing-grid">
         <div>
-          <h2>Describe the mood, get an adaptive score that reacts to your game, in kilobytes, cleared to ship.</h2>
+          <h2>Play a module in the browser tracker, or clone the repository and build your own.</h2>
           <div class="hero-cta">
             <a class="btn primary lg" href="player/?song=../demos/iron_lantern.it">Open the tracker</a>
             <a class="btn lg" href="listen/">Listen</a>
@@ -1654,7 +1834,7 @@
       </div>
     </div>
     <div class="ff-bot">
-      <span>Open source (MIT; the runtimes you ship are MIT-0). Playback via libopenmpt (BSD). Demo samples: synthesized, and AKWF waveforms (CC0).</span>
+      <span>Open source: MIT, and MIT-0 for the runtimes you ship. Playback through libopenmpt (BSD). Demo samples: synthesized, and AKWF waveforms (CC0).</span>
       <span>Made and kept by Arda Karaduman. © 2026.</span>
     </div>
   </div>
@@ -1667,17 +1847,14 @@
 `<span class="kw">const</span> music = <span class="kw">await</span> CozyAdaptive.<span class="fn">create</span>(
   <span class="str">'iron_lantern.it'</span>, <span class="str">'iron_lantern.cozy.json'</span>);
 
-music.<span class="fn">setIntensity</span>(<span class="num">0.7</span>);      <span class="cmt">// mutes layers above threshold</span>
-music.<span class="fn">transitionTo</span>(<span class="str">'combat'</span>); <span class="cmt">// jumps at pattern boundary</span>`,
+music.<span class="fn">setIntensity</span>(<span class="num">0.7</span>);      <span class="cmt">// layers above 0.7 go quiet</span>
+music.<span class="fn">transitionTo</span>(<span class="str">'combat'</span>); <span class="cmt">// when this pattern ends</span>`,
     godot:
 `<span class="kw">var</span> music = CozyAdaptive.<span class="fn">create</span>(
   self, <span class="str">"res://music/iron_lantern.it"</span>, <span class="str">"res://music/iron_lantern.cozy.json"</span>)
 
 music.<span class="fn">set_intensity</span>(<span class="num">0.7</span>)
 music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
-    unity:
-`<span class="cmt">// Unity wrapper is planned; not implemented yet.
-// Use libopenmpt integration in your project.</span>`,
   };
   const snip = document.getElementById('snippet');
   const setSnip = (t) => { snip.innerHTML = SNIPPETS[t]; };
@@ -1693,7 +1870,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
 <script type="module">
   import { mountJukebox } from './listen/jukebox.js?v=20261218a';
 
-  // Live 13-channel segmented VU meter + gradient oscilloscope waveform in the Hero Card.
+  // Live 13-channel segmented VU meter + oscilloscope waveform in the Hero Card, in solid colours.
   // Driven live by BOTH the 21-track Jukebox (13 log-spaced FFT bands + timeData)
   // AND the adaptive Iron Lantern demo (real per-channel d.vu[1..13] + scopeData).
   const vuCanvas = document.getElementById('heroVu');
@@ -1727,19 +1904,10 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
   const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const fmtTime = (s) => (isNaN(s) || !isFinite(s)) ? '--:--' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
-  function segColor(segIndex) {
-    // 0 = bottom, SEGS-1 = top (cyan -> magenta -> warm gold)
-    const t = segIndex / (SEGS - 1);
-    if (t < 0.56) {
-      const u = t / 0.56;
-      return u < 0.5 ? '#35c5ff' : '#53b7ff';
-    }
-    if (t < 0.84) {
-      const u = (t - 0.56) / 0.28;
-      return u < 0.5 ? '#d958d8' : '#ff5ac0';
-    }
-    return t < 0.94 ? '#f2a458' : '#ffd17a';
-  }
+  // Each column in its layer's colour (the layer strip under the meter): bed 1-3, pulse 4-5,
+  // drums 6-8, lead 9-10, iron 11-13.
+  const LAYER_OF_CHANNEL = ['#4fc1ff', '#4fc1ff', '#4fc1ff', '#6fa9ff', '#6fa9ff', '#d95ce0', '#d95ce0', '#d95ce0',
+    '#ff6cc7', '#ff6cc7', '#e0a458', '#e0a458', '#e0a458'];
 
   function drawHeroVu() {
     if (!vuCanvas) return;
@@ -1769,21 +1937,16 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
         const lit = s < litCount;
         const isPeak = !lit && s === peakSeg;
         if (lit || isPeak) {
-          const col = segColor(s);
-          ctx.fillStyle = col;
-          ctx.globalAlpha = isPeak ? 0.85 : 0.96;
-          ctx.shadowColor = col;
-          ctx.shadowBlur = s >= 10 ? 7 : 4;
+          ctx.fillStyle = LAYER_OF_CHANNEL[c];
+          ctx.globalAlpha = isPeak ? 0.85 : 1;
         } else {
           ctx.fillStyle = '#171c28';
           ctx.globalAlpha = 1;
-          ctx.shadowBlur = 0;
         }
         roundRect(ctx, x, y, colW, segH, 2.2);
         ctx.fill();
       }
     }
-    ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
   }
 
@@ -1818,18 +1981,9 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     ctx.lineTo(w, h * 0.5);
     ctx.stroke();
 
-    const grad = ctx.createLinearGradient(0, 0, w, 0);
-    grad.addColorStop(0, '#4fc1ff');
-    grad.addColorStop(0.5, '#ff5ac0');
-    grad.addColorStop(1, '#f2ab5e');
-
-    ctx.strokeStyle = grad;
+    ctx.strokeStyle = '#4fc1ff';
     ctx.lineWidth = activeSource ? 1.85 : 1.25;
-    ctx.globalAlpha = activeSource ? 0.98 : 0.45;
-    if (activeSource) {
-      ctx.shadowColor = 'rgba(255,90,192,0.45)';
-      ctx.shadowBlur = 8;
-    }
+    ctx.globalAlpha = activeSource ? 1 : 0.45;
     ctx.beginPath();
     for (let i = 0; i < WAVE_PTS; i++) {
       const x = (i / (WAVE_PTS - 1)) * w;
@@ -1837,7 +1991,6 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
       i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
     }
     ctx.stroke();
-    ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
   }
 
@@ -2245,9 +2398,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     let sum = 0;
     for (let i = 0; i < scopeData.length; i++) sum += scopeData[i] * scopeData[i];
     window.cozyVu?.feedAdaptiveWave?.(scopeData, Math.sqrt(sum / scopeData.length));
-    const grad = ctx.createLinearGradient(0, 0, r.width, 0);
-    grad.addColorStop(0, '#4fc1ff'); grad.addColorStop(.5, '#ff5ac0'); grad.addColorStop(1, '#e0a458');
-    ctx.strokeStyle = grad; ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#4fc1ff'; ctx.lineWidth = 1.6;
     ctx.beginPath();
     const step = scopeData.length / r.width;
     for (let x = 0; x < r.width; x++) {

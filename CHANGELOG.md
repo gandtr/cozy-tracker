@@ -116,6 +116,15 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Changed
 
+- **The site**: the landing page has a section on the plugin for Claude and Codex (unofficial,
+  installed from this repository, running on your computer) with the install commands for each
+  client and a recording of the player panel in the Claude desktop app
+  (`assets/panel-demo.mp4`). Every page drops its gradients for solid colours, in CSS and on the
+  canvases; body copy and labels reach 7:1 contrast, controls get a 3:1 boundary and a focus ring,
+  the landing page's body text is 16 px and no label is under 12 px. The tracker page's grid takes
+  the player panel's text colours. The landing and listen copy is rewritten in plain terms, with
+  every number checked against the repository; the Unity tab is gone, since there is no Unity
+  runtime. `tests/pages-a11y.test.js` holds the contrast, size and no-gradient floors.
 - **The Codex setup is one entry for every project**, in Codex's own `config.toml` (`codex mcp add`), with no `--root`:
   the Codex CLI and the Codex in the ChatGPT desktop app start the server in the session's folder,
   which it serves. An entry in a project's `.codex/config.toml` may still pin that project. The

@@ -128,7 +128,13 @@ On 2026-12-19 the maintainer ran the current player on Linux in two apps:
   worked.
 
 In both apps the panel showed a generator song as read-only, as it should. Editing and saving
-were not tried in either app.
+were not tried in either app on Linux.
+
+The same day the maintainer recorded the current player in a conversation in the Claude desktop
+app on macOS (the recording on the site's front page, `assets/panel-demo.mp4`). The panel played
+a song, muted channels, looped a pattern, changed two notes with Edit on and saved the song to
+its file. The recording does not show whether the assistant received the model-context update
+after the save.
 
 Claude's documentation ([Get started with MCP Apps](https://claude.com/docs/connectors/building/mcp-apps/getting-started))
 says MCP Apps render in Claude Desktop for local servers. Interactive connectors also work in

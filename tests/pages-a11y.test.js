@@ -9,8 +9,9 @@ import vm from 'node:vm';
 
 const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const pages = { landing: read('index.html'), listen: read('listen/index.html'), player: read('player/index.html'),
-  embed: read('embed/index.html'), share: read('s/cobalt-glider/index.html') };
+  embed: read('embed/index.html'), share: read('s/cobalt-glider/index.html'), privacy: read('privacy/index.html') };
 const jukeboxSource = read('listen/jukebox.js');
+const trackerSource = read('player/tracker.js');
 
 // ---------- contrast ----------
 const styles = (html) => [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n');
@@ -52,9 +53,13 @@ test('the contrast helper matches the WCAG reference values', () => {
   assert.equal(contrast('#777777', '#ffffff').toFixed(2), '4.48');
 });
 
-test('landing page text colours reach 4.5:1 on every surface they are used on', () => {
+// Body copy and anything a visitor reads to understand a page: 7:1 (WCAG AAA). Every other text
+// at least 4.5:1; control boundaries at least 3:1.
+const READ = 7, TEXT = 4.5, BOUNDARY = 3;
+
+test('landing page text colours reach 7:1 on every surface they are used on', () => {
   const css = styles(pages.landing), vars = customProperties(pages.landing);
-  // The small (9.5-12.5 px) text runs use --muted; body copy --dim; headings --text.
+  // Labels and small mono text use --muted; body copy --dim; headings --text.
   const surfaces = {
     '--bg': vars['--bg'], '--bar': vars['--bar'], '--panel': vars['--panel'],
     '.hero-card': declared(css, '.hero-card', 'background'),
@@ -68,24 +73,97 @@ test('landing page text colours reach 4.5:1 on every surface they are used on', 
     '.demo-console': declared(css, '.demo-console', 'background'),
     '.cat-item:hover': declared(css, '.cat-item:hover', 'background'),
     '.ff-site': declared(css, '.ff-site', 'background'),
+    '.install-card': declared(css, '.install-card', 'background'),
+    '.plug-rule': declared(css, '.plug-rule', 'background'),
+    '--panel2': vars['--panel2'],
   };
   const failures = [];
   for (const token of ['--muted', '--dim', '--text']) {
     for (const [name, bg] of Object.entries(surfaces)) {
       const ratio = contrast(vars[token], resolve(bg, vars));
-      if (ratio < 4.5) failures.push(`${token} on ${name}: ${ratio.toFixed(2)}`);
+      if (ratio < READ) failures.push(`${token} on ${name}: ${ratio.toFixed(2)}`);
     }
   }
-  // --dim and --text also sit on the lighter panel2 controls (section buttons, jukebox rows).
-  for (const token of ['--dim', '--text']) {
-    const ratio = contrast(vars[token], vars['--panel2']);
-    if (ratio < 4.5) failures.push(`${token} on --panel2: ${ratio.toFixed(2)}`);
+  // Coloured text (links, the live state, the queued section, the layer counts) on the page surfaces.
+  for (const token of ['--cyan', '--magenta', '--gold', '--green']) {
+    for (const surface of ['--bg', '--panel', '--panel2']) {
+      const ratio = contrast(vars[token], vars[surface]);
+      if (ratio < TEXT) failures.push(`${token} on ${surface}: ${ratio.toFixed(2)}`);
+    }
   }
-  // Code comments in the snippets.
-  const comment = resolve(declared(css, '.cmt', 'color'), vars);
-  const code = contrast(comment, resolve(declared(css, 'pre', 'background'), vars));
-  if (code < 4.5) failures.push(`.cmt on pre: ${code.toFixed(2)}`);
+  // Dark ink on the solid accent fills: the primary buttons, the active section, the jukebox's play.
+  for (const fill of ['--cyan', '--cyan-hover', '--magenta']) {
+    const ratio = contrast(vars['--ink'], vars[fill]);
+    if (ratio < READ) failures.push(`--ink on ${fill}: ${ratio.toFixed(2)}`);
+  }
+  // Code comments in the snippets, and the snippets' text.
+  const pre = resolve(declared(css, 'pre', 'background'), vars);
+  for (const sel of ['.cmt', 'pre']) {
+    const ratio = contrast(resolve(declared(css, sel, 'color'), vars), pre);
+    if (ratio < READ) failures.push(`${sel} on pre: ${ratio.toFixed(2)}`);
+  }
+  // Control boundaries.
+  for (const surface of ['--bg', '--panel', '--panel2']) {
+    const ratio = contrast(vars['--ctl-line'], vars[surface]);
+    if (ratio < BOUNDARY) failures.push(`--ctl-line on ${surface}: ${ratio.toFixed(2)}`);
+  }
   assert.deepEqual(failures, []);
+});
+
+// Font sizes in px from `font:` shorthands and `font-size:` declarations.
+const pxSizes = (css) => [...css.matchAll(/font(?:-size)?\s*:\s*(?:[^;{}]*?\s)?(\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
+
+test('the landing, listen and privacy pages set no text under 12 px, and the landing body at 16 px', () => {
+  for (const name of ['landing', 'listen', 'privacy']) {
+    const small = pxSizes(styles(pages[name])).filter((px) => px < 12);
+    assert.deepEqual(small, [], `${name}: sizes under 12 px`);
+  }
+  assert.match(rule(styles(pages.landing), 'body'), /font:\s*400 16px/);
+  // The jukebox styles itself in rem: nothing under .75rem (12 px).
+  const rems = [...jukeboxSource.matchAll(/font(?:-size)?\s*:\s*(?:[^;{}"]*?\s)?(\d*\.?\d+)rem/g)].map((m) => Number(m[1]));
+  assert.deepEqual(rems.filter((r) => r < 0.75), [], 'jukebox sizes under .75rem');
+  // The tracker's own CSS.
+  const trackerCss = trackerSource.slice(trackerSource.indexOf('const CSS = `'), trackerSource.indexOf('`;', trackerSource.indexOf('const CSS = `')));
+  assert.deepEqual(pxSizes(trackerCss).filter((px) => px < 12), [], 'tracker sizes under 12 px');
+});
+
+test('the site draws no gradients: solid colours in CSS and on every canvas', () => {
+  for (const name of ['landing', 'listen', 'privacy', 'player', 'share']) {
+    assert.doesNotMatch(pages[name], /gradient\(/i, `${name} has a CSS gradient`);
+    assert.doesNotMatch(pages[name], /create(?:Linear|Radial|Conic)Gradient/, `${name} draws a canvas gradient`);
+  }
+  for (const [name, source] of [['listen/jukebox.js', jukeboxSource], ['player/tracker.js', trackerSource]]) {
+    assert.doesNotMatch(source, /gradient\(|create(?:Linear|Radial|Conic)Gradient/i, `${name} uses a gradient`);
+  }
+  // The embed player's only gradient is its slider's two-colour hard stop (tests/embed.test.js).
+});
+
+test('every page shows a focus ring', () => {
+  for (const name of ['landing', 'listen', 'privacy', 'embed', 'share']) {
+    assert.match(styles(pages[name]), /:focus-visible\s*\{[^}]*outline:\s*2px solid/, name);
+  }
+  assert.match(jukeboxSource, /button:focus-visible[^{]*\{\s*outline:2px solid/, 'the jukebox');
+  assert.match(trackerSource, /\.ct :focus-visible \{ outline: 2px solid/, 'the tracker');
+});
+
+test('the plugin section links its guides and shows the recording without autoplay', () => {
+  const html = pages.landing;
+  const section = html.slice(html.indexOf('<section class="band" id="plugin">'), html.indexOf('</section>', html.indexOf('id="plugin"')));
+  assert.ok(section.length > 0, 'the section exists');
+  assert.match(html, /<a href="#plugin">/, 'the nav links it');
+  for (const cmd of ['claude plugin marketplace add gandtr/cozy-tracker', 'claude plugin install cozy-tracker@cozy-audio',
+    'codex plugin marketplace add gandtr/cozy-tracker', 'codex plugin add cozy-tracker@cozy-audio', 'tool_timeout_sec = 180']) {
+    assert.ok(section.includes(cmd), cmd);
+    assert.ok(read('docs/plugin.md').includes(cmd), `docs/plugin.md documents ${cmd}`);
+  }
+  assert.match(section, /docs\/plugin\.md/);
+  assert.match(section, /docs\/mcp-app\.md/);
+  const video = /<video([^>]*)>/.exec(section)[1];
+  for (const attr of ['controls', 'playsinline', 'width="1104"', 'height="900"', 'poster="assets/panel-demo-poster.jpg"']) assert.ok(video.includes(attr), attr);
+  assert.match(video, /preload="(?:none|metadata)"/);
+  assert.doesNotMatch(video, /autoplay|loop|muted/);
+  assert.match(section, /<figcaption[^>]*>[^<]{80,}/, 'a caption that says what happens');
+  assert.ok(fs.existsSync(new URL('../assets/panel-demo.mp4', import.meta.url)));
 });
 
 test('--muted is only ever a text colour, so lightening it changes no surface', () => {
@@ -96,17 +174,19 @@ test('--muted is only ever a text colour, so lightening it changes no surface', 
   }
 });
 
-test('listen page text colours reach 4.5:1 on its surfaces, with the jukebox fallbacks too', () => {
+test('listen page text colours reach 7:1 on its surfaces, with the jukebox fallbacks too', () => {
   const vars = customProperties(pages.listen);
   for (const token of ['--muted', '--dim', '--text']) {
-    for (const surface of ['--bg', '--bar', '--panel']) {
-      assert.ok(contrast(vars[token], vars[surface]) >= 4.5, `${token} on ${surface}`);
+    for (const surface of ['--bg', '--bar', '--panel', '--panel2']) {
+      assert.ok(contrast(vars[token], vars[surface]) >= READ, `${token} on ${surface}`);
     }
   }
-  assert.ok(contrast(vars['--dim'], vars['--panel2']) >= 4.5, '--dim on --panel2');
-  // jukebox.js styles itself with var(--dim,#8b93a7) on var(--panel2,#1b1f2b) for hosts without tokens.
-  assert.ok(contrast('#8b93a7', '#1b1f2b') >= 4.5);
-  assert.ok(contrast('#8b93a7', '#14171f') >= 4.5);
+  // jukebox.js styles itself with var(--dim,#b7bfd0) on var(--panel2,#1b1f2b) for hosts without tokens.
+  assert.match(jukeboxSource, /var\(--dim,#b7bfd0\)/);
+  assert.doesNotMatch(jukeboxSource, /var\(--dim,#(?!b7bfd0)/, 'one --dim fallback');
+  assert.ok(contrast('#b7bfd0', '#1b1f2b') >= READ);
+  assert.ok(contrast('#b7bfd0', '#14171f') >= READ);
+  assert.ok(contrast('#6b7490', '#14171f') >= BOUNDARY, 'the jukebox control boundary fallback');
 });
 
 test('the landing and listen pages share one palette', () => {
@@ -114,11 +194,26 @@ test('the landing and listen pages share one palette', () => {
   for (const token of ['--bg', '--bar', '--panel', '--panel2', '--text', '--dim', '--muted']) assert.equal(a[token], b[token], token);
 });
 
-test('player page body text reaches 4.5:1', () => {
+test('player page body text reaches 7:1', () => {
   const body = rule(styles(pages.player), 'body');
   const color = body.match(/(?:^|[;\s])color:\s*(#[0-9a-f]{6})/i)[1];
   const background = body.match(/background:\s*(#[0-9a-f]{6})/i)[1];
-  assert.ok(contrast(color, background) >= 4.5);
+  assert.ok(contrast(color, background) >= READ);
+});
+
+test('the tracker\'s text tokens and grid colours reach their floors on its panels', () => {
+  const tokens = Object.fromEntries([...trackerSource.match(/\.ct \{([^}]*)\}/)[1].matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2]]));
+  for (const token of ['--text', '--dim']) {
+    for (const surface of ['--panel', '--panel2']) assert.ok(contrast(tokens[token], tokens[surface]) >= READ, `${token} on ${surface}`);
+  }
+  assert.ok(contrast(tokens['--ctl-line'], tokens['--panel']) >= BOUNDARY, 'button boundary');
+  // The pattern canvas: the panel, its header, and the playing row (cyan 16 % over the panel).
+  const grid = ['#151821', '#11141c', '#1e3345'];
+  const text = JSON.parse(trackerSource.match(/const GRID_TEXT = (\{[^}]*\})/)[1].replace(/'/g, '"').replace(/(\w+):/g, '"$1":'));
+  for (const key of ['inst', 'vol', 'fx', 'rownum', 'rownumBeat', 'note']) {
+    for (const bg of grid) assert.ok(contrast(text[key], bg) >= TEXT, `${key} on ${bg}: ${contrast(text[key], bg).toFixed(2)}`);
+  }
+  for (const bg of grid) assert.ok(contrast(text.empty, bg) >= BOUNDARY, `the empty-cell dots on ${bg}`);
 });
 
 test('share page text colours reach 4.5:1 in its dark and light schemes', () => {

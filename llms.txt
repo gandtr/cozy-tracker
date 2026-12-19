@@ -6,7 +6,7 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 
 ## Pages
 
-- [Home](https://tracker.coze.org/): what Cozy Tracker is, the adaptive manifest and a live demo
+- [Home](https://tracker.coze.org/): what Cozy Tracker is, the Claude and Codex plugin with install steps and a recording of the player panel in the Claude desktop app, the adaptive manifest and a live demo
 - [Listen](https://tracker.coze.org/listen/): a jukebox of example songs playing in the browser
 - [Player](https://tracker.coze.org/player/): a browser tracker that plays and inspects IT, MOD, XM, S3M and SID modules and edits JSON songs; an Impulse Tracker module can be converted to an editable song in the page (the other formats play only)
 - [Embed player](https://github.com/gandtr/cozy-tracker/blob/main/docs/share.md): `https://tracker.coze.org/embed/?song=<url>` plays one module or song JSON in an iframe; share pages under `/s/` carry it for posted links

@@ -57,41 +57,43 @@ const CSS = `
 .jb .mono { font-family:ui-monospace,"SF Mono",Menlo,monospace; }
 .jb canvas.jb-viz { display:block; width:100%; height:170px; background:#0a0c10; cursor:pointer; }
 .jb .jb-vizbar { display:flex; align-items:center; gap:.4rem; padding:.45rem .9rem; border-top:1px solid var(--line,#2a3040); }
-.jb .jb-vmode { font:600 .7rem/1 ui-monospace,monospace; letter-spacing:.08em; color:var(--dim,#8b93a7);
-  background:var(--panel2,#1b1f2b); border:1px solid var(--line,#2a3040); border-radius:6px; padding:.28rem .55rem; cursor:pointer; }
+.jb .jb-vmode { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.08em; color:var(--dim,#b7bfd0);
+  background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.3rem .55rem; cursor:pointer; }
 .jb .jb-vmode.on { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
 .jb .jb-now { padding:.75rem 1rem .2rem; display:flex; align-items:baseline; gap:.8rem; }
 .jb .jb-title { font-size:1.08rem; font-weight:700; }
-.jb .jb-time { margin-left:auto; color:var(--dim,#8b93a7); font-size:.84rem; }
+.jb .jb-time { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.84rem; }
 .jb .jb-share { color:var(--cyan,#4fc1ff); font-size:.8rem; text-underline-offset:3px; }
-.jb .jb-share:focus-visible { outline:2px solid var(--cyan,#4fc1ff); outline-offset:2px; border-radius:3px; }
+.jb .jb-share:focus-visible, .jb button:focus-visible, .jb summary:focus-visible, .jb input:focus-visible {
+  outline:2px solid var(--cyan,#4fc1ff); outline-offset:2px; border-radius:3px; }
+.jb .jb-btn:focus-visible { border-radius:50%; }
 .jb .jb-controls { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; padding:.5rem 1rem .9rem; }
-.jb .jb-btn { flex-shrink:0; width:40px; height:40px; border-radius:50%; border:1px solid var(--line,#2a3040);
+.jb .jb-btn { flex-shrink:0; width:40px; height:40px; border-radius:50%; border:1px solid var(--ctl-line,#6b7490);
   background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; cursor:pointer; }
 .jb .jb-btn:hover { border-color:var(--cyan,#4fc1ff); }
-.jb .jb-btn.main { width:52px; height:52px; font-size:1.2rem; border:none; color:#12060f;
-  background:linear-gradient(135deg,var(--magenta,#ff5ac0),var(--gold,#e0a458)); }
+.jb .jb-btn.main { width:52px; height:52px; font-size:1.2rem; border:1px solid var(--cyan,#4fc1ff); color:#0b0d12;
+  background:var(--cyan,#4fc1ff); }
 .jb .jb-volwrap { display:inline-flex; align-items:center; gap:.4rem; margin-left:.4rem;
-  padding:.25rem .55rem; border-radius:999px; background:var(--panel2,#1b1f2b); border:1px solid var(--line,#2a3040); }
+  padding:.25rem .55rem; border-radius:999px; background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); }
 .jb .jb-mute { background:none; border:none; color:var(--text,#e6e9ef); font-size:.95rem; line-height:1;
   padding:0; cursor:pointer; width:22px; text-align:center; }
 .jb .jb-mute:hover { color:var(--cyan,#4fc1ff); }
 .jb .jb-vol { width:84px; accent-color:var(--cyan,#4fc1ff); cursor:pointer; margin:0; }
-.jb .jb-hint { margin-left:auto; color:var(--dim,#8b93a7); font-size:.75rem; }
+.jb .jb-hint { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.75rem; }
 .jb details { border-top:1px solid var(--line,#2a3040); }
-.jb summary { padding:.6rem 1rem; cursor:pointer; color:var(--dim,#8b93a7); font-size:.85rem; user-select:none; }
+.jb summary { padding:.6rem 1rem; cursor:pointer; color:var(--dim,#b7bfd0); font-size:.85rem; user-select:none; }
 .jb summary:hover { color:var(--cyan,#4fc1ff); }
 .jb .jb-track { display:flex; align-items:center; gap:.9rem; padding:.55rem 1rem; cursor:pointer; }
 .jb .jb-track:hover, .jb .jb-track:focus-visible { background:var(--panel2,#1b1f2b); }
 .jb .jb-track:focus-visible { outline:2px solid var(--cyan,#4fc1ff); outline-offset:-2px; }
 .jb .jb-track.current { background:var(--panel2,#1b1f2b); }
-.jb .jb-track .idx { color:var(--dim,#8b93a7); font-size:.8rem; width:1.4em; text-align:right; }
+.jb .jb-track .idx { color:var(--dim,#b7bfd0); font-size:.8rem; width:1.4em; text-align:right; }
 .jb .jb-track .t { font-weight:600; font-size:.92rem; }
-.jb .jb-track .n { color:var(--dim,#8b93a7); font-size:.78rem; }
+.jb .jb-track .n { color:var(--dim,#b7bfd0); font-size:.8rem; }
 .jb .jb-group:first-child { border-top:none; }
-.jb .jb-group { padding:.7rem 1rem .25rem; color:var(--gold,#e0a458); font:600 .7rem/1 ui-monospace,monospace;
+.jb .jb-group { padding:.7rem 1rem .25rem; color:var(--gold,#e0a458); font:600 .75rem/1 ui-monospace,monospace;
   letter-spacing:.1em; text-transform:uppercase; border-top:1px solid var(--line,#2a3040); }
-.jb .jb-track .dur { margin-left:auto; color:var(--dim,#8b93a7); font-size:.8rem; }
+.jb .jb-track .dur { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.8rem; }
 .jb .jb-eq { display:none; gap:2px; align-items:flex-end; height:13px; width:15px; }
 .jb .jb-track.playing .jb-eq { display:flex; }
 .jb .jb-track.playing .idx { display:none; }
@@ -121,13 +123,13 @@ export function mountJukebox(container, opts = {}) {
     <div class="jb">
       <canvas class="jb-viz" title="click to cycle visualizer" aria-hidden="true"></canvas>
       <div class="jb-vizbar" role="group" aria-label="visualizer">
-        <span style="color:var(--dim,#8b93a7); font-size:.72rem; margin-right:.3rem;" aria-hidden="true">viz</span>
+        <span style="color:var(--dim,#b7bfd0); font-size:.75rem; margin-right:.3rem;" aria-hidden="true">viz</span>
         <button class="jb-vmode on" data-m="wave" aria-pressed="true"><span aria-hidden="true">~</span> wave</button>
         <button class="jb-vmode" data-m="bars" aria-pressed="false"><span aria-hidden="true">||</span> bars</button>
         <button class="jb-vmode" data-m="rings" aria-pressed="false"><span aria-hidden="true">◎</span> rings</button>
       </div>
       <div class="jb-now">
-        <div class="jb-title" aria-live="polite">pick a track</div>
+        <div class="jb-title" aria-live="polite">Choose a track</div>
         <a class="jb-share" target="_blank" rel="noopener" hidden>share</a>
         <div class="jb-time mono">--:-- / --:--</div>
       </div>
@@ -140,7 +142,7 @@ export function mountJukebox(container, opts = {}) {
           <button class="jb-mute" title="mute or unmute" aria-label="mute or unmute">🔊</button>
           <input class="jb-vol" type="range" min="0" max="1" step="0.01" value="0.87" aria-label="volume">
         </div>
-        <span class="jb-hint">every track composed by a model</span>
+        <span class="jb-hint">${opts.tracks ? '' : 'each track names the model that composed it'}</span>
       </div>
       <details class="jb-list"${opts.collapsedPlaylist ? '' : ' open'}>
         <summary>playlist · ${tracks.length} tracks</summary>
@@ -240,7 +242,7 @@ export function mountJukebox(container, opts = {}) {
       const a = document.createElement('a');
       a.href = `https://${location.host}${location.pathname}`;
       a.textContent = `https://${location.host}`;
-      q('.jb-title').replaceChildren('⚠ audio needs HTTPS — try ', a);
+      q('.jb-title').replaceChildren('⚠ audio needs HTTPS: try ', a);
       throw Object.assign(new Error('secure context required for AudioWorklet'), { shown: true });
     }
     const created = player = new ChiptuneJsPlayer({ repeatCount: 0 });
@@ -410,11 +412,7 @@ export function mountJukebox(container, opts = {}) {
     if (c.width !== Math.round(r.width * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
     return { w: r.width, h: r.height, dpr };
   };
-  const grad3 = (ctx, w) => {
-    const g = ctx.createLinearGradient(0, 0, w, 0);
-    g.addColorStop(0, '#4fc1ff'); g.addColorStop(.5, '#ff5ac0'); g.addColorStop(1, '#e0a458');
-    return g;
-  };
+  const LINE = '#4fc1ff'; // one solid colour for every visualizer
 
   // The loop runs only while a track plays and the page is visible, and only while the canvas
   // is on screen unless opts.onLevel still wants levels (the landing page's hero meter). When
@@ -487,10 +485,8 @@ export function mountJukebox(container, opts = {}) {
     else { ctx.fillStyle = 'rgba(10,12,16,.28)'; ctx.fillRect(0, 0, w, h); }
 
     if (mode === 'wave') {
-      ctx.strokeStyle = grad3(ctx, w);
+      ctx.strokeStyle = LINE;
       ctx.lineWidth = 2;
-      ctx.shadowColor = 'rgba(79,193,255,.6)';
-      ctx.shadowBlur = 12;
       ctx.beginPath();
       const n = timeData ? timeData.length : 2;
       for (let x = 0; x <= w; x += 2) {
@@ -499,7 +495,6 @@ export function mountJukebox(container, opts = {}) {
         x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
       }
       ctx.stroke();
-      ctx.shadowBlur = 0;
     } else if (mode === 'bars') {
       const N = 48;
       const bw = w / N;
@@ -512,7 +507,7 @@ export function mountJukebox(container, opts = {}) {
           v /= 255;
         }
         const bh = v * (h - 16);
-        ctx.fillStyle = `hsla(${190 + (i / N) * 130}, 80%, 60%, .9)`;
+        ctx.fillStyle = LINE;
         ctx.fillRect(i * bw + 1, h - bh, bw - 2, bh);
         barPeaks[i] = calm ? bh : Math.max(bh, (barPeaks[i] || 0) - 1.6);
         ctx.fillStyle = 'rgba(230,233,239,.85)';
@@ -524,15 +519,8 @@ export function mountJukebox(container, opts = {}) {
       let bass = 0;
       if (freqData) { for (let i = 0; i < 24; i++) bass += freqData[i]; bass /= 24 * 255; }
       const R = Math.min(w, h) * 0.28 + bass * 14;
-      const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * (0.55 + bass * 0.5));
-      glow.addColorStop(0, `rgba(224,164,88,${0.25 + bass * 0.55})`);
-      glow.addColorStop(1, 'rgba(224,164,88,0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = grad3(ctx, w);
+      ctx.strokeStyle = LINE;
       ctx.lineWidth = 1.8;
-      ctx.shadowColor = 'rgba(255,90,192,.55)';
-      ctx.shadowBlur = 10;
       ctx.beginPath();
       const STEPS = 256;
       const n = timeData ? timeData.length : 2;
@@ -545,7 +533,6 @@ export function mountJukebox(container, opts = {}) {
       }
       ctx.closePath();
       ctx.stroke();
-      ctx.shadowBlur = 0;
     }
   }
   schedule(); // the idle frame

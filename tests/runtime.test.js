@@ -21,6 +21,7 @@ import { readBounded, readSongJson, tooLarge, MAX_SONG_JSON_BYTES, MAX_MODULE_BY
 import { sidFile } from '../player/module-kind.js';
 import { gainFromPos, posFromGain, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
 import * as cellEdit from '../player/cell-edit.js';
+import { channelColor } from '../player/mcp-app/theme.js';
 
 // ---------- CozyAdaptive (main thread): plans out, section reports in ----------
 
@@ -1615,7 +1616,7 @@ function trackerPage({ confirmAnswer = true, search = '', routes: initialRoutes 
       play(module) { this.loads.push(module); super.play(module); }
     },
     readWav, sidReport, prgFromPsid, TrackerDoc, gridFromSong, updateGridCell, createPreviewCompiler, sidFile,
-    gainFromPos, posFromGain, VOLUME_DEFAULT_POS, ...cellEdit,
+    gainFromPos, posFromGain, VOLUME_DEFAULT_POS, channelColor, ...cellEdit,
     readBounded, readSongJson: (r) => readSongJson(r, jsonLimit), tooLarge, MAX_SONG_JSON_BYTES: jsonLimit, MAX_MODULE_BYTES: moduleLimit,
     window: { isSecureContext: true, AudioContext: class { get audioWorklet() { return {}; } } },
     document: { getElementById: pageEl, createElement: (tag) => { const n = new Node(tag); if (tag === 'canvas') canvases.push(n); return n; }, body, documentElement: new Node('html') },
