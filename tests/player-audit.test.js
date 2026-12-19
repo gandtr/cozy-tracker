@@ -77,7 +77,8 @@ function keyboardJukebox() {
     .replace(/import \{ ChiptuneJsPlayer \} from [^\n]+/, '').replace('export function mountJukebox', 'function mountJukebox');
   vm.runInContext(source, context);
   const mounted = context.mountJukebox(container, { base: '/', keyboard: true });
-  const rows = rowsParent.children.filter((c) => c.attributes.role === 'button');
+  // A row sits in a line of the list, beside its "copy link" button.
+  const rows = rowsParent.children.flatMap((c) => [c, ...(c.children ?? [])]).filter((c) => c.attributes.role === 'button');
 
   // Dispatch a keydown on `target`: its own listeners and its ancestors', then the window's.
   const press = (target, code) => {

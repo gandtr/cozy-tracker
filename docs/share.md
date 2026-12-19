@@ -102,3 +102,9 @@ no cookies, stores nothing and sends nothing anywhere else. A share page loads o
 `s/<name>/` on tracker.coze.org has a share page for each track of the jukebox
 (`listen/jukebox.js`), pointing at the module already in `demos/`. `node tools/share-site.js`
 writes them and `node tools/share-site.js --check` checks them; the tests run the check.
+
+To get a track's link, use "copy link" in the jukebox (on the landing page and `/listen/`): each
+playlist row has one, and so does the track that is playing. It copies the share page's address;
+"share page" opens it. A share page has the iframe code for other sites under "Embed this player".
+A jukebox with its own tracks (`opts.tracks`) shows the same for every track that names a `share`
+URL.

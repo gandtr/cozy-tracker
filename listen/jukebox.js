@@ -8,8 +8,9 @@
  * opts.tracks replaces the built-in playlist (the site's demos, which the npm package leaves out):
  *   mountJukebox(el, { base: "music/", tracks: [{ file: "theme.it", title: "Theme", note: "title screen" }] });
  * opts.onPlay() runs whenever a track starts, e.g. to stop other audio on the page.
- * A track's `share` (a URL) shows as a "share" link while it plays; the built-in tracks link their
- * s/<slug>/ pages beside demos/.
+ * A track's `share` (a URL) is its share page: "copy link" on its playlist row and beside the title
+ * of the chosen track puts that address on the clipboard, and "share page" opens it. The built-in
+ * tracks have their s/<slug>/ pages beside demos/.
  *
  * No autostart: audio begins only on an explicit user click.
  */
@@ -63,7 +64,18 @@ const CSS = `
 .jb .jb-now { padding:.75rem 1rem .2rem; display:flex; align-items:baseline; gap:.8rem; }
 .jb .jb-title { font-size:1.08rem; font-weight:700; }
 .jb .jb-time { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.84rem; }
-.jb .jb-share { color:var(--cyan,#4fc1ff); font-size:.8rem; text-underline-offset:3px; }
+.jb .jb-now { flex-wrap:wrap; row-gap:.3rem; }
+.jb .jb-share { color:var(--cyan,#4fc1ff); font-size:.8rem; text-underline-offset:3px; white-space:nowrap; }
+.jb .jb-copy, .jb .jb-rowcopy { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.04em; white-space:nowrap; cursor:pointer;
+  color:var(--text,#e6e9ef); background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.35rem .6rem; }
+.jb .jb-copy:hover, .jb .jb-rowcopy:hover { border-color:var(--cyan,#4fc1ff); color:var(--cyan,#4fc1ff); }
+.jb .jb-copy.done, .jb .jb-rowcopy.done { border-color:var(--green,#7ee787); color:var(--green,#7ee787); }
+.jb .jb-line { display:flex; align-items:center; }
+.jb .jb-line .jb-track { flex:1; min-width:0; }
+.jb .jb-line:hover, .jb .jb-line:has(.jb-track.current) { background:var(--panel2,#1b1f2b); }
+.jb .jb-rowcopy { flex-shrink:0; margin:0 1rem 0 .2rem; min-width:5.6em; }
+@media (max-width: 480px) { .jb .jb-rowcopy { margin-right:.7rem; padding:.35rem .45rem; min-width:0; } }
+.jb .jb-said { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .jb .jb-share:focus-visible, .jb button:focus-visible, .jb summary:focus-visible, .jb input:focus-visible {
   outline:2px solid var(--cyan,#4fc1ff); outline-offset:2px; border-radius:3px; }
 .jb .jb-btn:focus-visible { border-radius:50%; }
@@ -130,7 +142,9 @@ export function mountJukebox(container, opts = {}) {
       </div>
       <div class="jb-now">
         <div class="jb-title" aria-live="polite">Choose a track</div>
-        <a class="jb-share" target="_blank" rel="noopener" hidden>share</a>
+        <button class="jb-copy" type="button" hidden>copy link</button>
+        <a class="jb-share" target="_blank" rel="noopener" hidden>share page</a>
+        <span class="jb-said" role="status"></span>
         <div class="jb-time mono">--:-- / --:--</div>
       </div>
       <div class="jb-controls">
@@ -178,7 +192,20 @@ export function mountJukebox(container, opts = {}) {
       e.stopPropagation();
       if (!e.repeat) playTrack(i);
     });
-    rows.appendChild(row);
+    // The row is itself a button, so its "copy link" button sits beside it, not inside it.
+    const line = document.createElement('div');
+    line.className = 'jb-line';
+    line.appendChild(row);
+    if (shareHref(i)) {
+      const copy = document.createElement('button');
+      copy.className = 'jb-rowcopy';
+      copy.type = 'button';
+      copy.textContent = 'copy link';
+      copy.setAttribute('aria-label', `copy the share link of ${t.title}`);
+      copy.addEventListener('click', () => copyShare(i, copy));
+      line.appendChild(copy);
+    }
+    rows.appendChild(line);
     trackRows.push(row);
   });
 
@@ -293,15 +320,66 @@ export function mountJukebox(container, opts = {}) {
     updateNow(); markRows();
   }
 
+  // A track's share page: the one it names, or for the built-in playlist its s/<slug>/ page.
+  function shareHref(i) {
+    return typeof tracks[i].share === 'string' && tracks[i].share ? tracks[i].share : opts.tracks ? null : builtInShare(base, tracks[i].file);
+  }
+
+  // The chosen track's "copy link" button and "share page" link, beside its title.
   function showShare(i) {
-    const link = q('.jb-share');
+    const link = q('.jb-share'), copy = q('.jb-copy');
+    const href = shareHref(i);
+    if (copy) {
+      copy.hidden = !href;
+      if (href) copy.setAttribute('aria-label', `copy the share link of ${tracks[i].title}`);
+    }
     if (!link) return;
-    const href = typeof tracks[i].share === 'string' ? tracks[i].share : opts.tracks ? null : builtInShare(base, tracks[i].file);
     link.hidden = !href;
     if (!href) return;
     link.href = href;
     link.setAttribute('aria-label', `share page for ${tracks[i].title} (new tab)`);
   }
+
+  // Puts the whole address of a track's share page on the clipboard and says so on the button for
+  // a moment. Where the browser refuses the clipboard, the page opens in a new tab instead.
+  const copyTimers = new Map();
+  async function copyShare(i, button) {
+    const href = tracks[i] && shareHref(i);
+    if (!href) return false;
+    let url = href;
+    try { url = new URL(href, document.baseURI).href; } catch { /* keep the address as given */ }
+    let copied = false;
+    try { await navigator.clipboard.writeText(url); copied = true; } catch { copied = copyByCommand(url); }
+    if (disposed) return copied;
+    if (!copied) { window.open?.(url, '_blank', 'noopener'); return false; }
+    q('.jb-said').textContent = `link copied: ${tracks[i].title}`;
+    if (button) {
+      button.textContent = 'copied';
+      button.classList.add('done');
+      clearTimeout(copyTimers.get(button));
+      copyTimers.set(button, setTimeout(() => {
+        copyTimers.delete(button);
+        button.textContent = 'copy link';
+        button.classList.remove('done');
+      }, 1800));
+    }
+    return true;
+  }
+  // The older way, for pages the Clipboard API is closed to (plain http, an iframe without the permission).
+  function copyByCommand(text) {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return Boolean(ok);
+    } catch { return false; }
+  }
+  q('.jb-copy')?.addEventListener('click', () => { if (cur >= 0) copyShare(cur, q('.jb-copy')); });
 
   async function playTrack(i) {
     if (disposed) return;
