@@ -13,8 +13,9 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 - An embed player for posted links: `embed/?song=<url>` (on the site,
   <https://tracker.coze.org/embed/>) plays one module (`.it`, `.mod`, `.xm`, `.s3m`, `.sid`) or song
   JSON in an iframe, with Play/Stop, seek, volume, a level meter and a link to the full tracker; in
-  a frame from about 300 px tall it shows the playing pattern. The engine and the song load on the
-  first click. `cozy-share` (`tools/share.js`) writes a static share page for a song: Open Graph and
+  a frame from about 300 px tall it shows the pattern: the first one while idle (song JSON and
+  Impulse Tracker modules, read from the file by `player/it-grid.js`), then the playing one. The
+  engine loads on the first click; a tall frame fetches the song when it opens. `cozy-share` (`tools/share.js`) writes a static share page for a song: Open Graph and
   X player tags, an oEmbed file, a 1200 × 630 waveform card rendered from the module, and the
   module, deterministically, with `--check`. The jukebox's tracks have share pages under `s/`, and
   the jukebox links them. See [docs/share.md](docs/share.md).

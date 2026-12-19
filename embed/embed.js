@@ -1,13 +1,15 @@
 // The embed player page (embed/index.html): one song, Play/Stop, position and seek, volume, a level
-// meter and, in a tall frame, the playing pattern. Audio starts only on a click in the frame; the
-// engine (libopenmpt's AudioWorklet, about 1.5 MB, or cRSID for SID) and the song itself are
-// fetched on the first Play, so an idle frame costs little. The pure parts are embed-core.js.
+// meter and, in a tall frame, the pattern. Audio starts only on a click in the frame, and the
+// engine (libopenmpt's AudioWorklet, about 1.5 MB, or cRSID for SID) is fetched on the first Play.
+// A tall frame fetches the song when it opens, to show its first pattern while idle; a compact
+// one, or a browser asking to save data, fetches it on the first Play. The pure parts are
+// embed-core.js.
 //
 // Runs in a sandboxed cross-origin iframe (allow-scripts allow-same-origin allow-popups): no
 // dialogs, no forms, no storage, no top-level navigation; the one link opens a new tab.
 import {
   readParams, displayTitle, formatTime, seekText, trackerHref, siteRoot, cellParts, emptyField,
-  rowWindow, transport, fetchError, engineError, looksLikeJson,
+  rowWindow, transport, fetchError, engineError, looksLikeJson, drawable,
 } from './embed-core.js';
 import { readBounded, MAX_MODULE_BYTES, MAX_SONG_JSON_BYTES, tooLarge } from '../player/read-bounded.js';
 import { gainFromPos, VOLUME_DEFAULT_POS } from '../player/volume-taper.js';
@@ -31,7 +33,8 @@ let generation = 0;           // a newer Play or Stop makes older async work moo
 let ctx = null;               // the AudioContext, made inside the first Play click
 const engines = {};           // 'mpt' | 'sid' -> { player, ready }
 let engine = null;            // the engine of the loaded song
-let song = null;              // promise of { engine, data, own, seconds, grid } once fetched
+let source = null;            // promise of the fetched file: { json } or { bytes, mk }
+let song = null;              // promise of { engine, data, own, seconds, grid }, ready to play
 let ownTitle = '';
 let dur = NaN, pos = 0, order = -1, pattern = -1, row = -1, vu = [];
 let grid = null;              // { channels, patterns: [{ rows }], orders: [{ pat }] }
@@ -169,7 +172,16 @@ $('play').addEventListener('click', () => (state === 'playing' || state === 'loa
 
 // ---- fetching and compiling --------------------------------------------------------------------
 
-async function loadSong() {
+/** The song's file, fetched once: the idle preview and Play share it. A failed fetch is tried again. */
+function fetched() {
+  if (!source) {
+    source = fetchSource();
+    source.catch(() => { source = null; });
+  }
+  return source;
+}
+
+async function fetchSource() {
   const { href, name, kind } = params.song;
   let res;
   try {
@@ -186,9 +198,15 @@ async function loadSong() {
     let json;
     try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Shown('The song file is not valid JSON.'); }
     if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Shown('The song file is not a song.');
-    return compile(json);
+    return { json };
   }
-  const mk = moduleKind(bytes, name);
+  return { bytes, mk: moduleKind(bytes, name) };
+}
+
+async function loadSong() {
+  const file = await fetched();
+  if (file.json) return compile(file.json);
+  const { bytes, mk } = file;
   if (mk.kind === 'sid') {
     const module = sidFile(bytes);
     return { engine: 'sid', data: module, own: module.meta.title, seconds: NaN, grid: null };
@@ -216,6 +234,41 @@ async function compile(json) {
   const it = r.it;
   const data = it.byteOffset === 0 && it.byteLength === it.buffer.byteLength ? it.buffer : it.slice().buffer;
   return { engine: 'mpt', data, own, seconds: r.seconds ?? NaN, grid: null };
+}
+
+// ---- the idle preview: the first pattern, before Play -------------------------------------------
+
+let previewed = false;
+/**
+ * In a tall frame, fetch the song and draw its first pattern without the audio engine: song JSON
+ * and Impulse Tracker modules, which are read here; other modules show their pattern once they
+ * play. Not where the browser asks to save data. A preview only: what fails here is reported by
+ * Play, which fetches again.
+ */
+async function preview() {
+  if (previewed || !params.song.ok || !tall.matches || navigator.connection?.saveData) return;
+  previewed = true;
+  try {
+    const file = await fetched();
+    let g = null, own = '';
+    if (file.json) {
+      own = typeof file.json.title === 'string' ? file.json.title : '';
+      if (drawable(file.json)) {
+        const { gridFromSong } = await import('../player/pattern-grid.js');
+        g = gridFromSong(file.json);
+      }
+    } else if (file.mk.kind !== 'sid') {
+      own = moduleTitle(file.bytes, file.mk.kind);
+      const { isIt, gridFromIt } = await import('../player/it-grid.js');
+      if (isIt(file.bytes)) g = gridFromIt(file.bytes);
+    }
+    if (own && !ownTitle) { ownTitle = own; showTitle(); }
+    if (!g?.patterns?.length || !g.channels.length || grid) return; // nothing to draw, or the engine's own grid is here
+    const first = g.patterns[g.orders?.[0]?.pat ?? 0];
+    for (let r = 0; r <= 2 * SPAN && r < first.rows.length; r++) void first.rows[r]; // a song JSON's rows are built on reading: any that cannot be built stops the preview here
+    grid = g;
+    buildGrid();
+  } catch { /* no preview */ }
 }
 
 // ---- the engines -------------------------------------------------------------------------------
@@ -352,20 +405,26 @@ function buildGrid() {
   drawGrid(true);
 }
 
-/** The pattern at the playing position (or the first order when stopped), rows written only when they change. */
+/**
+ * The pattern at the playing position, the playing row in the middle; when not playing, the first
+ * order's pattern from its first row (the page puts the rows under the head then). Rows are
+ * written only when they change.
+ */
 function drawGrid(force = false) {
   if (!cells.length || !grid) return;
   const at = order >= 0 ? order : 0;
   const pat = pattern >= 0 ? pattern : grid.orders?.[at]?.pat ?? 0;
   const p = grid.patterns[pat];
+  const playing = state === 'playing';
   const current = row >= 0 ? row : 0;
-  const key = `${pat}:${current}:${state}`;
+  const centre = playing ? current : SPAN;
+  const key = `${pat}:${centre}:${state}`;
   if (!force && key === shown) return;
   shown = key;
   const count = p?.rows?.length ?? 0;
-  rowWindow(count, current, SPAN).forEach((r, i) => {
+  rowWindow(count, centre, SPAN).forEach((r, i) => {
     const { el, num, ch } = cells[i];
-    el.className = r < 0 ? 'r out' : `r${r % BAR === 0 ? ' measure' : r % BEAT === 0 ? ' beat' : ''}${r === current && state === 'playing' ? ' now' : ''}`;
+    el.className = r < 0 ? 'r out' : `r${r % BAR === 0 ? ' measure' : r % BEAT === 0 ? ' beat' : ''}${r === current && playing ? ' now' : ''}`;
     if (r < 0) return;
     num.textContent = String(r).padStart(2, '0');
     const line = p.rows[r] ?? [];
@@ -417,7 +476,7 @@ function tick() {
   else frame = requestAnimationFrame(tick);
 }
 document.addEventListener('visibilitychange', wake);
-tall.addEventListener?.('change', () => drawGrid(true));
+tall.addEventListener?.('change', () => { drawGrid(true); preview(); });
 
 // ---- start -------------------------------------------------------------------------------------
 
@@ -426,6 +485,7 @@ showTitle();
 if (params.song.ok) {
   $('open').href = trackerHref(params.song.href, location.href);
   say('Press Play to listen.');
+  preview();
 } else {
   $('play').disabled = true;
   $('open').href = trackerHref(null, location.href);
