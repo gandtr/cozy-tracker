@@ -417,6 +417,10 @@ those 23 the pages credit which one, and when) and compiled with `json2it` (`jso
 tunes). Their samples are synthesized,
 plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tracker: `player/?song=../demos/night_bus.it`.
 
+`demos/x68k/` holds the 25 songs of a Sharp X68000 game's soundtrack as HBO1 files, the stream the
+game's own player reads. The X68000 page (`x68k/`) plays them on an emulated Yamaha YM2151; the
+tracker does not open them.
+
 ## Layout
 
 - `songs/` — song sources (`demo.json`, the Lantern Walk example and its generator) and
@@ -431,10 +435,13 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
 - `examples/` — the adaptive starter: a playable scene with its cue's source
 - `sid/` — the C64 SID driver (6502) and its format
 - `player/` — the browser tracker, the adaptive and score runtimes, vendored chiptune3 +
-  libopenmpt and the cRSID build
+  libopenmpt, and the cRSID and ymfm YM2151 builds
 - `listen/` — the jukebox
+- `x68k/` — the X68000 page: a Sharp X68000 soundtrack (HBO1 songs in `demos/x68k/`) played on an
+  emulated YM2151, built from `engines/x68k/hbo.c` and `vendor/ymfm/` by `tools/build-hbo-wasm.sh`
 - `embed/` and `s/`: the embed player, and the share pages of the jukebox's tracks
 - `engines/godot/` — CozyAdaptive for Godot 4
+- `engines/x68k/` — the HBO1 player core of a Sharp X68000 game (the X68000 page runs it)
 - `demos/` — prebuilt modules and manifests
 - `docs/` — [composing.md](docs/composing.md) (the starter composing guide),
   [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),

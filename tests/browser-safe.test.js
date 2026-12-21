@@ -27,7 +27,7 @@ const NODE_ONLY = new RegExp(`^(?:node:|(?:${builtins.map((m) => m.replace(/[.*+
 const IMPORT = /\b(?:(?:import|export)\s+(?:[\w*{}\s,$]+?\s+from\s+)?|import\s*\(\s*)['"]([^'"]+)['"]/g;
 
 test('browser modules import nothing Node-only', () => {
-  const roots = [...BROWSER_SAFE, ...listJs('tools/hosted'), ...listJs('player'), ...listJs('embed')]
+  const roots = [...BROWSER_SAFE, ...listJs('tools/hosted'), ...listJs('player'), ...listJs('embed'), ...listJs('x68k')]
     .filter((rel) => fs.existsSync(path.join(ROOT, rel)));
   const seen = new Set(), problems = [];
   const visit = (rel) => {

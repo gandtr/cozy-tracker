@@ -10,6 +10,13 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- An X68000 page (`x68k/`, on the site <https://tracker.coze.org/x68k/>): the 25-track soundtrack
+  of Heliobane for the Sharp X68000 (`demos/x68k/*.hbo`), played in the browser from the game's
+  song files. The game's player core (`engines/x68k/hbo.c`) and ymfm's YM2151 at 4 MHz are built
+  to WebAssembly (`player/vendor/ymfm/hbo-ym2151.wasm`, by `tools/build-hbo-wasm.sh`) and run in
+  an AudioWorklet. The page has a mute and a solo for each of the eight FM channels with their
+  notes, pans and levels, a loop switch (off: a looping track plays once, then the next starts),
+  the jukebox's visualizers, and background and lock-screen playback.
 - The jukebox plays C64 SID tunes: a `.sid` track goes through the SID engine (cRSID), which is
   fetched when the first one is chosen. A track's `seconds` is how long the jukebox plays a SID
   tune before it moves on. The showcase has two, Crystal Courier and Hedgerow Reel
