@@ -9,7 +9,8 @@ import vm from 'node:vm';
 
 const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const pages = { landing: read('index.html'), listen: read('listen/index.html'), player: read('player/index.html'),
-  embed: read('embed/index.html'), share: read('s/cobalt-glider/index.html'), privacy: read('privacy/index.html') };
+  embed: read('embed/index.html'), share: read('s/cobalt-glider/index.html'), privacy: read('privacy/index.html'),
+  x68k: read('x68k/index.html') };
 const jukeboxSource = read('listen/jukebox.js');
 const trackerSource = read('player/tracker.js');
 
@@ -113,8 +114,8 @@ test('landing page text colours reach 7:1 on every surface they are used on', ()
 // Font sizes in px from `font:` shorthands and `font-size:` declarations.
 const pxSizes = (css) => [...css.matchAll(/font(?:-size)?\s*:\s*(?:[^;{}]*?\s)?(\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
 
-test('the landing, listen and privacy pages set no text under 12 px, and the landing body at 16 px', () => {
-  for (const name of ['landing', 'listen', 'privacy']) {
+test('the landing, listen, X68000 and privacy pages set no text under 12 px, and the landing body at 16 px', () => {
+  for (const name of ['landing', 'listen', 'x68k', 'privacy']) {
     const small = pxSizes(styles(pages[name])).filter((px) => px < 12);
     assert.deepEqual(small, [], `${name}: sizes under 12 px`);
   }
@@ -128,7 +129,7 @@ test('the landing, listen and privacy pages set no text under 12 px, and the lan
 });
 
 test('the site draws no gradients: solid colours in CSS and on every canvas', () => {
-  for (const name of ['landing', 'listen', 'privacy', 'player', 'share']) {
+  for (const name of ['landing', 'listen', 'x68k', 'privacy', 'player', 'share']) {
     assert.doesNotMatch(pages[name], /gradient\(/i, `${name} has a CSS gradient`);
     assert.doesNotMatch(pages[name], /create(?:Linear|Radial|Conic)Gradient/, `${name} draws a canvas gradient`);
   }
@@ -139,7 +140,7 @@ test('the site draws no gradients: solid colours in CSS and on every canvas', ()
 });
 
 test('every page shows a focus ring', () => {
-  for (const name of ['landing', 'listen', 'privacy', 'embed', 'share']) {
+  for (const name of ['landing', 'listen', 'x68k', 'privacy', 'embed', 'share']) {
     assert.match(styles(pages[name]), /:focus-visible\s*\{[^}]*outline:\s*2px solid/, name);
   }
   assert.match(jukeboxSource, /button:focus-visible[^{]*\{\s*outline:2px solid/, 'the jukebox');

@@ -54,6 +54,19 @@ their own licenses. Their license texts stay with them in the tree.
 - Changed here: see [vendor/crsid/README.md](vendor/crsid/README.md). `vendor/crsid/wasm/` is
   this project's WebAssembly interface (MIT).
 
+### ymfm
+
+- Where: `vendor/ymfm/` (C++ source, the YM2151 files only) and
+  `player/vendor/ymfm/hbo-ym2151.wasm` (built from it by `tools/build-hbo-wasm.sh`)
+- What: an emulator of the Yamaha YM2151 (OPM) FM chip. The X68000 page (`x68k/`) plays Sharp
+  X68000 songs through it.
+- Author: Aaron Giles. Source: https://github.com/aaronsgiles/ymfm (commit 81aec25)
+- License: BSD-3-Clause. Text: [vendor/ymfm/LICENSE](vendor/ymfm/LICENSE), and beside the built
+  file: [player/vendor/ymfm/LICENSE](player/vendor/ymfm/LICENSE)
+- Unchanged. `vendor/ymfm/wasm/` is this project's WebAssembly interface (MIT). If you ship the
+  built file, this notice has to travel with it: the BSD license asks binary redistributions to
+  reproduce it.
+
 ## Not included, but needed by a runtime
 
 - godot-openmpt (MIT), https://github.com/Dudejoe870/godot-openmpt: the GDExtension

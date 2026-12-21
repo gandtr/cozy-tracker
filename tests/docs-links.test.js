@@ -56,8 +56,8 @@ test('every relative Markdown link resolves to a file in the repository', () => 
 });
 
 const sharePages = fs.readdirSync(path.join(ROOT, 's')).map((d) => `s/${d}/index.html`);
-const pages = ['index.html', 'listen/index.html', 'player/index.html', 'embed/index.html', ...sharePages];
-const scripts = ['listen/jukebox.js', 'embed/embed.js'];
+const pages = ['index.html', 'listen/index.html', 'x68k/index.html', 'player/index.html', 'embed/index.html', ...sharePages];
+const scripts = ['listen/jukebox.js', 'embed/embed.js', 'x68k/opm-player.js'];
 
 function localReferences(file) {
   // A script's doc comment shows usage from another page: only its code counts.
