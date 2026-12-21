@@ -479,6 +479,7 @@ export function mountX68kShowcase(container, opts = {}) {
   const now = () => (typeof performance === 'object' ? performance.now() : Date.now());
 
   const failPlayback = (message) => {
+    player?.stop();
     state = 'stopped';
     bg?.stopped();
     setText(titleEl, message);
@@ -547,6 +548,8 @@ export function mountX68kShowcase(container, opts = {}) {
     const req = ++generation;
     const valid = () => !disposed && req === generation;
     const t = tracks[i];
+    // The track that plays stops now: if the next one cannot be fetched, nothing plays on unseen.
+    player?.stop();
     cur = i;
     state = 'loading';
     pos = 0;

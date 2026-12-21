@@ -253,6 +253,7 @@ function showcase({ reduced = false, hash = '' } = {}) {
   };
   const media = { matches: reduced, addEventListener() {}, removeEventListener() {} };
   let port = null, clock = 0, nextId = 0;
+  const net = { fail: false };
   class AudioContext {
     constructor() { this.state = 'running'; this.destination = {}; }
     get audioWorklet() { return { addModule: async () => {} }; }
@@ -271,7 +272,7 @@ function showcase({ reduced = false, hash = '' } = {}) {
     matchMedia: () => media, addEventListener() {}, removeEventListener() {},
     requestAnimationFrame: (fn) => { frames.push(fn); return ++nextId; }, cancelAnimationFrame() {},
     setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return ++nextId; }, clearTimeout() {},
-    fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) }),
+    fetch: async (url) => (net.fail && !String(url).endsWith('.wasm') ? { ok: false, status: 500 } : { ok: true, arrayBuffer: async () => new ArrayBuffer(4) }),
     createBackgroundAudio: () => bg, gainFromPos: (p) => p, VOLUME_DEFAULT_POS: 0.87,
   });
   const source = playerSource.replace(/^import [^\n]+\n/gm, '').replace(/import\.meta\.url/g, '"http://localhost/x68k/opm-player.js"')
@@ -281,7 +282,7 @@ function showcase({ reduced = false, hash = '' } = {}) {
   const runFrames = (max = 1) => { let n = 0; while (frames.length && n < max) { frames.shift()(); n++; } return n; };
   const report = (over = {}) => ({ cmd: 'pos', pos: 1, loops: 0, ticks: 60, channels: 6, nb: 240,
     levels: [255, 128, 0, 0, 0, 0, 0, 0], pans: [3, 1, 2, 3, 3, 3, 0, 0], notes: [54, 45, -1, -1, -1, -1, -1, -1], algs: [4, 5, 0, 0, 0, 0, 0, 0], ...over });
-  return { mounted, nodes, chs, vmodes, frames, timeouts, runFrames, document, docListeners, posted, bgCalls, created, report,
+  return { net, mounted, nodes, chs, vmodes, frames, timeouts, runFrames, document, docListeners, posted, bgCalls, created, report,
     say: (data) => port.onmessage({ data }), tick: (ms) => { clock += ms; },
     rows: () => created.filter((n) => n.attributes.role === 'button') };
 }
@@ -373,4 +374,16 @@ test('a link that names a track opens the page on it without starting it', () =>
   assert.equal(page.mounted.state, 'stopped');
   assert.equal(page.posted.length, 0);
   assert.equal(page.nodes.get('.opm-title').textContent, 'World 2 Herald');
+});
+
+test('a track that cannot be fetched does not leave the one before it playing', async () => {
+  const page = showcase();
+  await page.mounted.playTrack(STAGE_1); await settle();
+  page.net.fail = true;
+  await page.mounted.playTrack(STAGE_1 + 1); await settle();
+  assert.equal(page.mounted.state, 'stopped');
+  assert.match(page.nodes.get('.opm-title').textContent, /^Could not play Stage 2 · Verdigris: HTTP 500/);
+  const cmds = page.posted.map((m) => m.cmd);
+  assert.ok(cmds.lastIndexOf('stop') > cmds.lastIndexOf('load'), 'the engine was stopped after its last load');
+  assert.equal(page.bgCalls.at(-1)[0], 'stopped');
 });
