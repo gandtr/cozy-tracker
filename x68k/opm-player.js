@@ -140,26 +140,38 @@ export class OpmPlayer {
 }
 
 // Sizes in rem, nothing under .75rem (12 px); every text colour reaches 7:1 on the surfaces here.
+// The transport and speaker glyphs, drawn: as text (⏮ ⏸ 🔊) a phone shows its colour emoji for them.
+const icon = (d) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`;
+const SPEAKER = 'M1.5 6v4H4l4 3.5v-11L4 6z';
+const ICONS = {
+  play: icon('M4.5 2.5v11l9-5.5z'), pause: icon('M4 3h3v10H4zM9 3h3v10H9z'), stop: icon('M4 4h8v8H4z'),
+  prev: icon('M3 3h2v4.5L13 3v10L5 8.5V13H3z'), next: icon('M13 3h-2v4.5L3 3v10l8-4.5V13h2z'),
+  mute: icon(`${SPEAKER}M10 6.2 11.2 5 12.8 6.6 14.4 5l1.2 1.2L14 7.8l1.6 1.6-1.2 1.2L12.8 9l-1.6 1.6L10 9.4l1.6-1.6z`),
+  low: icon(`${SPEAKER}M9.5 5.5a3 3 0 0 1 0 5z`),
+  loud: icon(`${SPEAKER}M9.5 5.5a3 3 0 0 1 0 5zM10.5 2.5a6 6 0 0 1 0 11v-1.6a4.5 4.5 0 0 0 0-7.8z`),
+};
+
 const CSS = `
 .opm { background:var(--panel,#14171f); border:1px solid var(--line,#2a3040); border-radius:14px; overflow:hidden;
   font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text,#e6e9ef); }
-.opm .mono { font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+.opm .mono { font-family:var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); }
 .opm button { font-family:inherit; }
 .opm button:focus-visible, .opm input:focus-visible, .opm .opm-track:focus-visible {
   outline:2px solid var(--cyan,#4fc1ff); outline-offset:2px; border-radius:3px; }
 .opm canvas.opm-viz { display:block; width:100%; height:170px; background:#0a0c10; cursor:pointer; }
 .opm .opm-vizbar { display:flex; align-items:center; gap:.4rem; flex-wrap:wrap; padding:.45rem .9rem; border-top:1px solid var(--line,#2a3040); }
 .opm .opm-vlabel { color:var(--dim,#b7bfd0); font-size:.75rem; margin-right:.3rem; }
-.opm .opm-vmode { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.08em; color:var(--dim,#b7bfd0);
-  background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.3rem .55rem; cursor:pointer; }
-.opm .opm-vmode.on { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
+.opm .opm-vmode { font:600 .75rem/1 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); letter-spacing:.02em; color:var(--dim,#b7bfd0);
+  background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; min-height:32px; padding:.3rem .7rem; cursor:pointer; }
+.opm .opm-vmode:hover { color:var(--text,#e6e9ef); border-color:var(--cyan,#4fc1ff); }
+.opm .opm-vmode.on, .opm .opm-vmode.on:hover { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
 .opm .opm-chip { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.75rem; }
 
 .opm .opm-mixer { padding:.7rem .9rem .8rem; border-top:1px solid var(--line,#2a3040); }
 .opm .opm-mixhead { display:flex; align-items:center; gap:.6rem; margin-bottom:.55rem; min-height:1.7rem; }
 .opm .opm-mixhint { color:var(--dim,#b7bfd0); font-size:.8rem; }
-.opm .opm-unmute { margin-left:auto; flex-shrink:0; font:600 .75rem/1 ui-monospace,monospace; cursor:pointer; white-space:nowrap;
-  color:var(--text,#e6e9ef); background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.35rem .6rem; }
+.opm .opm-unmute { margin-left:auto; flex-shrink:0; font:600 .75rem/1 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); cursor:pointer; white-space:nowrap;
+  color:var(--text,#e6e9ef); background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; min-height:32px; padding:.35rem .7rem; }
 .opm .opm-unmute:hover { border-color:var(--cyan,#4fc1ff); color:var(--cyan,#4fc1ff); }
 .opm .opm-chs { display:grid; grid-template-columns:repeat(8, minmax(0, 1fr)); gap:.4rem; }
 .opm .opm-ch { display:flex; flex-direction:column; align-items:center; gap:.25rem; padding:.4rem .25rem; border-radius:8px; min-width:0;
@@ -188,23 +200,26 @@ const CSS = `
 
 .opm .opm-controls { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; padding:.5rem 1rem .9rem; }
 .opm .opm-btn { flex-shrink:0; width:40px; height:40px; border-radius:50%; border:1px solid var(--ctl-line,#6b7490);
-  background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; cursor:pointer; }
-.opm .opm-btn:hover { border-color:var(--cyan,#4fc1ff); }
+  background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; padding:0; cursor:pointer; }
+.opm .opm-btn:hover { border-color:var(--cyan,#4fc1ff); color:var(--cyan,#4fc1ff); }
 .opm .opm-btn:focus-visible { border-radius:50%; }
 .opm .opm-btn.main { width:52px; height:52px; font-size:1.2rem; border:1px solid var(--cyan,#4fc1ff); color:#0b0d12;
   background:var(--cyan,#4fc1ff); }
-.opm .opm-loop { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.04em; padding:.55rem .8rem; border-radius:999px; cursor:pointer;
+.opm .opm-btn.main:hover { color:#0b0d12; background:var(--cyan-hover,#7dd1ff); border-color:var(--cyan-hover,#7dd1ff); }
+.opm button:active { transform:translateY(1px); }
+.opm svg { display:block; width:1em; height:1em; margin:auto; fill:currentColor; }
+.opm .opm-loop { font:600 .75rem/1 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); letter-spacing:.02em; min-height:36px; padding:.55rem .9rem; border-radius:999px; cursor:pointer;
   border:1px solid var(--ctl-line,#6b7490); background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); white-space:nowrap; }
 .opm .opm-loop.on { border-color:var(--green,#7ee787); color:var(--green,#7ee787); }
-.opm .opm-volwrap { display:inline-flex; align-items:center; gap:.4rem; padding:.25rem .55rem; border-radius:999px;
+.opm .opm-volwrap { display:inline-flex; align-items:center; gap:.4rem; padding:0 .8rem 0 .25rem; border-radius:999px;
   background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); }
-.opm .opm-mute { background:none; border:none; color:var(--text,#e6e9ef); font-size:.95rem; line-height:1; padding:0; cursor:pointer; width:22px; text-align:center; }
+.opm .opm-mute { background:none; border:none; color:var(--text,#e6e9ef); font-size:1.1rem; line-height:1; padding:0; cursor:pointer; width:34px; height:34px; }
 .opm .opm-mute:hover { color:var(--cyan,#4fc1ff); }
 .opm .opm-vol { width:84px; accent-color:var(--cyan,#4fc1ff); cursor:pointer; margin:0; }
 
 .opm .opm-list { border-top:1px solid var(--line,#2a3040); }
 .opm .opm-listhead { padding:.6rem 1rem; color:var(--dim,#b7bfd0); font-size:.85rem; }
-.opm .opm-group { padding:.7rem 1rem .25rem; color:var(--gold,#e0a458); font:600 .75rem/1 ui-monospace,monospace;
+.opm .opm-group { padding:.7rem 1rem .25rem; color:var(--gold,#e0a458); font:600 .75rem/1 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace);
   letter-spacing:.1em; text-transform:uppercase; border-top:1px solid var(--line,#2a3040); }
 .opm .opm-track { display:flex; align-items:center; gap:.9rem; padding:.55rem 1rem; cursor:pointer; }
 .opm .opm-track:hover, .opm .opm-track:focus-visible, .opm .opm-track.current { background:var(--panel2,#1b1f2b); }
@@ -225,6 +240,11 @@ const CSS = `
 @media (max-width: 720px) {
   .opm .opm-chs { grid-template-columns:repeat(4, minmax(0, 1fr)); }
   .opm .opm-chip { display:none; }
+}
+@media (pointer: coarse) {
+  .opm .opm-vmode, .opm .opm-unmute, .opm .opm-loop, .opm .opm-mute { min-height:40px; }
+  .opm .opm-btn { width:44px; height:44px; }
+  .opm .opm-vol { height:40px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .opm .opm-eq i { animation:none; }
@@ -282,13 +302,13 @@ export function mountX68kShowcase(container, opts = {}) {
         </div>
       </div>
       <div class="opm-controls">
-        <button type="button" class="opm-btn opm-prev" title="previous" aria-label="previous track">⏮</button>
-        <button type="button" class="opm-btn main opm-play" title="play/pause" aria-label="play">▶</button>
-        <button type="button" class="opm-btn opm-stop" title="stop" aria-label="stop">■</button>
-        <button type="button" class="opm-btn opm-next" title="next" aria-label="next track">⏭</button>
+        <button type="button" class="opm-btn opm-prev" title="previous" aria-label="previous track">${ICONS.prev}</button>
+        <button type="button" class="opm-btn main opm-play" title="play/pause" aria-label="play">${ICONS.play}</button>
+        <button type="button" class="opm-btn opm-stop" title="stop" aria-label="stop">${ICONS.stop}</button>
+        <button type="button" class="opm-btn opm-next" title="next" aria-label="next track">${ICONS.next}</button>
         <button type="button" class="opm-loop on" aria-pressed="true" title="on: a looping track plays until you change it. off: it plays once, then the next track starts">loop track</button>
         <div class="opm-volwrap">
-          <button type="button" class="opm-mute" title="mute or unmute" aria-label="mute or unmute">🔊</button>
+          <button type="button" class="opm-mute" title="mute or unmute" aria-label="mute or unmute">${ICONS.loud}</button>
           <input class="opm-vol" type="range" min="0" max="1" step="0.01" value="${VOLUME_DEFAULT_POS}" aria-label="volume">
         </div>
       </div>
@@ -372,7 +392,7 @@ export function mountX68kShowcase(container, opts = {}) {
       volInput.setAttribute('aria-valuetext', volPos <= 0 ? 'muted' : `${Math.round(volPos * 100)}%`);
     }
     if (muteBtn) {
-      muteBtn.textContent = volPos <= 0 ? '🔇' : volPos < 0.45 ? '🔉' : '🔊';
+      muteBtn.innerHTML = volPos <= 0 ? ICONS.mute : volPos < 0.45 ? ICONS.low : ICONS.loud;
       muteBtn.setAttribute('aria-pressed', String(volPos <= 0));
     }
   };
@@ -389,7 +409,7 @@ export function mountX68kShowcase(container, opts = {}) {
 
   // The play button says what it does next.
   const syncPlay = () => {
-    playBtn.textContent = state === 'loading' ? '…' : state === 'playing' ? '⏸' : '▶';
+    playBtn.innerHTML = state === 'loading' ? '…' : state === 'playing' ? ICONS.pause : ICONS.play;
     playBtn.setAttribute('aria-label', state === 'loading' ? 'stop loading' : state === 'playing' ? 'pause' : 'play');
     wakeViz();
   };

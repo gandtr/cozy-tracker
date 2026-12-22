@@ -77,7 +77,7 @@
     --font-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
   }
   * { box-sizing:border-box; }
-  html { scroll-behavior:smooth; background:var(--bg); }
+  html { scroll-behavior:smooth; background:var(--bg); color-scheme:dark; scroll-padding-top:40px; } /* native controls and scrollbars follow the page */
   body {
     margin:0;
     background:var(--bg);
@@ -202,9 +202,14 @@
     gap:22px;
     margin-left:8px;
   }
+  .pnav-links::-webkit-scrollbar { display:none; }
   .pnav-links a {
+    display:inline-flex;
+    align-items:center;
+    min-height:44px;
     font:500 14px/1 var(--font-sans);
     color:var(--dim);
+    white-space:nowrap;
     transition:color .15s;
   }
   .pnav-links a:hover { color:var(--text); }
@@ -221,6 +226,7 @@
     align-items:center;
     justify-content:center;
     gap:8px;
+    min-height:36px;
     padding:9px 16px;
     border-radius:8px;
     font:600 14px/1 var(--font-sans);
@@ -232,6 +238,7 @@
     white-space:nowrap;
   }
   .btn:hover { border-color:var(--ctl-line-hover); background:var(--panel2); }
+  .btn:active, .hc-play:active, .btn-play-pill:active, .sec-btn:active, .dc-stop:active { transform:translateY(1px); }
   .btn:disabled { opacity:.55; cursor:default; }
   .btn.primary {
     background:var(--cyan);
@@ -240,7 +247,7 @@
     font-weight:700;
   }
   .btn.primary:hover { background:var(--cyan-hover); border-color:var(--cyan-hover); }
-  .btn.lg { padding:12px 20px; font-size:15px; border-radius:9px; }
+  .btn.lg { min-height:44px; padding:12px 20px; font-size:15px; border-radius:9px; }
 
   /* ---------- Hero ---------- */
   .hero {
@@ -278,7 +285,10 @@
     font:400 17px/1.65 var(--font-sans);
     color:var(--dim);
     max-width:62ch;
+    text-wrap:pretty;
   }
+  /* Plex Mono runs wide beside Plex Sans: a step down keeps one text colour and one line height. */
+  .hero-sub .mono, .lead .mono, .why-copy .mono { font-size:.89em; color:var(--text); }
   .hero-cta { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
   .hero-foot {
     margin:18px 0 0;
@@ -326,8 +336,11 @@
   .hc-play {
     display:inline-flex;
     align-items:center;
+    justify-content:center;
     gap:5px;
-    padding:5px 10px;
+    min-width:76px;
+    min-height:32px;
+    padding:5px 12px;
     border-radius:6px;
     border:1px solid var(--ctl-line);
     background:#181c27;
@@ -337,7 +350,7 @@
     transition:border-color .15s, background .15s, color .15s;
     flex-shrink:0;
   }
-  .hc-play:hover { border-color:var(--cyan); color:var(--cyan); }
+  .hc-play:hover { border-color:var(--cyan); color:var(--cyan); background:var(--panel2); }
   .hero-card.live .hc-play { border-color:var(--magenta); color:var(--magenta); }
   .hc-vu-wrap {
     padding:18px 18px 14px;
@@ -410,14 +423,16 @@
   }
   .metrics-grid {
     display:grid;
-    grid-template-columns:repeat(5, 1fr);
+    grid-template-columns:repeat(5, minmax(0, 1fr));
+    gap:1px;               /* the gaps are the rules, so they stay whole however the cells wrap */
+    background:var(--line);
   }
   .metric {
     padding:26px 20px;
-    border-right:1px solid var(--line);
+    background:#0e1017;
   }
   .metric:first-child { padding-left:0; }
-  .metric:last-child { border-right:none; padding-right:0; }
+  .metric:last-child { padding-right:0; }
   .metric .m-val {
     font:800 clamp(1.55rem, 2.2vw, 2rem)/1.05 var(--font-display);
     letter-spacing:-.025em;
@@ -430,7 +445,8 @@
   }
 
   /* ---------- DAW Section Hairline Headers ---------- */
-  section.band { padding:76px 0; }
+  section.band { padding:60px 0; }
+  .metrics + section.band { padding-top:72px; }
   .sec-bar {
     position:relative;
     border-top:1px solid var(--line);
@@ -463,12 +479,14 @@
     font:800 clamp(1.9rem, 3.1vw, 2.55rem)/1.12 var(--font-display);
     letter-spacing:-.025em;
     color:var(--text);
+    text-wrap:balance;
   }
   .lead {
     margin:0 0 24px;
     font:400 17px/1.65 var(--font-sans);
     color:var(--dim);
     max-width:65ch;
+    text-wrap:pretty;
   }
   .lead a, .prose a { text-decoration:underline; text-underline-offset:3px; }
 
@@ -490,17 +508,18 @@
   .prose li::marker { color:var(--muted); }
   .prose code, .install code, .install-req code { font-size:.88em; color:var(--text); }
   .plug-rule {
+    position:relative;
     margin:0 0 18px;
-    padding:14px 18px;
+    padding:16px 18px;
     background:var(--panel);
     border:1px solid var(--line);
-    border-left:3px solid var(--gold);
     border-radius:8px;
     font:400 16px/1.6 var(--font-sans);
     color:var(--text);
     max-width:65ch;
   }
-  .demo-video { margin:0; min-width:0; }
+  .plug-rule::before { content:""; position:absolute; top:-1px; left:18px; width:32px; height:2px; background:var(--gold); }
+  .demo-video { margin:0; min-width:0; position:sticky; top:96px; } /* beside the longer text, the recording stays in view */
   .demo-video video {
     display:block;
     width:100%;
@@ -527,7 +546,6 @@
     grid-template-columns:repeat(2, minmax(0, 1fr));
     grid-template-rows:auto 1fr; /* the tall Codex card's extra height goes to the second row */
     gap:16px;
-    align-items:start;
   }
   .install-card {
     min-width:0;
@@ -628,16 +646,11 @@
     border:1px solid var(--line);
     border-radius:12px;
     padding:24px;
-    display:flex;
-    flex-direction:column;
-    justify-content:space-between;
-    transition:border-color .16s;
   }
-  .bcard:hover { border-color:#343c52; }
   .bcard.s6 { grid-column:span 6; }
   .bcard.s3 { grid-column:span 3; }
   .bcard-num {
-    display:inline-flex;
+    display:flex;
     align-items:center;
     gap:8px;
     font:600 12px/1 var(--font-mono);
@@ -666,12 +679,12 @@
     display:grid;
     grid-template-columns:minmax(0, 1.15fr) minmax(0, .85fr);
     gap:22px;
-    align-items:center;
     height:100%;
   }
   .mini-layers {
     display:flex;
     flex-direction:column;
+    justify-content:space-evenly;
     gap:9px;
     padding:12px 14px;
     background:#0d1017;
@@ -694,6 +707,9 @@
   }
   .ml-track i { display:block; height:100%; border-radius:3px; }
   .kb-callout {
+    display:flex;
+    flex-direction:column;
+    justify-content:center;
     text-align:center;
     padding:16px 12px;
     background:#0d1017;
@@ -744,6 +760,8 @@
     font:400 14px/1.6 var(--font-mono);
     color:#dce1ee;
     background:#0e1118;
+    scrollbar-width:thin;
+    scrollbar-color:var(--ctl-line) #0e1118;
   }
   .cmt { color:var(--muted); }
   .str { color:#7ee787; }
@@ -760,7 +778,8 @@
     margin-bottom:12px;
   }
   .tab {
-    padding:6px 14px;
+    min-height:32px;
+    padding:6px 16px;
     border:none;
     border-radius:6px;
     background:transparent;
@@ -769,8 +788,8 @@
     color:var(--dim);
     transition:background .15s, color .15s;
   }
-  .tab:hover { color:var(--text); }
-  .tab.on { color:var(--ink); background:var(--text); }
+  .tab:hover { color:var(--text); background:var(--panel2); }
+  .tab.on, .tab.on:hover { color:var(--ink); background:var(--text); }
   #snippet {
     border:1px solid var(--line);
     border-radius:12px;
@@ -843,7 +862,7 @@
     letter-spacing:.14em;
     text-transform:uppercase;
     color:var(--muted);
-    margin-bottom:10px;
+    margin-bottom:12px;
     display:flex;
     align-items:center;
     justify-content:space-between;
@@ -854,7 +873,9 @@
     gap:8px;
     flex-wrap:wrap;
   }
+  /* Each state button takes its section's colour (--sc), the one the timeline shows. */
   .sec-btn {
+    min-height:36px;
     padding:8px 16px;
     border-radius:8px;
     border:1px solid var(--ctl-line);
@@ -866,26 +887,29 @@
   }
   .sec-btn:hover { color:var(--text); border-color:var(--ctl-line-hover); }
   .sec-btn.active {
-    background:var(--magenta);
-    border-color:var(--magenta);
+    background:var(--sc, var(--magenta));
+    border-color:var(--sc, var(--magenta));
     color:var(--ink);
   }
   .sec-btn.queued {
-    border-color:var(--gold);
-    color:var(--gold);
+    border-style:dashed;
+    border-color:var(--sc, var(--gold));
+    color:var(--sc, var(--gold));
   }
   .dc-via {
     display:inline-flex;
     align-items:center;
-    gap:6px;
+    gap:8px;
     margin-left:6px;
     font:400 14px/1.2 var(--font-sans);
     color:var(--dim);
     cursor:pointer;
   }
-  .dc-via input { accent-color:var(--cyan); margin:0; }
+  label.dc-via { min-height:36px; }
+  .dc-via input { accent-color:var(--cyan); width:16px; height:16px; margin:0; }
   .dc-stop {
     margin-left:auto;
+    min-height:36px;
     padding:7px 12px;
     border-radius:8px;
     border:1px solid var(--ctl-line);
@@ -951,11 +975,14 @@
     color:var(--text);
   }
   .dc-slider {
+    display:block;
     width:100%;
+    height:24px;
     accent-color:var(--gold);
     cursor:pointer;
-    margin:0 0 14px;
+    margin:0 0 12px;
   }
+  .dc-slider:disabled { cursor:default; }
   .dc-layers-meta {
     display:flex;
     align-items:center;
@@ -1033,9 +1060,11 @@
     color:var(--cyan);
     font:600 12px/1 var(--font-mono);
     cursor:pointer;
+    min-height:32px;
+    margin:-8px 0;
     padding:0;
   }
-  .dc-preview-note button:hover { text-decoration:underline; }
+  .dc-preview-note button:hover { text-decoration:underline; text-underline-offset:3px; }
 
   /* ---------- 07 / 08 Listen (Jukebox + 21-module catalog) ---------- */
   #jukebox { margin-bottom:28px; }
@@ -1049,7 +1078,6 @@
   #jukebox .jb canvas.jb-viz { height:136px; background:#090b10; }
   #jukebox .jb .jb-vizbar { background:#12151f; border-top-color:#1e2331; }
   #jukebox .jb .jb-filter { background:#12151f; border-top-color:#1e2331; }
-  #jukebox .jb .jb-btn.main { background:var(--cyan); color:var(--ink); }
   #jukebox .jb .jb-title { font-family:var(--font-display); }
 
   .catalog {
@@ -1060,9 +1088,10 @@
   }
   .cat-item {
     display:grid;
-    grid-template-columns:24px minmax(0, 1fr) auto;
-    align-items:center;
-    gap:10px;
+    position:relative;
+    grid-template-columns:20px minmax(0, 1fr) auto;
+    align-items:start;
+    gap:12px;
     padding:12px 8px;
     border-bottom:1px solid #1b202e;
     color:var(--text);
@@ -1074,40 +1103,42 @@
     border-bottom-color:#2d354a;
   }
   .cat-num {
-    font:500 12px/1 var(--font-mono);
+    font:500 12px/20px var(--font-mono);
     color:var(--muted);
   }
   .cat-meta { min-width:0; }
   .cat-title {
-    font:600 15px/1.3 var(--font-sans);
+    font:600 15px/20px var(--font-sans);
     color:var(--text);
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis;
   }
   .cat-item:hover .cat-title { color:var(--cyan); }
+  /* The style, key and scene wrap: cut to one line, two out of three rows lost what tells them apart. */
   .cat-sub {
-    font:400 13px/1.4 var(--font-mono);
+    margin-top:2px;
+    font:400 13px/18px var(--font-sans);
     color:var(--muted);
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis;
+    text-wrap:pretty;
   }
   .cat-model {
-    font:500 12px/1 var(--font-mono);
+    font:500 12px/20px var(--font-mono);
     color:var(--muted);
     white-space:nowrap;
     text-align:right;
   }
   .cat-model.astra { color:var(--gold); }
+  /* On hover and focus the arrow takes the number's place, so the model column keeps its right edge. */
   .cat-play {
-    display:inline-block;
-    margin-left:6px;
+    position:absolute;
+    top:12px; left:8px;
+    width:20px;
+    text-align:center;
     color:var(--cyan);
     opacity:0;
     transition:opacity .14s;
   }
-  .cat-item:hover .cat-play { opacity:1; }
+  .cat-num { transition:opacity .14s; }
+  .cat-item:is(:hover, :focus-visible) .cat-play { opacity:1; }
+  .cat-item:is(:hover, :focus-visible) .cat-num { opacity:0; }
 
   /* ---------- 08 / 08 Soundtracks ---------- */
   .ost-h {
@@ -1135,6 +1166,7 @@
     font:800 clamp(1.65rem, 2.7vw, 2.25rem)/1.18 var(--font-display);
     letter-spacing:-.025em;
     max-width:30ch;
+    text-wrap:balance;
   }
   .closing-logo {
     width:116px; height:116px;
@@ -1173,26 +1205,24 @@
   }
   .ff-sites {
     display:grid;
-    grid-template-columns:repeat(4, minmax(145px, 1fr));
-    gap:14px;
+    grid-template-columns:repeat(4, auto);
+    gap:8px 32px;
   }
   .ff-site {
     display:flex;
     align-items:center;
     min-width:0;
     gap:10px;
-    padding:9px 12px;
-    border-radius:10px;
-    border:1px solid #1b202d;
-    background:#0e1118;
+    min-height:44px;
+    padding:4px 0;
+    background:var(--bar);   /* flat, as in the other three sites' footers */
     color:var(--text);
-    transition:border-color .15s, background .15s;
   }
-  .ff-site:hover { border-color:#343d54; background:#141822; }
-  .ff-site.on { border-color:var(--cyan); }
+  .ff-site strong { transition:color .15s; }
+  .ff-site:hover strong, .ff-site.on strong { color:var(--cyan); }
   .ff-site img, .ff-site svg.fam-ic { width:22px; height:22px; border-radius:5px; display:block; flex-shrink:0; }
   .ff-site span { display:flex; flex-direction:column; gap:1px; min-width:0; }
-  .ff-site strong { font:600 13px/1.15 var(--font-sans); color:var(--text); }
+  .ff-site strong { font:600 13px/1.15 var(--font-sans); }
   .ff-site small { font:400 12px/1.2 var(--font-mono); color:var(--muted); overflow-wrap:anywhere; }
   .ff-bot {
     padding-top:20px;
@@ -1204,45 +1234,105 @@
     font:400 12px/1.5 var(--font-mono);
     color:var(--muted);
   }
+  .ff-bot a { color:var(--dim); text-decoration:underline; text-underline-offset:3px; }
+  .ff-bot a:hover { color:var(--cyan); }
 
   /* ---------- Responsive ---------- */
   @media (max-width: 1020px) {
     .hero-grid, .plug-grid, .why-grid, .drop-grid, .feel-grid { grid-template-columns:minmax(0, 1fr); gap:32px; }
     .hero-grid > *, .plug-grid > *, .why-grid > *, .drop-grid > *, .feel-grid > * { min-width:0; }
+    .demo-video { position:static; }
     .install { grid-template-columns:minmax(0, 1fr); grid-template-rows:none; }
     .install-card.tall { grid-row:auto; }
-    .metrics-grid { grid-template-columns:repeat(3, minmax(0, 1fr)); }
-    .metric:nth-child(3) { border-right:none; }
-    .metric:nth-child(4), .metric:nth-child(5) { border-top:1px solid var(--line); }
+    .metrics-grid { grid-template-columns:repeat(6, minmax(0, 1fr)); }
+    .metric { grid-column:span 2; }
+    .metric:nth-child(n+4) { grid-column:span 3; }
+    .metric:nth-child(4) { padding-left:0; }
     .bcard.s6, .bcard.s3 { grid-column:span 6; }
     .catalog { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-    .ff-top { grid-template-columns:minmax(0, 1fr); }
-    .ff-sites { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    .ff-top { grid-template-columns:minmax(0, 1fr); gap:24px; }
+    .ff-sites { justify-content:start; }
     .fam-tagline { display:none; }
-    .pnav { gap:20px; }
-    .pnav-links { gap:16px; margin-left:0; }
   }
-  @media (max-width: 960px) {
-    .pnav-links { display:none; }
+  /* The section links move to a second row that scrolls sideways. The brand row scrolls away and that
+     row stays, so a phone keeps the way around the page for 45px. */
+  @media (max-width: 1000px) {
+    html { scroll-padding-top:24px; }
+    .pnav-shell { top:-56px; }
+    .pnav { height:auto; flex-wrap:wrap; gap:0 12px; }
+    .pnav-brand, .pnav-actions { height:56px; }
+    .pnav-links {
+      order:3;
+      flex:0 0 calc(100% + 48px);
+      gap:24px;
+      margin:0 -24px;
+      padding:0 24px;
+      border-top:1px solid var(--line);
+      overflow-x:auto;
+      scrollbar-width:none;
+    }
+    .pnav-links a:focus-visible { outline-offset:-2px; }
   }
   @media (max-width: 720px) {
-    .wrap, .fam-inner { padding:0 16px; }
-    .pnav { padding:0 14px; gap:10px; }
-    .pnav-brand span { font-size:14px; }
-    .pnav-actions { gap:6px; }
-    .pnav-actions .btn { padding:7px 10px; font-size:12px; }
-    .pnav-links { display:none; }
+    .wrap { padding:0 16px; }
     .fam-label { display:none; }
-    .metrics-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-    .metric { padding:18px 14px; }
-    .metric:first-child { padding-left:14px; }
+    .fam-inner { padding:0 0 0 8px; }
+    .fam-tab { padding:8px 9px; gap:7px; }
+    .pnav { padding:0 16px; }
+    .pnav-brand span { font-size:14px; }
+    .pnav-links { flex-basis:calc(100% + 32px); margin:0 -16px; padding:0 16px; }
+    .pnav-actions { gap:8px; }
+    .pnav-actions .btn { padding:7px 11px; font-size:13px; }
+    .hero { padding:40px 0; }
+    section.band, .metrics + section.band { padding:44px 0; }
+    .sec-bar { margin-bottom:24px; }
+    .closing { padding:48px 0; }
+    .eyebrow { letter-spacing:.1em; }
+    .metric, .metric:nth-child(n+4) { grid-column:span 3; padding:18px 14px; }
+    .metric:nth-child(odd) { padding-left:0; }
+    .metric:last-child { grid-column:1 / -1; }
+    .install-card, .bcard { padding:20px; }
     .bcard.s6, .bcard.s3 { grid-column:span 12; }
     .bcard-split { grid-template-columns:minmax(0, 1fr); }
+    pre { padding:14px; font-size:12.5px; }
+    #snippet { font-size:12.5px; }
     .catalog { grid-template-columns:minmax(0, 1fr); }
-    .closing-grid { grid-template-columns:minmax(0, 1fr); }
+    .cat-item { padding-left:0; padding-right:0; }
+    .cat-play { left:0; }
+    .closing-grid { grid-template-columns:minmax(0, 1fr); gap:32px; }
     .closing-logo { width:84px; height:84px; border-radius:20px; }
+    .demo-console { padding:16px; }
+    .dc-via { margin-left:0; }
+    /* Room for the longest text of each, so the buttons do not move under the finger that pressed them. */
+    #dCode { min-height:88px; }
+    .dc-next { min-height:34px; }
     .lrow { grid-template-columns:10px 44px 60px minmax(0, 1fr) 60px; gap:6px; }
-    .hc-head { flex-wrap:wrap; }
+    /* The file over its status, and Play beside both. */
+    .hc-head { display:grid; grid-template-columns:auto minmax(0, 1fr) auto; gap:4px 10px; padding:12px 14px; }
+    .hc-status { grid-column:2; margin:0; overflow:hidden; text-overflow:ellipsis; }
+    .hc-play { grid-column:3; grid-row:1 / span 2; }
+    .hc-vu-wrap, .hc-wave-wrap { padding-left:14px; padding-right:14px; }
+    .hc-foot { padding:11px 14px; }
+    #heroVu { height:168px; }
+    .ff-sites { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px 16px; }
+  }
+  @media (max-width: 640px) {
+    .fam-inner { padding: 0 12px; }
+    .fam-tab { padding: 6px 10px; }
+    .fam-tab .ft-sub { display: none; }
+  }
+  @media (max-width: 480px) {
+    .fam-inner { padding: 0 4px; }
+    .fam-tabs { flex: 1 1 auto; justify-content: space-between; gap: 0; }
+    .fam-tab { gap: 4px; padding: 6px 4px; }
+    .fam-tab .ft-name { font-size: 12px; }
+    .fam-tab img, .fam-tab svg.fam-ic { width: 15px; height: 15px; }
+  }
+  /* Fingers: 44px where the layout has the room, 40px in rows of small controls. */
+  @media (pointer: coarse) {
+    .btn, .sec-btn, .dc-stop, label.dc-via { min-height:44px; }
+    .pnav-actions .btn, .hc-play, .tab, .dc-preview-note button { min-height:40px; }
+    .dc-slider { height:36px; }
   }
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior:auto; }
@@ -1683,9 +1773,9 @@
           <div id="dPreview">
             <div class="dc-label"><span>Game state</span><span>idle</span></div>
             <div class="dc-state-row">
-              <button type="button" class="sec-btn active" data-preview-start>Explore</button>
-              <button type="button" class="sec-btn" data-preview-start>Combat</button>
-              <button type="button" class="sec-btn" data-preview-start>Boss</button>
+              <button type="button" class="sec-btn active" style="--sc:var(--cyan);" data-preview-start>Explore</button>
+              <button type="button" class="sec-btn" style="--sc:var(--magenta);" data-preview-start>Combat</button>
+              <button type="button" class="sec-btn" style="--sc:var(--gold);" data-preview-start>Boss</button>
               <span class="dc-via" style="color:var(--muted);">route through the bridge</span>
             </div>
             <div class="dc-timeline" aria-hidden="true">
@@ -1699,6 +1789,7 @@
               <span class="dc-label" style="margin:0;">Intensity</span>
               <span class="dc-int-val">1.00</span>
             </div>
+            <input type="range" class="dc-slider" min="0" max="1" step="0.01" value="1" disabled aria-label="Score intensity, once the demo starts">
             <div class="layer-rows">
               <div class="lrow" style="--lc:#4fc1ff;"><span class="ldot"></span><span class="lname">bed</span><span class="lthresh">always</span><span class="ltrack"><i class="lfill" style="width:100%; opacity:.35;"></i></span><span class="lstat">ready</span></div>
               <div class="lrow" style="--lc:#6fa9ff;"><span class="ldot"></span><span class="lname">pulse</span><span class="lthresh">from 20%</span><span class="ltrack"><i class="lfill" style="width:80%; opacity:.35;"></i></span><span class="lstat">ready</span></div>
@@ -1716,9 +1807,9 @@
           <div id="dControls" style="display:none;">
             <div class="dc-label"><span>Game state</span><span>live</span></div>
             <div class="dc-state-row">
-              <button type="button" class="sec-btn active" data-sec="explore" aria-pressed="true">Explore</button>
-              <button type="button" class="sec-btn" data-sec="combat" aria-pressed="false">Combat</button>
-              <button type="button" class="sec-btn" data-sec="boss" aria-pressed="false">Boss</button>
+              <button type="button" class="sec-btn active" style="--sc:var(--cyan);" data-sec="explore" aria-pressed="true">Explore</button>
+              <button type="button" class="sec-btn" style="--sc:var(--magenta);" data-sec="combat" aria-pressed="false">Combat</button>
+              <button type="button" class="sec-btn" style="--sc:var(--gold);" data-sec="boss" aria-pressed="false">Boss</button>
               <label class="dc-via"><input type="checkbox" id="dVia" checked> route through the bridge</label>
               <button type="button" class="dc-stop" id="dStop" aria-label="Stop adaptive demo">■ stop</button>
             </div>
@@ -1834,7 +1925,7 @@
         <span class="sec-count">08 / 08</span>
       </div>
       <h2 class="sec-h">Two game soundtracks written with Cozy Tracker</h2>
-      <p class="lead">Each plays in your browser from the game's own module or song files. See
+      <p class="lead" style="text-wrap:balance;">Each plays in your browser from the game's own module or song files. See
         <a href="soundtracks/">all soundtracks</a>.</p>
 
       <h3 class="ost-h">Heliobane</h3>
@@ -1904,7 +1995,7 @@
     </div>
     <div class="ff-bot">
       <span>Open source: MIT, and MIT-0 for the runtimes you ship. Playback through libopenmpt (BSD). Demo samples: synthesized, and AKWF waveforms (CC0).</span>
-      <span>Made and kept by Arda Karaduman. © 2026.</span>
+      <span><a href="privacy/">Privacy</a> · Made and kept by Arda Karaduman. © 2026.</span>
     </div>
   </div>
 </footer>
@@ -1937,7 +2028,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
   setSnip('web');
 </script>
 <script type="module">
-  import { mountJukebox } from './listen/jukebox.js?v=20261222c';
+  import { mountJukebox } from './listen/jukebox.js?v=20261222d';
 
   // Live 13-channel segmented VU meter + oscilloscope waveform in the Hero Card, in solid colours.
   // Driven live by BOTH the 21-track Jukebox (13 log-spaced FFT bands + timeData)
@@ -2295,6 +2386,8 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
     { name: 'iron',  channels: [11, 12, 13], above: 0.85 },
   ];
 
+  const SECTION_ORDERS = { explore: [1, 8], bridge: [9, 1], combat: [10, 8], boss: [18, 8] }; // first order, how many
+
   const showCall = (line) => {
     codeEl.innerHTML = line;
   };
@@ -2406,9 +2499,15 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
         }
         updateLayerUI(activeNames, vu13);
         if ($('dPlayhead') && typeof d.order === 'number') {
-          const pct = Math.max(1, Math.min(98, ((d.order - 1 + (d.row || 0) / 64) / 25) * 100));
-          $('dPlayhead').style.opacity = '1';
-          $('dPlayhead').style.left = `${pct}%`;
+          // Inside the segment that plays: the bridge is drawn wider than its one order, so a share
+          // of the whole bar would run ahead of the lit section.
+          const [first, orders] = SECTION_ORDERS[sec] ?? [d.order, 1];
+          const share = Math.max(0, Math.min(1, (d.order - first + (d.row || 0) / 64) / orders));
+          const seg = document.querySelector?.(`#dTimeline [data-tsec="${sec}"]`);
+          if (seg) {
+            $('dPlayhead').style.opacity = '1';
+            $('dPlayhead').style.left = `${seg.offsetLeft + share * (seg.offsetWidth - 2)}px`;
+          }
         }
         window.cozyVu?.feedAdaptive?.(vu13, {
           section: sec,

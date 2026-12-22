@@ -124,22 +124,34 @@ const COPY = {
   embed: { text: 'copy embed', label: (title) => `copy the embed code of ${title}`, said: 'embed code copied' },
 };
 
+// The transport and speaker glyphs, drawn: as text (⏮ ⏸ 🔊) a phone shows its colour emoji for them.
+const icon = (d) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`;
+const SPEAKER = 'M1.5 6v4H4l4 3.5v-11L4 6z';
+const ICONS = {
+  play: icon('M4.5 2.5v11l9-5.5z'), pause: icon('M4 3h3v10H4zM9 3h3v10H9z'), stop: icon('M4 4h8v8H4z'),
+  prev: icon('M3 3h2v4.5L13 3v10L5 8.5V13H3z'), next: icon('M13 3h-2v4.5L3 3v10l8-4.5V13h2z'),
+  mute: icon(`${SPEAKER}M10 6.2 11.2 5 12.8 6.6 14.4 5l1.2 1.2L14 7.8l1.6 1.6-1.2 1.2L12.8 9l-1.6 1.6L10 9.4l1.6-1.6z`),
+  low: icon(`${SPEAKER}M9.5 5.5a3 3 0 0 1 0 5z`),
+  loud: icon(`${SPEAKER}M9.5 5.5a3 3 0 0 1 0 5zM10.5 2.5a6 6 0 0 1 0 11v-1.6a4.5 4.5 0 0 0 0-7.8z`),
+};
+
 const CSS = `
 .jb { background:var(--panel,#14171f); border:1px solid var(--line,#2a3040); border-radius:14px; overflow:hidden;
   font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text,#e6e9ef); }
-.jb .mono { font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+.jb .mono { font-family:var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); }
 .jb canvas.jb-viz { display:block; width:100%; height:170px; background:#0a0c10; cursor:pointer; }
 .jb .jb-vizbar { display:flex; align-items:center; gap:.4rem; padding:.45rem .9rem; border-top:1px solid var(--line,#2a3040); }
-.jb .jb-vmode { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.08em; color:var(--dim,#b7bfd0);
-  background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.3rem .55rem; cursor:pointer; }
-.jb .jb-vmode.on { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
+.jb .jb-vmode { font:600 .75rem/1 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); letter-spacing:.02em; color:var(--dim,#b7bfd0);
+  background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; min-height:32px; padding:.3rem .7rem; cursor:pointer; }
+.jb .jb-vmode:hover { color:var(--text,#e6e9ef); border-color:var(--cyan,#4fc1ff); }
+.jb .jb-vmode.on, .jb .jb-vmode.on:hover { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
 .jb .jb-now { padding:.75rem 1rem .2rem; display:flex; align-items:baseline; gap:.8rem; }
 .jb .jb-title { font-size:1.08rem; font-weight:700; }
 .jb .jb-time { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.84rem; }
 .jb .jb-now { flex-wrap:wrap; row-gap:.3rem; }
 .jb .jb-share { color:var(--cyan,#4fc1ff); font-size:.8rem; text-underline-offset:3px; white-space:nowrap; }
-.jb .jb-copy, .jb .jb-embed, .jb .jb-rowcopy { font:600 .75rem/1 ui-monospace,monospace; letter-spacing:.04em; white-space:nowrap; cursor:pointer;
-  color:var(--text,#e6e9ef); background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.35rem .6rem; }
+.jb .jb-copy, .jb .jb-embed, .jb .jb-rowcopy { font:600 .75rem/1 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); letter-spacing:.04em; white-space:nowrap; cursor:pointer;
+  color:var(--text,#e6e9ef); background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; min-height:32px; padding:.35rem .7rem; }
 .jb .jb-copy:hover, .jb .jb-embed:hover, .jb .jb-rowcopy:hover { border-color:var(--cyan,#4fc1ff); color:var(--cyan,#4fc1ff); }
 .jb .jb-copy.done, .jb .jb-embed.done, .jb .jb-rowcopy.done { border-color:var(--green,#7ee787); color:var(--green,#7ee787); }
 .jb .jb-line { display:flex; align-items:center; }
@@ -150,7 +162,7 @@ const CSS = `
 .jb .jb-line > .jb-track:last-child { margin-right:0; }
 /* A narrow playlist keeps the link button; the embed code is beside the title of the chosen track. */
 @media (max-width: 560px) {
-  .jb .jb-rowcopy { padding:.35rem .45rem; }
+  .jb .jb-rowcopy { padding:.35rem .55rem; }
   .jb .jb-rowcopy.embed { display:none; }
   .jb .jb-line > .jb-rowcopy:not(.embed) { margin-right:.7rem; }
 }
@@ -160,22 +172,25 @@ const CSS = `
 .jb .jb-btn:focus-visible { border-radius:50%; }
 .jb .jb-controls { display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; padding:.5rem 1rem .9rem; }
 .jb .jb-btn { flex-shrink:0; width:40px; height:40px; border-radius:50%; border:1px solid var(--ctl-line,#6b7490);
-  background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; cursor:pointer; }
-.jb .jb-btn:hover { border-color:var(--cyan,#4fc1ff); }
+  background:var(--panel2,#1b1f2b); color:var(--text,#e6e9ef); font-size:.95rem; padding:0; cursor:pointer; }
+.jb .jb-btn:hover { border-color:var(--cyan,#4fc1ff); color:var(--cyan,#4fc1ff); }
 .jb .jb-btn.main { width:52px; height:52px; font-size:1.2rem; border:1px solid var(--cyan,#4fc1ff); color:#0b0d12;
   background:var(--cyan,#4fc1ff); }
+.jb .jb-btn.main:hover { color:#0b0d12; background:var(--cyan-hover,#7dd1ff); border-color:var(--cyan-hover,#7dd1ff); }
+.jb button:active { transform:translateY(1px); }
+.jb svg { display:block; width:1em; height:1em; margin:auto; fill:currentColor; }
 .jb .jb-volwrap { display:inline-flex; align-items:center; gap:.4rem; margin-left:.4rem;
-  padding:.25rem .55rem; border-radius:999px; background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); }
-.jb .jb-mute { background:none; border:none; color:var(--text,#e6e9ef); font-size:.95rem; line-height:1;
-  padding:0; cursor:pointer; width:22px; text-align:center; }
+  padding:0 .8rem 0 .25rem; border-radius:999px; background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); }
+.jb .jb-mute { background:none; border:none; color:var(--text,#e6e9ef); font-size:1.1rem; line-height:1;
+  padding:0; cursor:pointer; width:34px; height:34px; }
 .jb .jb-mute:hover { color:var(--cyan,#4fc1ff); }
 .jb .jb-vol { width:84px; accent-color:var(--cyan,#4fc1ff); cursor:pointer; margin:0; }
 .jb .jb-hint { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.75rem; }
 .jb .jb-filter { display:flex; flex-wrap:wrap; gap:.4rem; padding:.6rem 1rem; border-top:1px solid var(--line,#2a3040); }
-.jb .jb-model { font:600 .75rem/1.2 ui-monospace,monospace; letter-spacing:.04em; min-height:36px; color:var(--dim,#b7bfd0);
+.jb .jb-model { font:600 .75rem/1.2 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace); letter-spacing:.04em; min-height:36px; color:var(--dim,#b7bfd0);
   background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.3rem .65rem; cursor:pointer; }
-.jb .jb-model:hover { border-color:var(--cyan,#4fc1ff); }
-.jb .jb-model.on { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
+.jb .jb-model:hover { border-color:var(--cyan,#4fc1ff); color:var(--text,#e6e9ef); }
+.jb .jb-model.on, .jb .jb-model.on:hover { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
 .jb .jb-model span { margin-left:.5em; font-weight:400; }
 .jb .jb-line[hidden], .jb .jb-group[hidden] { display:none; }
 .jb details { border-top:1px solid var(--line,#2a3040); }
@@ -189,7 +204,7 @@ const CSS = `
 .jb .jb-track .t { font-weight:600; font-size:.92rem; }
 .jb .jb-track .n { color:var(--dim,#b7bfd0); font-size:.8rem; }
 .jb .jb-group:first-child { border-top:none; }
-.jb .jb-group { padding:.7rem 1rem .25rem; color:var(--gold,#e0a458); font:600 .75rem/1 ui-monospace,monospace;
+.jb .jb-group { padding:1rem 1rem .35rem; color:var(--gold,#e0a458); font:600 .75rem/1 var(--font-mono,ui-monospace,"SF Mono",Menlo,monospace);
   letter-spacing:.1em; text-transform:uppercase; border-top:1px solid var(--line,#2a3040); }
 .jb .jb-track .dur { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.8rem; }
 .jb .jb-eq { display:none; gap:2px; align-items:flex-end; height:13px; width:15px; }
@@ -200,6 +215,19 @@ const CSS = `
 .jb .jb-eq i:nth-child(3) { animation-delay:.5s; }
 .jb .jb-track.paused .jb-eq i { animation-play-state:paused; }
 @keyframes jbeq { 0%,100% { transform:scaleY(.3);} 50% { transform:scaleY(1);} }
+/* On a phone the transport and the volume share a row, and the hint takes the next. */
+@media (max-width: 560px) {
+  .jb .jb-controls { gap:.35rem; }
+  .jb .jb-volwrap { margin-left:auto; }
+  .jb .jb-vol { width:56px; }
+  .jb .jb-hint { flex-basis:100%; margin-left:0; }
+  .jb .jb-hint:empty { display:none; }
+}
+@media (pointer: coarse) {
+  .jb .jb-vmode, .jb .jb-model, .jb .jb-copy, .jb .jb-embed, .jb .jb-rowcopy, .jb .jb-mute { min-height:40px; }
+  .jb .jb-btn { width:44px; height:44px; }
+  .jb .jb-vol { height:40px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .jb .jb-eq i { animation:none; }
 }
@@ -237,12 +265,12 @@ export function mountJukebox(container, opts = {}) {
         <div class="jb-time mono">--:-- / --:--</div>
       </div>
       <div class="jb-controls">
-        <button class="jb-btn jb-prev" title="previous" aria-label="previous track">⏮</button>
-        <button class="jb-btn main jb-play" title="play/pause" aria-label="play">▶</button>
-        <button class="jb-btn jb-stop" title="stop" aria-label="stop">■</button>
-        <button class="jb-btn jb-next" title="next" aria-label="next track">⏭</button>
+        <button class="jb-btn jb-prev" title="previous" aria-label="previous track">${ICONS.prev}</button>
+        <button class="jb-btn main jb-play" title="play/pause" aria-label="play">${ICONS.play}</button>
+        <button class="jb-btn jb-stop" title="stop" aria-label="stop">${ICONS.stop}</button>
+        <button class="jb-btn jb-next" title="next" aria-label="next track">${ICONS.next}</button>
         <div class="jb-volwrap">
-          <button class="jb-mute" title="mute or unmute" aria-label="mute or unmute">🔊</button>
+          <button class="jb-mute" title="mute or unmute" aria-label="mute or unmute">${ICONS.loud}</button>
           <input class="jb-vol" type="range" min="0" max="1" step="0.01" value="0.87" aria-label="volume">
         </div>
         <span class="jb-hint">${opts.tracks ? '' : 'each track names the model that composed it'}</span>
@@ -384,7 +412,7 @@ export function mountJukebox(container, opts = {}) {
       volInput.setAttribute('aria-valuetext', volPos <= 0 ? 'muted' : `${Math.round(volPos * 100)}%`);
     }
     if (muteBtn) {
-      muteBtn.textContent = volPos <= 0 ? '🔇' : volPos < 0.45 ? '🔉' : '🔊';
+      muteBtn.innerHTML = volPos <= 0 ? ICONS.mute : volPos < 0.45 ? ICONS.low : ICONS.loud;
       muteBtn.setAttribute('aria-pressed', String(volPos <= 0));
     }
   };
@@ -414,7 +442,7 @@ export function mountJukebox(container, opts = {}) {
   let wakeViz = () => {}, stopViz = () => {};
   const syncPlay = () => {
     const b = q('.jb-play');
-    b.textContent = state === 'loading' ? '…' : state === 'playing' ? '⏸' : '▶';
+    b.innerHTML = state === 'loading' ? '…' : state === 'playing' ? ICONS.pause : ICONS.play;
     b.setAttribute('aria-label', state === 'loading' ? 'stop loading' : state === 'playing' ? 'pause' : 'play');
     wakeViz();
   };

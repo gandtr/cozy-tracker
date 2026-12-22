@@ -325,6 +325,7 @@ const tooLong = (seconds, limit, fitSeconds = 0) => new Error(`too long to keep 
 
 const CSS = `
 .ct { --panel: #151821; --panel2: #1b1f2b; --text: #e3e6ec; --dim: #a4adc0; --accent: #4fc1ff; --edit: #e0a458; --ctl-line: #6b7490;
+  color-scheme: dark;
   display: flex; flex-direction: column; gap: .6rem; min-height: 0; height: 100%; color: var(--text);
   font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace; overflow-y: auto; }
 /* The panels keep their height and the pattern view takes the rest, but never less than
@@ -334,23 +335,32 @@ const CSS = `
 .ct .panel { background: var(--panel); border-radius: 8px; padding: .5rem .75rem; }
 .ct .row { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 .ct button { background: #232838; color: var(--text); border: 1px solid var(--ctl-line);
-  border-radius: 6px; padding: .3rem .8rem; font: inherit; cursor: pointer; }
-.ct button:hover { border-color: var(--accent); }
+  border-radius: 6px; min-height: 32px; padding: .3rem .8rem; font: inherit; cursor: pointer; }
+.ct button:hover { border-color: var(--accent); background: #2a3044; }
+.ct button:active { transform: translateY(1px); }
 .ct :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ct button.on { border-color: var(--edit); color: var(--edit); }
 .ct button:disabled { opacity: .4; cursor: default; }
+.ct button:disabled:hover { border-color: var(--ctl-line); background: #232838; }
+.ct button:disabled:active { transform: none; }
 .ct input[type=text], .ct input[type=number], .ct select { background: #0a0c10; color: var(--text); border: 1px solid var(--ctl-line);
-  border-radius: 6px; padding: .3rem .5rem; font: inherit; }
-.ct input[type=range] { accent-color: var(--accent); }
-.ct .slider { display: inline-flex; align-items: center; gap: .2rem; }
-.ct button.reset { padding: 0 .3rem; font-size: 12px; line-height: 1.4; }
-.ct label { color: var(--dim); font-size: 12px; }
+  border-radius: 6px; min-height: 32px; padding: .3rem .5rem; font: inherit; }
+.ct input[type=range] { accent-color: var(--accent); margin: 0; cursor: pointer; }
+.ct input[type=file] { color: var(--dim); font: inherit; }
+.ct input[type=file]::file-selector-button { background: #232838; color: var(--text); border: 1px solid var(--ctl-line);
+  border-radius: 6px; min-height: 32px; padding: .3rem .8rem; margin-right: .6rem; font: inherit; font-size: 13px; cursor: pointer; }
+.ct input[type=file]::file-selector-button:hover { border-color: var(--accent); background: #2a3044; }
+.ct .slider { display: inline-flex; align-items: center; gap: .3rem; }
+.ct button.reset { min-height: 24px; min-width: 24px; padding: 0 .3rem; font-size: 12px; line-height: 1.4; }
+.ct label { display: inline-flex; align-items: center; gap: .45rem; color: var(--dim); font-size: 12px; }
 .ct [hidden] { display: none !important; }
 .ct [data-ct=pos] { color: var(--accent); min-width: 15ch; }
 .ct [data-ct=editState] { color: var(--edit); font-size: 12px; }
 .ct [data-ct=order] { display: flex; gap: 3px; flex-wrap: wrap; }
-.ct .ord { min-width: 26px; text-align: center; padding: 2px 4px; border-radius: 4px;
+.ct .panel:has(> [data-ct=order]:empty) { display: none; }
+.ct .ord { min-width: 28px; text-align: center; padding: 3px 4px; border-radius: 4px;
   background: var(--panel2); color: var(--dim); font-size: 12px; cursor: pointer; border: 1px solid transparent; }
+.ct .ord:hover { color: var(--text); border-color: var(--ctl-line); }
 .ct .ord.cur { color: #fff; border-color: var(--accent); background: #1e3a52; }
 .ct .ord.sel { border-color: var(--edit); }
 .ct [data-ct=scope] { width: 100%; height: 48px; display: block; border-radius: 8px; background: var(--panel); }
@@ -370,12 +380,26 @@ const CSS = `
 .ct [data-ct=instBar].show, .ct [data-ct=structBar].show, .ct [data-ct=sidBar].show { display: flex; }
 .ct [data-ct=structBar] { padding: .35rem .6rem; gap: .45rem .8rem; font-size: 12px; }
 .ct [data-ct=structBar] .grp { display: inline-flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
-.ct [data-ct=structBar] button { padding: .18rem .45rem; font-size: 12px; }
+.ct [data-ct=structBar] button { min-height: 28px; padding: .18rem .45rem; font-size: 12px; }
 .ct [data-ct=structBar] input[type=text], .ct [data-ct=structBar] input[type=number], .ct [data-ct=structBar] select {
-  padding: .16rem .35rem; font-size: 12px; }
+  min-height: 28px; padding: .16rem .35rem; font-size: 12px; }
 .ct [data-ct=keyHelp].show { display: block; color: var(--dim); font-size: 12px; }
 .ct [data-ct=sidStats] { color: var(--dim); font-size: 12px; }
 .ct [data-ct=toolbar] { display: contents; }
+/* A narrow tracker: transport and volume, then the seek bar on a row of its own, then the rest. */
+@media (max-width: 640px) {
+  .ct [data-ct=seek] { order: 1; flex: 1 0 100% !important; }
+  .ct [data-ct=seek] + label { margin-left: auto; }
+  .ct .slider, .ct [data-ct=toolbar] > *, .ct [data-ct=toolbar] > * > * { order: 2; }
+  .ct .slider, .ct .slider label { flex: 1; }
+  .ct .slider input { flex: 1; min-width: 60px; }
+}
+@media (pointer: coarse) {
+  .ct .panel > button, .ct [data-ct=toolbar] button, .ct [data-ct=toolbar] input[type=text], .ct input[type=file]::file-selector-button { min-height: 40px; }
+  .ct button.reset { min-height: 32px; min-width: 32px; }
+  .ct input[type=range] { height: 32px; }
+  .ct .ord { min-width: 34px; padding: 7px 4px; }
+}
 `;
 
 const TEMPLATE = `<style>${CSS}</style>
@@ -855,7 +879,11 @@ export function mountTracker(container, { mode = 'public', assets, sidDriver, on
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const analyser = player?.analyser;
-    if (!analyser) return;
+    if (!analyser) { // nothing has played: the flat line a scope shows without a signal
+      ctx.fillStyle = '#2f5f7d';
+      ctx.fillRect(0, Math.round(h / 2) - 1, w, 1.5);
+      return;
+    }
     analyser.getFloatTimeDomainData(scopeData);
     ctx.strokeStyle = '#4fc1ff';
     ctx.lineWidth = 1.6;

@@ -18,14 +18,58 @@
 <meta name="twitter:title" content="Cozy Tracker — browser IT, MOD &amp; SID tracker">
 <meta name="twitter:description" content="Play and inspect Impulse Tracker, MOD and SID modules, edit Cozy Tracker JSON songs, and convert an .it module to a song to edit it, in the browser.">
 <meta name="twitter:image" content="https://tracker.coze.org/assets/og.png">
+<link rel="icon" href="../assets/logo.png">
 <style>
   * { box-sizing: border-box; }
+  html { color-scheme: dark; }
   body {
-    margin: 0; padding: 1rem 1.25rem; background: #0d0f14; color: #d7dae0;
+    margin: 0; background: #0d0f14; color: #d7dae0;
     font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace;
-    display: flex; flex-direction: column; height: 100vh;
+    display: flex; flex-direction: column; height: 100vh; height: 100dvh;
   }
-  #tracker { flex: 1; min-height: 0; }
+  #tracker { flex: 1; min-height: 0; padding: .9rem 1.25rem 1rem; }
+  @media (max-width: 640px) { #tracker { padding: .8rem .75rem; } }
+
+  /* The 48px Cozy Audio bar of the site's other pages, with this site's pages at its end. cozy-preview
+     serves this page from the user's own machine, without the site around it: no bar there. */
+  .fam-shell { --bar-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; --bar-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    flex: none; background: #090b0f; border-bottom: 1px solid #232833; min-height: 48px; display: flex; align-items: stretch; overflow-x: clip; }
+  html:has(meta[name="cozy-preview"]) .fam-shell { display: none; }
+  .fam-shell a { text-decoration: none; }
+  .fam-shell a:focus-visible { outline: 2px solid #4fc1ff; outline-offset: -2px; border-radius: 3px; }
+  .fam-inner { width: 100%; padding: 0 20px; display: flex; align-items: stretch; gap: 20px; min-width: 0; }
+  .fam-label { display: flex; align-items: center; font: 600 12px/1 var(--bar-mono); letter-spacing: .15em; color: #a4adc0; text-transform: uppercase; white-space: nowrap; padding-right: 6px; }
+  .fam-tabs { display: flex; align-items: stretch; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+  .fam-tabs::-webkit-scrollbar { display: none; }
+  .fam-tab { position: relative; display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; color: #b7bfd0; transition: background .15s, color .15s; white-space: nowrap; }
+  .fam-tab:hover { background: rgba(255,255,255,.03); color: #eef0f6; }
+  .fam-tab.on { background: rgba(255,255,255,.045); color: #eef0f6; }
+  .fam-tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #4fc1ff; }
+  .fam-tab img, .fam-tab svg.fam-ic { width: 20px; height: 20px; border-radius: 5px; display: block; flex-shrink: 0; }
+  .fam-tab .ft-txt { display: flex; flex-direction: column; gap: 1px; line-height: 1.1; }
+  .fam-tab .ft-name { font: 600 12px/1.15 var(--bar-sans); color: inherit; }
+  .fam-tab .ft-sub { font: 400 12px/1.1 var(--bar-mono); color: #a4adc0; }
+  .fam-links { margin-left: auto; display: flex; align-items: stretch; gap: 20px; font: 500 14px/1 var(--bar-sans); }
+  .fam-links a { display: inline-flex; align-items: center; color: #b7bfd0; transition: color .15s; }
+  .fam-links a:hover { color: #eef0f6; }
+  @media (max-width: 960px) { .fam-links { display: none; } }
+  @media (max-width: 720px) {
+    .fam-label { display: none; }
+    .fam-inner { padding: 0 0 0 8px; }
+    .fam-tab { padding: 8px 9px; gap: 7px; }
+  }
+  @media (max-width: 640px) {
+    .fam-inner { padding: 0 12px; }
+    .fam-tab { padding: 6px 10px; }
+    .fam-tab .ft-sub { display: none; }
+  }
+  @media (max-width: 480px) {
+    .fam-inner { padding: 0 4px; }
+    .fam-tabs { flex: 1 1 auto; justify-content: space-between; gap: 0; }
+    .fam-tab { gap: 4px; padding: 6px 4px; }
+    .fam-tab .ft-name { font-size: 12px; }
+    .fam-tab img, .fam-tab svg.fam-ic { width: 15px; height: 15px; }
+  }
   #loader { display: contents; }
   #drop { position: fixed; inset: 1rem; display: none; align-items: center; justify-content: center;
     background: rgba(13,15,20,.85); border: 2px dashed #4fc1ff; border-radius: 8px;
@@ -38,13 +82,53 @@
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   }
 </style>
+<!-- The site bar's fonts: self-hosted Latin subsets (SIL OFL 1.1, see THIRD-PARTY-NOTICES.md). The script
+     below turns them on, except in cozy-preview, which shows no bar and allows no fonts. -->
+<style id="barFonts" media="not all">
+  @font-face { font-family:"IBM Plex Sans"; font-style:normal; font-weight:500; font-display:swap; src:url("../assets/fonts/ibm-plex-sans-latin-500.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Sans"; font-style:normal; font-weight:600; font-display:swap; src:url("../assets/fonts/ibm-plex-sans-latin-600.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Mono"; font-style:normal; font-weight:400; font-display:swap; src:url("../assets/fonts/ibm-plex-mono-latin-400.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family:"IBM Plex Mono"; font-style:normal; font-weight:600; font-display:swap; src:url("../assets/fonts/ibm-plex-mono-latin-600.woff2") format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+</style>
 </head>
 <body>
+<div class="fam-shell">
+  <nav class="fam-inner" aria-label="Cozy Audio">
+    <span class="fam-label">Cozy Audio</span>
+    <div class="fam-tabs">
+      <a class="fam-tab" href="https://coze.org/">
+        <svg class="fam-ic" viewBox="0 0 20 20" aria-hidden="true">
+          <rect width="20" height="20" rx="4.5" fill="#5e4fd6"/>
+          <rect x="4" y="4" width="12" height="6.5" rx="1.2" fill="#e9e6ff"/>
+          <rect x="7" y="12.5" width="6" height="4" rx="1" fill="#2c2370"/>
+        </svg>
+        <span class="ft-txt"><span class="ft-name">coze.org</span><span class="ft-sub">home</span></span>
+      </a>
+      <a class="fam-tab" href="https://studio.coze.org/">
+        <img loading="lazy" src="../assets/icon-studio.png" alt="">
+        <span class="ft-txt"><span class="ft-name">Cozy Studio</span><span class="ft-sub">hosted AI</span></span>
+      </a>
+      <a class="fam-tab on" href="../" aria-current="page">
+        <img loading="lazy" src="../assets/icon-tracker.png" alt="">
+        <span class="ft-txt"><span class="ft-name">Cozy Tracker</span><span class="ft-sub">open source</span></span>
+      </a>
+      <a class="fam-tab" href="https://daw.coze.org/">
+        <img loading="lazy" src="../assets/icon-daw.png" alt="">
+        <span class="ft-txt"><span class="ft-name">Cozy DAW</span><span class="ft-sub">Mac app</span></span>
+      </a>
+    </div>
+    <span class="fam-links">
+      <a href="../listen/">Listen</a>
+      <a href="../soundtracks/">Soundtracks</a>
+      <a href="https://github.com/gandtr/cozy-tracker">GitHub</a>
+    </span>
+  </nav>
+</div>
 <!-- The song box sits in the tracker's toolbar; the tracker itself is player/tracker.js. -->
 <span id="loader">
   <input type="text" id="url" aria-label="song URL (.it or .json)" value="../songs/lantern_walk.json" style="flex:1; min-width:150px">
   <button id="loadUrl">Load</button>
-  <input type="file" id="file" aria-label="open module or json song" accept=".it,.xm,.mod,.s3m,.json,.sid" style="font-size:12px; max-width:180px">
+  <input type="file" id="file" aria-label="open module or json song" accept=".it,.xm,.mod,.s3m,.json,.sid" style="max-width:250px">
 </span>
 <!-- Shown only when the page is served by cozy-preview (tools/preview.js): saving to the project. -->
 <span id="previewBar" hidden>
@@ -54,7 +138,7 @@
   <span id="previewNotice" role="alert" hidden><span id="previewNoticeText"></span>
     <button id="previewReload">reload from disk</button></span>
 </span>
-<div id="tracker"></div>
+<main id="tracker"></main>
 <div id="drop">drop a module</div>
 
 <script type="module">
@@ -69,6 +153,7 @@ const params = new URLSearchParams(location.search);
 // other site there is no such element, and none of the preview code below runs or requests anything.
 const previewMeta = document.querySelector?.('meta[name="cozy-preview"]') ?? null;
 const PREVIEW = previewMeta && { hello: previewMeta.getAttribute('content'), prefix: previewMeta.getAttribute('data-prefix') || '/project/' };
+if (!PREVIEW && $('barFonts')) $('barFonts').media = 'all';
 // ?muted=1: every engine is created at volume 0 (agents and tests check the page this way).
 // ▶ with nothing loaded loads the song box first. The page holds one tracker, so its keys work
 // without clicking into it first (globalKeys).
