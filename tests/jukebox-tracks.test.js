@@ -13,6 +13,7 @@ const source = fs.readFileSync(new URL('../listen/jukebox.js', import.meta.url),
   .replace('export function mountJukebox', 'function mountJukebox');
 
 function fakeNode() {
+  const inner = new Map(); // what querySelector found, so a test sees the node the jukebox wrote to
   const node = {
     children: [], style: {}, dataset: {}, textContent: '', innerHTML: '', attributes: {}, listeners: {},
     classList: { toggle() {}, remove() {}, add(name) { node.done = name; } },
@@ -20,7 +21,7 @@ function fakeNode() {
     setAttribute(name, value) { node.attributes[name] = String(value); },
     removeAttribute(name) { delete node.attributes[name]; },
     appendChild(child) { node.children.push(child); },
-    querySelector: () => fakeNode(),
+    querySelector(sel) { if (!inner.has(sel)) inner.set(sel, fakeNode()); return inner.get(sel); },
     getBoundingClientRect: () => ({ width: 100, height: 40 }),
     getContext: () => new Proxy({}, { get: (_t, key) => (String(key).startsWith('create') ? () => ({ addColorStop() {} }) : () => {}) }),
   };
@@ -43,7 +44,7 @@ function mount(opts, files = {}, env = {}) {
       this.gain = { gain: { value: 1 }, connect() {}, disconnect() {} };
     }
     onInitialized(cb) { queueMicrotask(cb); }
-    onMetadata() {} onProgress() {} onEnded() {} onError() {}
+    onMetadata() {} onProgress() {} onEnded(cb) { this.ended = cb; } onError() {}
     play(data) { this.calls.push(['play', data]); } stop() { this.calls.push(['stop']); }
     pause() { this.calls.push(['pause']); } unpause() { this.calls.push(['unpause']); }
   }
@@ -55,7 +56,7 @@ function mount(opts, files = {}, env = {}) {
     document: { visibilityState: 'visible', getElementById: () => null, head: { appendChild() {} }, baseURI: env.baseURI ?? 'https://tracker.coze.org/listen/',
       createElement: (tag) => { const n = fakeNode(); n.tag = tag; made.push(n); return n; },
       addEventListener() {}, removeEventListener() {} },
-    console, devicePixelRatio: 1, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    Date: env.Date ?? Date, console, devicePixelRatio: 1, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     IntersectionObserver: class { observe() {} disconnect() {} },
     addEventListener() {}, removeEventListener() {}, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     setTimeout: () => 1, clearTimeout() {},
@@ -66,7 +67,7 @@ function mount(opts, files = {}, env = {}) {
     },
   });
   vm.runInContext(source, context);
-  return { jukebox: context.mountJukebox(container, opts), title: () => nodes.get('.jb-title').textContent, nodes, fetched, made, copied, opened, players, ticks };
+  return { jukebox: context.mountJukebox(container, opts), title: () => nodes.get('.jb-title').textContent, container, nodes, fetched, made, copied, opened, players, ticks };
 }
 
 test('opts.tracks replaces the built-in playlist, files relative to opts.base', async () => {
@@ -302,4 +303,138 @@ test('a SID engine that fails to start says so, and the next SID tune tries agai
   await m.jukebox.playTrack(0);
   assert.equal(m.jukebox.state, 'playing');
   assert.equal(made, 2);
+});
+
+// ---------- the model filter ----------
+const chips = (m) => m.made.filter((n) => n.className === 'jb-model');
+const chip = (m, label) => chips(m).find((b) => b.textContent === label);
+const visible = (m) => m.nodes.get('.jb-rows').children.filter((n) => !n.hidden);
+const summary = (m) => m.nodes.get('.jb-list summary').textContent;
+// A, B, C are three models' tracks; the group is the default, model and date.
+const MIXED = ['A1', 'B1', 'A2', 'C1', 'B2', 'A3'].map((title) => ({ file: `${title}.it`, title, model: `Claude ${title[0]}`, date: '2026-12-22' }));
+const mixed = (opts = {}, env = {}) => mount({ base: 'music/', tracks: MIXED, ...opts },
+  Object.fromEntries(MIXED.map((t) => [`music/${t.file}`, new ArrayBuffer(4)])), env);
+
+test('the built-in playlist has a filter bar: All, then each model in playlist order with its track count', () => {
+  const m = mount({});
+  assert.match(m.container.innerHTML, /<div class="jb-filter" role="group" aria-label="filter by model"><\/div>\s*<details class="jb-list"/);
+  assert.deepEqual(chips(m).map((b) => [b.textContent, Number(b.children[0].textContent)]),
+    [['All', 53], ['Opus 5.5', 7], ['GPT-6.3 Astra', 2], ['Opus 5.6', 15], ['Sonnet 5.6', 15], ['Cozy Studio', 14]]);
+  assert.deepEqual(chips(m).map((b) => b.attributes['aria-pressed']), ['true', 'false', 'false', 'false', 'false', 'false']);
+  assert.equal(chip(m, 'Cozy Studio').attributes['aria-label'], 'Cozy Studio, 14 tracks');
+  assert.match(m.container.innerHTML, /<summary>playlist · 53 tracks<\/summary>/);
+});
+
+test('no filter bar for tracks without models, for one model, or with opts.filter: false', () => {
+  for (const m of [mount({ tracks: [{ file: 'a.it', title: 'A' }, { file: 'b.it', title: 'B' }] }),
+    mount({ tracks: [MIXED[0], MIXED[2]] }), mixed({ filter: false })]) {
+    assert.equal(chips(m).length, 0);
+    assert.doesNotMatch(m.container.innerHTML, /jb-filter/);
+  }
+});
+
+test('choosing a model hides the other rows and empty headings, renumbers the rest and renames the summary', () => {
+  const calls = [];
+  const m = mount({ onFilter: (model) => calls.push(model) });
+  chip(m, 'Opus 5.6').listeners.click();
+  const lines = visible(m).filter((n) => n.className === 'jb-line');
+  assert.equal(lines.length, 15);
+  assert.equal(lines[0].children[0].attributes['aria-label'], 'play Folded Flotilla');
+  assert.deepEqual(lines.map((l) => l.children[0].querySelector('.idx').textContent), Array.from({ length: 15 }, (_, i) => String(i + 1)));
+  assert.deepEqual(visible(m).filter((n) => n.className === 'jb-group').map((n) => n.textContent), ['Claude Opus 5.6 · 2026-12-22']);
+  assert.equal(summary(m), 'playlist · 15 tracks · Opus 5.6');
+  assert.deepEqual(chips(m).filter((b) => b.attributes['aria-pressed'] === 'true').map((b) => b.textContent), ['Opus 5.6']);
+  chip(m, 'Opus 5.6').listeners.click(); // no change, no call
+  chip(m, 'All').listeners.click();
+  assert.ok(m.nodes.get('.jb-rows').children.every((n) => !n.hidden));
+  assert.equal(summary(m), 'playlist · 53 tracks');
+  assert.deepEqual(calls, ['Claude Opus 5.6', null]);
+});
+
+test('runs of one group that meet under a filter share one heading', () => {
+  const m = mixed();
+  m.jukebox.setFilter('Claude A');
+  assert.deepEqual(visible(m).map((n) => n.className), ['jb-group', 'jb-line', 'jb-line', 'jb-line']);
+});
+
+test('next, previous and the end of a track stay inside the filter, which leaves the playing track alone', async () => {
+  let now = 0;
+  let actions;
+  const bg = new Proxy({}, { get: (_t, name) => (arg) => { if (name === 'actions') actions = arg; } });
+  const m = mixed({}, { Date: { now: () => now }, background: () => bg });
+  const title = () => m.jukebox.currentTrack.title;
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const press = async (sel) => { m.nodes.get(sel).listeners.click(); await settle(); return title(); };
+  await m.jukebox.playTrack(3); // C1
+  const before = m.players[0].calls.length;
+  m.jukebox.setFilter('Claude A');
+  assert.equal(title(), 'C1');
+  assert.equal(m.jukebox.state, 'playing');
+  assert.equal(m.players[0].calls.length, before, 'the filter does not touch the player');
+  assert.equal(await press('.jb-next'), 'A3', 'the next A after C1');
+  assert.equal(await press('.jb-next'), 'A1', 'wraps inside the filter');
+  assert.equal(await press('.jb-prev'), 'A3');
+  await m.jukebox.playTrack(3);
+  assert.equal(await press('.jb-prev'), 'A2', 'the A before C1');
+  now += 5000;
+  m.players[0].ended(); await settle();
+  assert.equal(title(), 'A3', 'a track\'s end');
+  await actions.nexttrack();
+  assert.equal(title(), 'A1', 'the lock screen\'s next');
+  await actions.previoustrack();
+  assert.equal(title(), 'A3');
+  // Play after a stop: the same track while the filter shows it, else the filter's first.
+  m.jukebox.stopAll();
+  assert.equal(await press('.jb-play'), 'A3');
+  m.jukebox.stopAll();
+  m.jukebox.setFilter('Claude B');
+  assert.equal(await press('.jb-play'), 'B1');
+});
+
+test('with nothing chosen, play, next and previous start the filter\'s first track', async () => {
+  for (const sel of ['.jb-play', '.jb-next', '.jb-prev']) {
+    const m = mixed();
+    m.jukebox.setFilter('Claude B');
+    m.nodes.get(sel).listeners.click();
+    assert.equal(m.jukebox.currentTrack.title, 'B1', sel);
+  }
+});
+
+test('a SID tune\'s end stays inside the filter', async () => {
+  let sid;
+  class SidPlayer {
+    constructor({ context }) { sid = this; this.context = context; this.gain = { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+    onInitialized(cb) { queueMicrotask(cb); }
+    onError() {} onMetadata(cb) { this.loaded = cb; } play() {} stop() {}
+  }
+  const tracks = [{ file: 'a.sid', title: 'A', model: 'M', seconds: 5 }, { file: 'b.it', title: 'B', model: 'N' }, { file: 'c.it', title: 'C', model: 'M' }];
+  const m = mount({ base: '', tracks }, { 'a.sid': new ArrayBuffer(8), 'c.it': new ArrayBuffer(4) },
+    { sidParts: async () => ({ SidPlayer, sidFile: () => ({}) }) });
+  m.jukebox.setFilter('M');
+  await m.jukebox.playTrack(0);
+  sid.context.currentTime = 0; sid.loaded();
+  sid.context.currentTime = 5; m.ticks.filter(Boolean).forEach((fn) => fn());
+  assert.equal(m.jukebox.currentTrack.title, 'C');
+});
+
+test('setFilter drives the bar and onFilter, works without the bar, and refuses an unknown model', () => {
+  for (const filter of [true, false]) {
+    const calls = [];
+    const m = mixed({ filter, onFilter: (model) => calls.push(model) });
+    m.jukebox.setFilter('Claude B');
+    assert.equal(summary(m), 'playlist · 2 tracks · B');
+    if (filter) assert.equal(chip(m, 'B').attributes['aria-pressed'], 'true');
+    assert.throws(() => m.jukebox.setFilter('Nobody'), /unknown model/);
+    m.jukebox.setFilter(null);
+    m.jukebox.setFilter(null);
+    assert.deepEqual(calls, ['Claude B', null]);
+  }
+});
+
+test('the landing page\'s catalogue names each track\'s model as the playlist does', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const items = [...html.matchAll(/<a class="cat-item" data-model="([^"]+)" href="player\/\?song=\.\.\/demos\/([^"]+)\.\w+"/g)].map((x) => [x[2], x[1]]);
+  const context = vm.createContext({});
+  vm.runInContext(`${source}\n;globalThis.list = TRACKS;`, context);
+  assert.deepEqual(items, Array.from(context.list, (t) => [t.file.replace(/\.\w+$/, ''), t.model]));
 });

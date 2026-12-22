@@ -10,6 +10,9 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- The jukebox filters its playlist by model: a bar of buttons above the playlist, and next, previous and
+  the move to the next track stay inside the filter. The landing page's catalogue follows it.
+  `opts.filter: false` leaves the bar out; `opts.onFilter` and `setFilter()` connect it to a page.
 - An X68000 exporter: `node tools/json2opm.js <song.json> [out.hbo] [--orders out.json] [--reserve N]
   [--wav out.wav [--seconds S]]` (`cozy-json2opm`) writes a song whose samples carry an `x68k` field
   (a Yamaha YM2151 patch, by preset name or as an object) to an HBO1 file, the stream format the

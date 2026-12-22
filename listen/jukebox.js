@@ -8,6 +8,10 @@
  * opts.tracks replaces the built-in playlist (the site's demos, which the npm package leaves out):
  *   mountJukebox(el, { base: "music/", tracks: [{ file: "theme.it", title: "Theme", note: "title screen" }] });
  * A track's `group` puts it under that heading in the playlist (without one: its model and date).
+ * When the tracks name two models or more, a bar of buttons filters the playlist by model, and next,
+ * previous and the move to the next track stay inside the filter; the track that plays is left alone.
+ * opts.filter: false leaves the bar out. opts.onFilter(model) runs when the filter changes, with the
+ * track's whole `model` or null for all; the returned setFilter(model | null) changes it from the page.
  * opts.onPlay() runs whenever a track starts, e.g. to stop other audio on the page.
  * A track's `share` (a URL) is its share page: "copy link" on its playlist row and beside the title
  * of the chosen track puts that address on the clipboard, and "share page" opens it. A track's
@@ -102,6 +106,9 @@ const TRACKS = [
 ];
 const credit = (t) => [t.model, t.date].filter(Boolean).join(' · ');
 const groupOf = (t) => t.group || credit(t); // the playlist heading a track sits under
+// A model's name on its filter button: "Claude Opus 5.6" is "Opus 5.6", "Cozy Studio · Opus 5.5" is "Cozy Studio".
+const modelLabel = (model) => model.replace(/^Claude /, '').split(' · ')[0];
+const countOf = (n) => `${n} track${n === 1 ? '' : 's'}`;
 // A track's share page (tools/share-site.js writes s/<slug>/ for each built-in track): a page with
 // the player and the tags X and others read, for posting a link. A page's own tracks may name one
 // as `share`; the built-in tracks have theirs beside demos/ on the site.
@@ -164,6 +171,13 @@ const CSS = `
 .jb .jb-mute:hover { color:var(--cyan,#4fc1ff); }
 .jb .jb-vol { width:84px; accent-color:var(--cyan,#4fc1ff); cursor:pointer; margin:0; }
 .jb .jb-hint { margin-left:auto; color:var(--dim,#b7bfd0); font-size:.75rem; }
+.jb .jb-filter { display:flex; flex-wrap:wrap; gap:.4rem; padding:.6rem 1rem; border-top:1px solid var(--line,#2a3040); }
+.jb .jb-model { font:600 .75rem/1.2 ui-monospace,monospace; letter-spacing:.04em; min-height:36px; color:var(--dim,#b7bfd0);
+  background:var(--panel2,#1b1f2b); border:1px solid var(--ctl-line,#6b7490); border-radius:6px; padding:.3rem .65rem; cursor:pointer; }
+.jb .jb-model:hover { border-color:var(--cyan,#4fc1ff); }
+.jb .jb-model.on { color:#0b0d12; background:var(--cyan,#4fc1ff); border-color:var(--cyan,#4fc1ff); }
+.jb .jb-model span { margin-left:.5em; font-weight:400; }
+.jb .jb-line[hidden], .jb .jb-group[hidden] { display:none; }
 .jb details { border-top:1px solid var(--line,#2a3040); }
 .jb summary { padding:.6rem 1rem; cursor:pointer; color:var(--dim,#b7bfd0); font-size:.85rem; user-select:none; }
 .jb summary:hover { color:var(--cyan,#4fc1ff); }
@@ -196,6 +210,8 @@ export function mountJukebox(container, opts = {}) {
   // opts.tracks: [{ file, title, note?, group?, model?, date? }], files relative to base. The default is the
   // site's showcase, which plays from the repository's demos/ (not in the npm package).
   const tracks = Array.isArray(opts.tracks) && opts.tracks.length ? opts.tracks : TRACKS;
+  const models = [...new Set(tracks.map((t) => t.model).filter(Boolean))];
+  const filterBar = opts.filter !== false && models.length > 1;
   if (!document.getElementById('jb-css')) {
     const st = document.createElement('style');
     st.id = 'jb-css';
@@ -231,8 +247,9 @@ export function mountJukebox(container, opts = {}) {
         </div>
         <span class="jb-hint">${opts.tracks ? '' : 'each track names the model that composed it'}</span>
       </div>
+      ${filterBar ? '<div class="jb-filter" role="group" aria-label="filter by model"></div>' : ''}
       <details class="jb-list"${opts.collapsedPlaylist ? '' : ' open'}>
-        <summary>playlist · ${tracks.length} tracks</summary>
+        <summary>playlist · ${countOf(tracks.length)}</summary>
         <div class="jb-rows"></div>
       </details>
     </div>`;
@@ -240,9 +257,11 @@ export function mountJukebox(container, opts = {}) {
   const q = (sel) => container.querySelector(sel);
   const rows = q('.jb-rows');
   const trackRows = []; // playlist rows by track index (group headings are not tracks)
+  const lines = [], headings = []; // by track index too: a row's line, and the heading it sits under
+  let heading = null;
   tracks.forEach((t, i) => {
     if (groupOf(t) && (i === 0 || groupOf(t) !== groupOf(tracks[i - 1]))) {
-      const heading = document.createElement('div');
+      heading = document.createElement('div');
       heading.className = 'jb-group';
       heading.textContent = groupOf(t);
       rows.appendChild(heading);
@@ -281,7 +300,59 @@ export function mountJukebox(container, opts = {}) {
     }
     rows.appendChild(line);
     trackRows.push(row);
+    lines.push(line);
+    headings.push(groupOf(t) ? heading : null);
   });
+
+  // The model filter: null shows every track. Playback keeps the whole playlist's indexes and steps
+  // over the tracks that are not shown.
+  let filter = null;
+  const shown = (i) => filter === null || tracks[i].model === filter;
+  const step = (from, by) => {
+    let i = from;
+    do i = (i + by + tracks.length) % tracks.length; while (!shown(i));
+    return i;
+  };
+  const firstShown = () => step(-1, 1);
+  const modelButtons = (filterBar ? [null, ...models] : []).map((model) => {
+    const n = model === null ? tracks.length : tracks.filter((t) => t.model === model).length;
+    const button = document.createElement('button');
+    const count = document.createElement('span');
+    button.className = 'jb-model';
+    button.type = 'button';
+    button.textContent = model === null ? 'All' : modelLabel(model);
+    button.setAttribute('aria-label', `${button.textContent}, ${countOf(n)}`);
+    if (model !== null) button.title = model;
+    count.textContent = String(n);
+    button.appendChild(count);
+    button.addEventListener('click', () => setFilter(model));
+    q('.jb-filter').appendChild(button);
+    return { model, button };
+  });
+  const markModels = () => modelButtons.forEach(({ model, button }) => {
+    button.classList.toggle('on', model === filter);
+    button.setAttribute('aria-pressed', String(model === filter));
+  });
+  markModels();
+  function setFilter(model) {
+    const next = model ?? null;
+    if (next !== null && !models.includes(next)) throw new RangeError('unknown model');
+    if (disposed || next === filter) return;
+    filter = next;
+    markModels();
+    for (const h of headings) if (h) h.hidden = true;
+    let n = 0, group = null;
+    tracks.forEach((t, i) => {
+      lines[i].hidden = !shown(i);
+      if (!shown(i)) return;
+      trackRows[i].querySelector('.idx').textContent = String(++n);
+      // Two runs of one group can meet once the tracks between them are hidden: one heading does.
+      if (headings[i] && groupOf(t) !== group) headings[i].hidden = false;
+      group = groupOf(t);
+    });
+    q('.jb-list summary').textContent = `playlist · ${countOf(n)}${filter === null ? '' : ` · ${modelLabel(filter)}`}`;
+    opts.onFilter?.(filter);
+  }
 
   let player = null, analyser = null, timeData = null, freqData = null;
   // The SID engine, made beside the module engine (on its AudioContext) when a SID tune is first
@@ -388,7 +459,7 @@ export function mountJukebox(container, opts = {}) {
       // An end posted by the previous track can arrive just after a new start.
       player.onEnded(() => {
         if (disposed || state !== 'playing' || voice !== player || Date.now() - lastStart < 1500) return;
-        playTrack((cur + 1) % tracks.length);
+        playNext();
       });
     });
     // A failed start must not stay cached: close it and let the next click retry.
@@ -407,7 +478,7 @@ export function mountJukebox(container, opts = {}) {
     if (disposed || state !== 'playing' || voice !== sid) return;
     pos = sidBase + (sid.context.currentTime - sidAt);
     updateNow();
-    if (dur > 0 && pos >= dur) playTrack((cur + 1) % tracks.length);
+    if (dur > 0 && pos >= dur) playNext();
   };
   function sidClock(run) {
     if (sidTimer !== null) { clearInterval(sidTimer); sidTimer = null; }
@@ -603,7 +674,7 @@ export function mountJukebox(container, opts = {}) {
   function togglePlay() {
     if (disposed) return;
     if (state === 'loading') { stopAll(); return; }
-    if (state === 'stopped') { playTrack(cur < 0 ? 0 : cur); return; }
+    if (state === 'stopped') { playTrack(cur < 0 || !shown(cur) ? firstShown() : cur); return; }
     if (state === 'playing') {
       if (voice === sid && sidTimer !== null) { sidBase = pos = sidBase + (sid.context.currentTime - sidAt); sidClock(false); }
       voice.pause(); state = 'paused'; bg?.paused(); syncPlay();
@@ -636,8 +707,8 @@ export function mountJukebox(container, opts = {}) {
     if (player && player.context.state !== 'closed') await player.context.close();
   }
 
-  const playNext = () => playTrack(((cur < 0 ? -1 : cur) + 1) % tracks.length);
-  const playPrevious = () => playTrack(((cur < 0 ? 1 : cur) - 1 + tracks.length) % tracks.length);
+  const playNext = () => playTrack(step(cur, 1));
+  const playPrevious = () => playTrack(cur < 0 ? firstShown() : step(cur, -1));
   q('.jb-play').addEventListener('click', togglePlay);
   q('.jb-stop').addEventListener('click', stopAll);
   q('.jb-next').addEventListener('click', playNext);
@@ -809,5 +880,5 @@ export function mountJukebox(container, opts = {}) {
   }
   schedule(); // the idle frame
 
-  return { playTrack, togglePlay, stopAll, dispose, setVolume, get volume() { return volPos; }, get state() { return state; }, get currentTrack() { return cur >= 0 ? tracks[cur] : null; } };
+  return { playTrack, togglePlay, stopAll, dispose, setVolume, setFilter, get volume() { return volPos; }, get state() { return state; }, get currentTrack() { return cur >= 0 ? tracks[cur] : null; } };
 }
