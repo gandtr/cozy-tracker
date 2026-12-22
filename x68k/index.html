@@ -140,7 +140,9 @@
     Shift-click to hear it alone. Space plays and pauses.</p>
   <div id="showcase"></div>
   <p class="notes">The songs were written as Cozy Tracker song JSON and exported to HBO1, the stream the
-    game's player reads; that exporter is not in this repository yet. Stage songs use six FM channels,
+    game's player reads. The repository's exporter for that format is <code>tools/json2opm.js</code>
+    (<a href="https://github.com/gandtr/cozy-tracker/blob/main/docs/x68k-export.md">the format</a>);
+    these 25 files came from the game's own build. Stage songs use six FM channels,
     because the game keeps channels 7 and 8 for its sound effects. The title, shop, opening and ending
     songs use seven or eight. The chip emulation is <a href="https://github.com/aaronsgiles/ymfm">ymfm</a>
     by Aaron Giles (BSD-3-Clause), built to WebAssembly together with the player core in

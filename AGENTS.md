@@ -32,6 +32,7 @@ node tools/analyze.js build/<name>.it --pattern 0            # a decoded pattern
 node tools/it2json.js build/<name>.it songs/<name>_edited.json   # a tracker edit back to JSON
 node tools/json2mod.js songs/<name>.json build/<name>.mod && node tools/mod-check.js build/<name>.mod   # Amiga, 4 channels
 node tools/json2sid.js songs/<name>.json build/<name>.sid --measure 60   # C64, a song with a `sid` object
+node tools/json2opm.js songs/<name>.json build/<name>.hbo --wav build/<name>.wav   # Sharp X68000, samples with an `x68k` field
 node tools/json2midi.js songs/<name>.json build/<name>.mid   # MIDI for a DAW
 node tools/adaptive-check.js songs/<name>.json   # an adaptive song: every section and level, waits, transitions
 node tools/loudness.js build/a.it build/b.it     # loudness (LUFS) and true peak of a set of cues, side by side
@@ -145,6 +146,11 @@ page that drives it. The format is also described by `schema/song.schema.json`
   approximated.
 - **C64 SID**: a `sid` object, at most 3 channels, SID instruments instead of samples. The
   format is `sid/FORMAT.md`; `tests/fixtures/sid_hedgerow_reel.json` is a complete song.
+- **Sharp X68000**: every sample the song plays gets an `x68k` field with a YM2151 patch
+  (`"x68k": { "opm": "pulse-lead" }` or a patch object); at most 8 FM channels, or 8 minus
+  `--reserve`. The format is `docs/x68k-export.md`; `tests/fixtures/x68k_paper_kite.json` is a
+  complete song. Volume slides and `S` effects are dropped: read the report. `--wav` renders on an
+  emulated chip, which is not listening, and nothing here runs on a real X68000.
 - **MIDI**: `json2midi` prints what MIDI could not carry.
 
 ## Verifying a change

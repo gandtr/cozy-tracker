@@ -52,6 +52,7 @@
     "cozy-it2json": "tools/it2json.js",
     "cozy-json2mod": "tools/json2mod.js",
     "cozy-json2sid": "tools/json2sid.js",
+    "cozy-json2opm": "tools/json2opm.js",
     "cozy-json2midi": "tools/json2midi.js",
     "cozy-lint": "tools/lint.js",
     "cozy-render": "tools/render.js",

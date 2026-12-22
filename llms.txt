@@ -19,6 +19,7 @@ The tools are MIT licensed. The runtime code that ships inside a game (the web a
 - `cozy-it2json`: an edited module back to JSON
 - `cozy-json2mod` and `cozy-mod-check`: 4-channel Amiga ProTracker export and checks
 - `cozy-json2sid`: C64 SID export
+- `cozy-json2opm`: Sharp X68000 export: a song whose samples carry YM2151 FM patches to an HBO1 file (this project's stream format, not MDX), with a silent render on an emulated chip
 - `cozy-json2midi`: MIDI for a DAW
 - `cozy-lint`: source checks for held-note clashes and density
 - `cozy-render`: offline render to WAV, stems and level stats

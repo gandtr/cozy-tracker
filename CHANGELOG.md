@@ -10,6 +10,20 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- An X68000 exporter: `node tools/json2opm.js <song.json> [out.hbo] [--orders out.json] [--reserve N]
+  [--wav out.wav [--seconds S]]` (`cozy-json2opm`) writes a song whose samples carry an `x68k` field
+  (a Yamaha YM2151 patch, by preset name or as an object) to an HBO1 file, the stream format the
+  player core in `engines/x68k/` reads. Up to eight FM channels, or fewer with `--reserve`; notes,
+  volumes, hard pans and IT's `J H E F G Q A T B C` effects, with the pitch effects written out per
+  tick; the loop point from the order list, and a song that leaves by a jump past the order list
+  plays once. `--wav` renders the file on the emulated YM2151 the X68000 page uses (the committed
+  WebAssembly build, so no compiler). The compiler itself (`tools/opm-compile.js`) uses no Node
+  APIs. The format, the `x68k` field, the presets and the limits are in
+  [docs/x68k-export.md](docs/x68k-export.md); `tests/fixtures/x68k_paper_kite.json` is a complete
+  song. An ADPCM drum voice (`x68k.adpcm`) is included as experimental. Not included: the X68000
+  backend of the player, a lint or schema for the `x68k` field, and the browser tracker, which
+  does not open or export HBO1. Nobody has listened to an exported song yet.
+
 - Thirty tracks in the showcase (the jukebox, `/listen/` and the landing page's catalogue, 53 in all):
   fifteen one-line scenes, one per style, each composed by Claude Opus 5.6 and by Claude Sonnet 5.6 on
   2026-12-22. Twenty-eight are Impulse Tracker modules and two are C64 SID tunes; two of the modules
