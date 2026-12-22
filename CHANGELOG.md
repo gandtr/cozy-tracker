@@ -10,6 +10,13 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- Soundtracks pages (`soundtracks/`, on the site <https://tracker.coze.org/soundtracks/>): Heliobane
+  for PC (25 Impulse Tracker modules) and Amiga (25 ProTracker modules), and Farstrand for PC (27)
+  and Amiga (6), played in the jukebox from the modules in `demos/heliobane-pc/`,
+  `demos/heliobane-amiga/`, `demos/farstrand-pc/` and `demos/farstrand-amiga/`, with an index that
+  also links the X68000 page. The npm package leaves them out, as it does the other demos.
+- The jukebox takes an optional `group` on a track in `opts.tracks`: the playlist puts the track
+  under that heading.
 - An X68000 page (`x68k/`, on the site <https://tracker.coze.org/x68k/>): the 25-track soundtrack
   of Heliobane for the Sharp X68000 (`demos/x68k/*.hbo`), played in the browser from the game's
   song files. The game's player core (`engines/x68k/hbo.c`) and ymfm's YM2151 at 4 MHz are built

@@ -472,7 +472,7 @@
   }
   .lead a, .prose a { text-decoration:underline; text-underline-offset:3px; }
 
-  /* ---------- 02 / 07 Plugin for Claude and Codex ---------- */
+  /* ---------- 02 / 08 Plugin for Claude and Codex ---------- */
   .plug-grid {
     display:grid;
     grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
@@ -561,7 +561,7 @@
   }
   pre.cmd > span { display:block; padding-left:2ch; text-indent:-2ch; }
 
-  /* ---------- 03 / 07 How It Works ---------- */
+  /* ---------- 03 / 08 How It Works ---------- */
   .why-grid {
     display:grid;
     grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
@@ -616,7 +616,7 @@
   .cmp-legend li::before { content:""; width:12px; height:12px; border-radius:3px; background:var(--c); }
   .cmp-legend b { font-weight:500; color:var(--text); }
 
-  /* ---------- 04 / 07 Features ---------- */
+  /* ---------- 04 / 08 Features ---------- */
   .bento {
     display:grid;
     grid-template-columns:repeat(12, 1fr);
@@ -711,7 +711,7 @@
     color:var(--muted);
   }
 
-  /* ---------- 05 / 07 Runtimes ---------- */
+  /* ---------- 05 / 08 Runtimes ---------- */
   .drop-grid {
     display:grid;
     grid-template-columns:minmax(0, .92fr) minmax(0, 1.08fr);
@@ -778,7 +778,7 @@
     font-size:13px;
   }
 
-  /* ---------- 06 / 07 Live Demo ---------- */
+  /* ---------- 06 / 08 Live Demo ---------- */
   .feel-grid {
     display:grid;
     grid-template-columns:minmax(0, .86fr) minmax(0, 1.14fr);
@@ -1037,7 +1037,7 @@
   }
   .dc-preview-note button:hover { text-decoration:underline; }
 
-  /* ---------- 07 / 07 Listen (Jukebox + 21-module catalog) ---------- */
+  /* ---------- 07 / 08 Listen (Jukebox + 21-module catalog) ---------- */
   #jukebox { margin-bottom:28px; }
   /* Harmonize jukebox with Moda surfaces without changing any .jb-* structure */
   #jukebox .jb {
@@ -1106,6 +1106,13 @@
     transition:opacity .14s;
   }
   .cat-item:hover .cat-play { opacity:1; }
+
+  /* ---------- 08 / 08 Soundtracks ---------- */
+  .ost-h {
+    margin:28px 0 12px;
+    font:700 22px/1.25 var(--font-display);
+    color:var(--text);
+  }
 
   /* ---------- Closing CTA Band ---------- */
   .closing-rule {
@@ -1213,7 +1220,7 @@
     .pnav { gap:20px; }
     .pnav-links { gap:16px; margin-left:0; }
   }
-  @media (max-width: 900px) {
+  @media (max-width: 960px) {
     .pnav-links { display:none; }
   }
   @media (max-width: 720px) {
@@ -1287,6 +1294,7 @@
       <a href="#dropin">Runtimes</a>
       <a href="#live">Demo</a>
       <a href="#demos">Listen</a>
+      <a href="#soundtracks">Soundtracks</a>
     </nav>
     <div class="pnav-actions">
       <a class="btn" href="https://github.com/gandtr/cozy-tracker">GitHub</a>
@@ -1296,7 +1304,7 @@
 </header>
 
 <main>
-  <!-- 01 / 07 Hero -->
+  <!-- 01 / 08 Hero -->
   <section class="hero">
     <div class="wrap">
       <div class="hero-grid">
@@ -1377,12 +1385,12 @@
     </div>
   </div>
 
-  <!-- 02 / 07 Plugin for Claude and Codex -->
+  <!-- 02 / 08 Plugin for Claude and Codex -->
   <section class="band" id="plugin">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--gold);">
         <span class="sec-kicker">Claude and Codex plugin</span>
-        <span class="sec-count">02 / 07</span>
+        <span class="sec-count">02 / 08</span>
       </div>
       <div class="plug-grid">
         <div class="prose">
@@ -1461,12 +1469,12 @@
     </div>
   </section>
 
-  <!-- 03 / 07 How It Works -->
+  <!-- 03 / 08 How It Works -->
   <section class="band" id="why">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--cyan);">
         <span class="sec-kicker">How it works</span>
-        <span class="sec-count">03 / 07</span>
+        <span class="sec-count">03 / 08</span>
       </div>
       <div class="why-grid">
         <div>
@@ -1502,12 +1510,12 @@
     </div>
   </section>
 
-  <!-- 04 / 07 Features -->
+  <!-- 04 / 08 Features -->
   <section class="band" id="features">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--magenta);">
         <span class="sec-kicker">Features</span>
-        <span class="sec-count">04 / 07</span>
+        <span class="sec-count">04 / 08</span>
       </div>
       <h2 class="sec-h">What the toolchain does</h2>
       <div class="bento">
@@ -1598,12 +1606,12 @@
     </div>
   </section>
 
-  <!-- 05 / 07 Runtimes -->
+  <!-- 05 / 08 Runtimes -->
   <section class="band" id="dropin">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--gold);">
         <span class="sec-kicker">Runtimes</span>
-        <span class="sec-count">05 / 07</span>
+        <span class="sec-count">05 / 08</span>
       </div>
       <div class="drop-grid">
         <div>
@@ -1645,12 +1653,12 @@
     </div>
   </section>
 
-  <!-- 06 / 07 Live Demo (Interactive Iron Lantern Adaptive Demo) -->
+  <!-- 06 / 08 Live Demo (Interactive Iron Lantern Adaptive Demo) -->
   <section class="band" id="live">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--magenta);">
         <span class="sec-kicker">Live demo</span>
-        <span class="sec-count">06 / 07</span>
+        <span class="sec-count">06 / 08</span>
       </div>
       <div class="feel-grid">
         <div>
@@ -1743,12 +1751,12 @@
     </div>
   </section>
 
-  <!-- 07 / 07 Listen (Embedded Jukebox + 21-Module Grid) -->
+  <!-- 07 / 08 Listen (Embedded Jukebox + 21-Module Grid) -->
   <section class="band" id="demos">
     <div class="wrap">
       <div class="sec-bar" style="--tick:var(--cyan);">
         <span class="sec-kicker">Listen</span>
-        <span class="sec-count">07 / 07</span>
+        <span class="sec-count">07 / 08</span>
       </div>
       <h2 class="sec-h">23 tracks composed by Claude Opus 5.5 and GPT-6.3 Astra</h2>
       <p class="lead">Twenty-one tracks are Impulse Tracker modules and two are C64 SID tunes, and the
@@ -1782,10 +1790,32 @@
         <a class="cat-item" href="player/?song=../demos/crypt_lanterns.it"><span class="cat-num">22</span><span class="cat-meta"><div class="cat-title">Crypt Lanterns</div><div class="cat-sub">12/8 dungeon gallop</div></span><span class="cat-model">Opus 5.5<span class="cat-play">↗</span></span></a>
         <a class="cat-item" href="player/?song=../demos/skyline_relay.it"><span class="cat-num">23</span><span class="cat-meta"><div class="cat-title">Skyline Relay</div><div class="cat-sub">G minor chase</div></span><span class="cat-model">Opus 5.5<span class="cat-play">↗</span></span></a>
       </div>
+    </div>
+  </section>
 
-      <p class="lead" style="margin-top:28px;">There is also a soundtrack for the Sharp X68000: the 25 tracks of
-        Heliobane, played in your browser on an emulated Yamaha YM2151 FM chip, with a mute for each channel.
-        <a href="x68k/">Listen to the X68000 soundtrack</a>.</p>
+  <!-- 08 / 08 Soundtracks -->
+  <section class="band" id="soundtracks">
+    <div class="wrap">
+      <div class="sec-bar" style="--tick:var(--gold);">
+        <span class="sec-kicker">Soundtracks</span>
+        <span class="sec-count">08 / 08</span>
+      </div>
+      <h2 class="sec-h">Two game soundtracks written with Cozy Tracker</h2>
+      <p class="lead">Each plays in your browser from the game's own module or song files. See
+        <a href="soundtracks/">all soundtracks</a>.</p>
+
+      <h3 class="ost-h">Heliobane</h3>
+      <div class="catalog" role="group" aria-label="Heliobane soundtracks">
+        <a class="cat-item" href="soundtracks/heliobane-pc/"><span class="cat-num">01</span><span class="cat-meta"><div class="cat-title">PC</div><div class="cat-sub">Impulse Tracker</div></span><span class="cat-model">25 tracks<span class="cat-play">↗</span></span></a>
+        <a class="cat-item" href="soundtracks/heliobane-amiga/"><span class="cat-num">02</span><span class="cat-meta"><div class="cat-title">Amiga</div><div class="cat-sub">4-channel ProTracker</div></span><span class="cat-model">25 tracks<span class="cat-play">↗</span></span></a>
+        <a class="cat-item" href="x68k/"><span class="cat-num">03</span><span class="cat-meta"><div class="cat-title">Sharp X68000</div><div class="cat-sub">emulated YM2151 FM</div></span><span class="cat-model">25 tracks<span class="cat-play">↗</span></span></a>
+      </div>
+
+      <h3 class="ost-h">Farstrand</h3>
+      <div class="catalog" role="group" aria-label="Farstrand soundtracks">
+        <a class="cat-item" href="soundtracks/farstrand-pc/"><span class="cat-num">04</span><span class="cat-meta"><div class="cat-title">PC</div><div class="cat-sub">Impulse Tracker</div></span><span class="cat-model">27 tracks<span class="cat-play">↗</span></span></a>
+        <a class="cat-item" href="soundtracks/farstrand-amiga/"><span class="cat-num">05</span><span class="cat-meta"><div class="cat-title">Amiga</div><div class="cat-sub">4-channel ProTracker</div></span><span class="cat-model">6 tracks<span class="cat-play">↗</span></span></a>
+      </div>
     </div>
   </section>
 
@@ -1874,7 +1904,7 @@ music.<span class="fn">transition_to</span>(<span class="str">"combat"</span>)`,
   setSnip('web');
 </script>
 <script type="module">
-  import { mountJukebox } from './listen/jukebox.js?v=20261219c';
+  import { mountJukebox } from './listen/jukebox.js?v=20261222a';
 
   // Live 13-channel segmented VU meter + oscilloscope waveform in the Hero Card, in solid colours.
   // Driven live by BOTH the 21-track Jukebox (13 log-spaced FFT bands + timeData)

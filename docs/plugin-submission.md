@@ -52,7 +52,7 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | File names valid on Windows and macOS, none differing only by case | pass |
 | Folder names on the path use letters, digits, dots, hyphens, underscores | pass: the plugin is the root |
 | No `export-ignore`, `export-subst` or content filters in `.gitattributes` | pass: there is no `.gitattributes` |
-| Under 50 MiB as GitHub archives it, 256 MiB unpacked, fewer than 10,000 files, every file under 5 MiB | pass: about 13.5 MB archived, under 300 files, the largest file 1.5 MB |
+| Under 50 MiB as GitHub archives it, 256 MiB unpacked, fewer than 10,000 files, every file under 5 MiB | pass: about 28 MB archived, 533 files, the largest file 2.4 MB |
 
 #### Manifest and name
 
@@ -77,9 +77,9 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 
 | Rule | Status |
 |---|---|
-| Every file that is not an image or font under 256 KiB | flagged [Policy hold]: thirteen demo modules in `demos/` (280 KB to 1.2 MB) and `player/vendor/chiptune3/libopenmpt.worklet.js` (1.5 MB) |
-| At most 512 files | pass |
-| Only text, complete PNG/JPEG/GIF/WebP images and fonts | flagged [Policy hold]: the `.it` modules in `demos/` and `examples/`, `player/vendor/crsid/crsid.wasm`, `tests/fixtures/lint-baseline/captured.jsonl.br` |
+| Every file that is not an image or font under 256 KiB | flagged [Policy hold]: 43 modules in `demos/` and its folders (up to 1.2 MB) and `player/vendor/chiptune3/libopenmpt.worklet.js` (1.5 MB) |
+| At most 512 files | **over**: 533 since the game soundtracks were added (83 modules under `demos/`); read what the rule does, then move files out of the plugin folder or accept the result before submitting |
+| Only text, complete PNG/JPEG/GIF/WebP images and fonts | flagged [Policy hold]: the `.it` and `.mod` modules in `demos/` and `examples/`, `player/vendor/crsid/crsid.wasm`, `tests/fixtures/lint-baseline/captured.jsonl.br` |
 | Bundled images shown only through Markdown image syntax | pass: the README shows `assets/banner.png` that way; `plugin.json`'s `icon` names `./assets/icon-tracker.png` as the manifest reference says |
 | MCP servers declared with `command` and `args`, not a bundle | pass |
 
@@ -133,12 +133,12 @@ checklist's terms:
 1. **Dependencies install from a lockfile** (a hold): `package.json` and `package-lock.json` sit
    at the root.
 2. **Files or downloads the validator couldn't inspect** (a hold): binary modules, WebAssembly, a
-   Brotli fixture, and fourteen non-image files over 256 KiB.
+   Brotli fixture, and 44 modules and scripts over 256 KiB.
 3. **Minified or compiled code** (a hold): the vendored libopenmpt build.
 4. **Scripts the validator couldn't follow** (a hold): a Node server that starts other files.
 5. **A symbolic link** (a warning): `CLAUDE.md`.
 6. **Size**: within every limit, but every user who installs the plugin gets the whole
-   checkout, about 19 MB with the demos and tests, copied into Claude Code's plugin cache.
+   checkout, about 42 MB with the demos, the game soundtracks and tests, copied into Claude Code's plugin cache.
 
 Holds are not rejections: a reviewer reads the held version before it can go live, and the same
 holds come back on later versions.

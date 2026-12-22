@@ -421,6 +421,12 @@ plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tra
 game's own player reads. The X68000 page (`x68k/`) plays them on an emulated Yamaha YM2151; the
 tracker does not open them.
 
+Four more folders hold game soundtracks as the modules themselves: `demos/heliobane-pc/` (25 `.it`),
+`demos/heliobane-amiga/` (25 `.mod`), `demos/farstrand-pc/` (27 `.it`) and `demos/farstrand-amiga/`
+(6 `.mod`). The Soundtracks pages (`soundtracks/`, on the site
+<https://tracker.coze.org/soundtracks/>) play them in the jukebox. All of their samples are
+synthesized.
+
 ## Layout
 
 - `songs/` — song sources (`demo.json`, the Lantern Walk example and its generator) and
@@ -439,10 +445,12 @@ tracker does not open them.
 - `listen/` — the jukebox
 - `x68k/` — the X68000 page: a Sharp X68000 soundtrack (HBO1 songs in `demos/x68k/`) played on an
   emulated YM2151, built from `engines/x68k/hbo.c` and `vendor/ymfm/` by `tools/build-hbo-wasm.sh`
+- `soundtracks/` — the Soundtracks pages: an index and a jukebox page for each game version, with their
+  playlists in `tracks.js`
 - `embed/` and `s/`: the embed player, and the share pages of the jukebox's tracks
 - `engines/godot/` — CozyAdaptive for Godot 4
 - `engines/x68k/` — the HBO1 player core of a Sharp X68000 game (the X68000 page runs it)
-- `demos/` — prebuilt modules and manifests
+- `demos/` — prebuilt modules and manifests, and the game soundtracks in folders of their own
 - `docs/` — [composing.md](docs/composing.md) (the starter composing guide),
   [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),
   [sound-library.md](docs/sound-library.md) (the preset catalog),

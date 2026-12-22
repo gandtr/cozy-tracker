@@ -56,7 +56,8 @@ test('every relative Markdown link resolves to a file in the repository', () => 
 });
 
 const sharePages = fs.readdirSync(path.join(ROOT, 's')).map((d) => `s/${d}/index.html`);
-const pages = ['index.html', 'listen/index.html', 'x68k/index.html', 'player/index.html', 'embed/index.html', ...sharePages];
+const pages = ['index.html', 'listen/index.html', 'x68k/index.html', 'soundtracks/index.html',
+  ...['heliobane-pc', 'heliobane-amiga', 'farstrand-pc', 'farstrand-amiga'].map((d) => `soundtracks/${d}/index.html`), 'player/index.html', 'embed/index.html', ...sharePages];
 const scripts = ['listen/jukebox.js', 'embed/embed.js', 'x68k/opm-player.js'];
 
 function localReferences(file) {
