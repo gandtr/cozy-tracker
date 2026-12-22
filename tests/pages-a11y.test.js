@@ -465,3 +465,18 @@ test('the hero meter does not animate while it is off screen', () => {
   page.jukeboxOpts.onLevel(0.2, 0.4, new Float32Array(32), new Uint8Array(64), { file: 'a.it', pos: 0, dur: 1 });
   assert.equal(page.frames.length, 0);
 });
+
+test('the landing page\'s catalogue follows the jukebox\'s model filter', () => {
+  const page = landingHero();
+  const items = ['Claude Opus 5.6', 'GPT-6.3 Astra', 'Claude Opus 5.6'].map((model) => fakeNode({ dataset: { model } }));
+  const catalog = page.nodes('trackCatalog');
+  catalog.querySelectorAll = () => items;
+  page.jukeboxOpts.onFilter('Claude Opus 5.6');
+  assert.deepEqual(items.map((i) => i.hidden), [false, true, false]);
+  assert.equal(catalog.attributes['aria-label'], '2 tracks catalog, Claude Opus 5.6');
+  page.jukeboxOpts.onFilter(null);
+  assert.deepEqual(items.map((i) => i.hidden), [false, false, false]);
+  assert.equal(catalog.attributes['aria-label'], '3 tracks catalog');
+  assert.match(pages.landing, /<div class="catalog" id="trackCatalog" role="group" aria-label="53 tracks catalog">/);
+  assert.match(styles(pages.landing), /\.cat-item\[hidden\] \{ display:none; \}/, 'hidden wins over the item\'s grid');
+});

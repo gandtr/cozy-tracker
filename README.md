@@ -64,6 +64,8 @@ Each `node tools/<tool>.js` in this README is also a command named `cozy-<tool>`
 package too (`import { CozyAdaptive } from 'cozy-tracker/adaptive'`). The prebuilt demos are not:
 a page that embeds `cozy-tracker/jukebox` passes its own playlist,
 `mountJukebox(el, { base: 'music/', tracks: [{ file: 'theme.it', title: 'Theme' }] })`.
+When its tracks name two or more `model`s, the jukebox shows a filter by model (`filter: false` leaves
+it out; `onFilter(model)` and the returned `setFilter(model)` connect it to the page).
 
 The commands work on the directory you run them in. Relative paths, including a song's `file`
 samples, resolve against the working directory, and default outputs go under `./build/` there.

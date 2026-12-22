@@ -10,6 +10,9 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- The jukebox filters its playlist by model: a bar of buttons above the playlist, and next, previous and
+  the move to the next track stay inside the filter. The landing page's catalogue follows it.
+  `opts.filter: false` leaves the bar out; `opts.onFilter` and `setFilter()` connect it to a page.
 - Thirty tracks in the showcase (the jukebox, `/listen/` and the landing page's catalogue, 53 in all):
   fifteen one-line scenes, one per style, each composed by Claude Opus 5.6 and by Claude Sonnet 5.6 on
   2026-12-22. Twenty-eight are Impulse Tracker modules and two are C64 SID tunes; two of the modules
