@@ -14,6 +14,7 @@ const BROWSER_SAFE = [
   'tools/sample-overrides.js', 'tools/wav.js', 'tools/render-core.js',
   'tools/sid-compile.js', 'tools/asm6502.js', 'tools/sid-data.js', 'tools/sid-tracks.js', 'tools/validate-sid.js',
   'tools/pixel-font.js',
+  'tools/opm-compile.js',
 ];
 const listJs = (dir) => fs.existsSync(path.join(ROOT, dir))
   ? fs.readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith('.js')).map((f) => `${dir}/${f}`) : [];
@@ -49,6 +50,7 @@ test('browser modules import nothing Node-only', () => {
   roots.forEach(visit);
   assert.ok(seen.has('tools/analysis-core.js') && seen.has('tools/hosted/admit.js'), 'the hosted core is scanned');
   assert.ok(seen.has('embed/embed.js') && seen.has('player/module-kind.js'), 'the embed player is scanned');
+  assert.ok(seen.has('tools/opm.js') && seen.has('tools/adpcm.js') && seen.has('tools/hbo-stagger.js') && seen.has('tools/mod-patterns.js'), 'the X68000 compiler is scanned');
   assert.deepEqual(problems, []);
 });
 

@@ -19,6 +19,7 @@ const USAGE_RUNS = [
   ['json2midi.js', []],
   ['it2json.js', []],
   ['json2sid.js', []],
+  ['json2opm.js', []],
   ['sound-library.js', ['--bogus']],
 ];
 
@@ -110,4 +111,17 @@ test('json2sid refuses unknown flags and flags without a value', () => {
   misuse('json2sid.js', [song, '$DIR/x.sid', '--measure', 'soon'], /--measure expects a number of seconds/);
   misuse('json2sid.js', [song, '$DIR/x.sid', '--seconds', '5'], /--seconds, --order and --model go with --wav/);
   misuse('json2sid.js', [song, '$DIR/x.sid', '$DIR/y.sid'], /one song and at most one output/);
+});
+
+test('json2opm refuses unknown flags, flags without a value and values out of range', () => {
+  const song = path.join(ROOT, 'tests', 'fixtures', 'x68k_paper_kite.json');
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--bogus', '3'], /Unknown option '--bogus'/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--orders'], /argument missing/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--wav'], /argument missing/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--orders', '--wav', '$DIR/x.wav'], /ambiguous/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--reserve', '3'], /--reserve expects a number of channels from 0 to 2, got "3"/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--reserve', 'two'], /--reserve expects a number of channels from 0 to 2/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--seconds', '5'], /--seconds goes with --wav/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '--wav', '$DIR/x.wav', '--seconds', 'soon'], /--seconds expects a number of seconds/);
+  misuse('json2opm.js', [song, '$DIR/x.hbo', '$DIR/y.hbo'], /one song and at most one output/);
 });

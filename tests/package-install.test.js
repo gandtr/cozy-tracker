@@ -132,6 +132,7 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
     fs.copyFileSync(path.join(ROOT, 'songs/lantern_walk.json'), path.join(project, 'song.json'));
     fs.copyFileSync(path.join(ROOT, 'songs/lantern_walk.json'), path.join(project, 'song-copy.json'));
     fs.copyFileSync(path.join(ROOT, 'tests/fixtures/sid_hedgerow_reel.json'), path.join(project, 'sid.json'));
+    fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x68k_paper_kite.json'), path.join(project, 'x68k.json'));
     fs.copyFileSync(path.join(installed, 'examples/adaptive-starter/song.json'), path.join(project, 'adaptive.json'));
     fs.mkdirSync(path.join(project, 'samples'));
     fs.writeFileSync(path.join(project, 'samples/tone.wav'), toneWav());
@@ -149,7 +150,7 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
   test('ships what the commands and runtimes need, and none of the site or the tests', () => {
     for (const f of ['LICENSE', 'LICENSE-MIT-0', 'THIRD-PARTY-NOTICES.md', 'README.md', 'AGENTS.md',
       'vendor/itwriter/LICENSE', 'player/vendor/chiptune3/LICENSE', 'player/vendor/chiptune3/OPENMPT-LICENSE.txt',
-      'player/vendor/crsid/crsid.wasm', 'sid/driver.s', 'songs/lib.js', 'schema/song.schema.json'])
+      'player/vendor/crsid/crsid.wasm', 'player/vendor/ymfm/hbo-ym2151.wasm', 'player/vendor/ymfm/LICENSE', 'docs/x68k-export.md', 'sid/driver.s', 'songs/lib.js', 'schema/song.schema.json'])
       assert.ok(fs.existsSync(path.join(installed, f)), `${f} is in the package`);
     for (const f of ['tests', 'demos', 'assets', 'index.html', '.github', '.claude', 'build', 'embed', 's'])
       assert.ok(!fs.existsSync(path.join(installed, f)), `${f} is not in the package`);
@@ -201,6 +202,11 @@ describe('the installed package', { skip, timeout: 180_000 }, () => {
   test('cozy-json2sid reads its driver from the package', () => {
     run('cozy-json2sid', ['sid.json']);
     wrote('build/sid.sid');
+  });
+
+  test('cozy-json2opm exports under ./build and renders on the engine from the package', () => {
+    assert.match(run('cozy-json2opm', ['x68k.json', '--wav', 'build/x68k.wav', '--seconds', '1']), /4 FM channels.*\n.*rendered on the emulated YM2151/s);
+    wrote('build/x68k.hbo', 'build/x68k.wav');
   });
 
   test('cozy-it2json writes sample paths relative to the working directory', () => {
