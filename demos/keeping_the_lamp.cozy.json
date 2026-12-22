@@ -1,0 +1,51 @@
+{
+ "layers": [
+  {
+   "name": "bed",
+   "channels": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "above": 0
+  },
+  {
+   "name": "gale",
+   "channels": [
+    8,
+    9
+   ],
+   "above": 0.35
+  },
+  {
+   "name": "thunder",
+   "channels": [
+    10,
+    11,
+    12,
+    13
+   ],
+   "above": 0.7
+  }
+ ],
+ "sections": {
+  "watch": [
+   0,
+   3
+  ],
+  "storm": [
+   4,
+   9
+  ],
+  "to_watch": [
+   10,
+   11
+  ]
+ },
+ "loop": "watch"
+}

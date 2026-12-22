@@ -10,6 +10,11 @@ Everything since the first public commit (version 1.0.0 in `package.json`).
 
 ### Added
 
+- Thirty tracks in the showcase (the jukebox, `/listen/` and the landing page's catalogue, 53 in all):
+  fifteen one-line scenes, one per style, each composed by Claude Opus 5.6 and by Claude Sonnet 5.6 on
+  2026-12-22. Twenty-eight are Impulse Tracker modules and two are C64 SID tunes; two of the modules
+  have an adaptive manifest. Each has a share page under `s/`.
+
 - Soundtracks pages (`soundtracks/`, on the site <https://tracker.coze.org/soundtracks/>): Heliobane
   for PC (25 Impulse Tracker modules) and Amiga (25 ProTracker modules), and Farstrand for PC (27)
   and Amiga (6), played in the jukebox from the modules in `demos/heliobane-pc/`,

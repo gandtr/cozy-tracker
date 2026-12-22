@@ -122,7 +122,7 @@ test('a playing built-in track links its share page beside demos/; a page\'s own
 test('"copy link" puts the whole address of a track\'s share page on the clipboard, from its row or beside the title', async () => {
   const site = mount({ base: '../demos/' }, { '../demos/cobalt_glider.it': new ArrayBuffer(4) });
   const rowButtons = site.made.filter((n) => n.className === 'jb-rowcopy');
-  assert.equal(rowButtons.length, 23, 'every built-in track has one');
+  assert.equal(rowButtons.length, 53, 'every built-in track has one');
   assert.equal(rowButtons[1].attributes['aria-label'], 'copy the share link of Cobalt Glider');
   // A row's button copies without playing anything.
   await rowButtons[1].listeners.click();
@@ -166,7 +166,7 @@ test('a page\'s own tracks get "copy link" only when they name a share page; a c
 test('"copy embed" copies the iframe a track\'s share page shows; own tracks only when they name a player', async () => {
   const site = mount({ base: '../demos/' });
   const buttons = site.made.filter((n) => n.className === 'jb-rowcopy embed');
-  assert.equal(buttons.length, 23);
+  assert.equal(buttons.length, 53);
   assert.equal(buttons[1].attributes['aria-label'], 'copy the embed code of Cobalt Glider');
   await buttons[1].listeners.click();
   // Byte for byte what tools/share.js wrote into the track's oEmbed answer.
@@ -174,7 +174,7 @@ test('"copy embed" copies the iframe a track\'s share page shows; own tracks onl
   assert.deepEqual(site.copied, [oembed.html]);
   assert.equal(site.nodes.get('.jb-said').textContent, 'embed code copied: Cobalt Glider');
   // A title with an ampersand is escaped once in the address and once more for the attribute.
-  await buttons[3].listeners.click();
+  await buttons.find((b) => b.attributes['aria-label'] === 'copy the embed code of Brass & Butter Sky-Port').listeners.click();
   assert.equal(site.copied[1], JSON.parse(fs.readFileSync(new URL('../s/brass-and-butter/oembed.json', import.meta.url), 'utf8')).html);
   // A SID track's code plays its song JSON (the player shows the patterns), as its share page does.
   await buttons.find((b) => b.attributes['aria-label'] === 'copy the embed code of Crystal Courier').listeners.click();

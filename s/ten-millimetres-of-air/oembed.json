@@ -1,0 +1,13 @@
+{
+ "version": "1.0",
+ "type": "rich",
+ "title": "Ten Millimetres of Air",
+ "provider_name": "Cozy Tracker",
+ "provider_url": "https://tracker.coze.org/",
+ "html": "<iframe src=\"https://tracker.coze.org/embed/?song=https%3A%2F%2Ftracker.coze.org%2Fdemos%2Ften_millimetres_of_air.it&amp;title=Ten%20Millimetres%20of%20Air\" title=\"Player: Ten Millimetres of Air\" width=\"480\" height=\"480\" loading=\"lazy\" sandbox=\"allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox\" style=\"border:0;max-width:100%\"></iframe>",
+ "width": 480,
+ "height": 480,
+ "thumbnail_url": "https://tracker.coze.org/s/ten-millimetres-of-air/card.png",
+ "thumbnail_width": 1200,
+ "thumbnail_height": 630
+}

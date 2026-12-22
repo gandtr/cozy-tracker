@@ -33,7 +33,10 @@ const sidParts = () => Promise.all([import('../player/sid-player.js'), import('.
 const isSidTune = (buf, file) => /\.sid$/i.test(file) || (buf?.byteLength >= 4 && /^[PR]SID$/.test(String.fromCharCode(...new Uint8Array(buf, 0, 4))));
 
 // Who composed each track and when, from the commit that added it — so the
-// playlist doubles as a record of model progress. Opus 5.5 and GPT-6.3 Astra showcase.
+// playlist doubles as a record of model progress. The thirty tracks of 2026-12-22 are fifteen scenes,
+// one per style, each given to Claude Opus 5.6 and to Claude Sonnet 5.6: the two lists run in the same order.
+const OPUS56 = { model: 'Claude Opus 5.6', date: '2026-12-22' };
+const SONNET56 = { model: 'Claude Sonnet 5.6', date: '2026-12-22' };
 const OPUS55_DEC17 = { model: 'Claude Opus 5.5', date: '2026-12-17' };
 const ASTRA63 = { model: 'GPT-6.3 Astra', date: '2026-12-17' };
 const STUDIO_DEC = { model: 'Cozy Studio · Opus 5.5', date: '2026-12-06' };
@@ -46,6 +49,36 @@ const TRACKS = [
   { file: 'iron_lantern.it', title: 'Iron Lantern', note: 'adaptive synthwave · explore, bridge, combat & boss', ...OPUS55_DEC17 },
   { file: 'cobalt_glider.it', title: 'Cobalt Glider', note: 'chiptune · 150 BPM D major melodic hook', ...ASTRA63 },
   { file: 'midnight_ferry.it', title: 'Midnight Ferry', note: 'jazz-hop · 88 BPM swung pocket & warm chords', ...ASTRA63 },
+  { file: 'folded_flotilla.it', title: 'Folded Flotilla', note: 'chiptune · G major, 132 BPM lilt & a paper-boat race', ...OPUS56 },
+  { file: 'roll_call_line_312.it', title: 'Roll Call, Line 312', note: 'amiga demoscene · 4-ch E minor, 138 BPM call-and-reply brass', ...OPUS56 },
+  { file: 'four_sails_at_noon.it', title: 'Four Sails at Noon', note: 'amiga game music · 4-ch G mixolydian, 12/8 windmill hemiola', ...OPUS56 },
+  { file: 'hidden_line_coast.it', title: 'Hidden Line Coast', note: 'demo-style · D minor to A major, 125 BPM night flight', ...OPUS56 },
+  { file: 'page_ninety.it', title: 'Page Ninety', note: 'jazz-hop · E-flat major, 82 BPM, swing over a slow dryer', ...OPUS56 },
+  { file: 'salt_air_skyline.it', title: 'Salt Air Skyline', note: 'synthwave · 110 BPM coastal drive, D lifting to E major', ...OPUS56 },
+  { file: 'dapple_at_handover.it', title: 'Dapple at Handover', note: 'ambient · D/F lydian, 60 BPM in three, light through leaves', ...OPUS56 },
+  { file: 'wet_well.it', title: 'Wet Well', note: 'dark ambient · B Phrygian, 69 BPM, two pumps in 5/4', ...OPUS56 },
+  { file: 'four_right_turns.it', title: 'Four Right Turns', note: 'jungle · E minor, 172 BPM, a new key at every corner', ...OPUS56 },
+  { file: 'the_planks_give_first.it', title: 'The Planks Give First', note: 'rock-metal · D minor boss duel, 144 to 176 BPM', ...OPUS56 },
+  { file: 'ten_millimetres_of_air.it', title: 'Ten Millimetres of Air', note: 'trance-techno · G minor to A minor, 142 BPM maglev race', ...OPUS56 },
+  { file: 'four_bells_outbound.it', title: 'Four Bells, Outbound', note: 'orchestral · G major, 114 BPM, 3/4 harbour overture', ...OPUS56 },
+  { file: 'eleven_steps_round_the_fire.it', title: 'Eleven Steps Round the Fire', note: 'world & folk · D nikriz, 11/16 kopanitsa circle dance', ...OPUS56 },
+  { file: 'two_flashes_ten_seconds.it', title: 'Two Flashes, Ten Seconds', note: 'game loop · 6/8 lighthouse watch, storm on the same tune', ...OPUS56 },
+  { file: 'the_tower_strikes_thirteen.sid', title: 'The Tower Strikes Thirteen', note: 'C64 SID · three-voice G minor in 10/8, a bell that strikes 13', seconds: 91.77, song: 'the_tower_strikes_thirteen.json', ...OPUS56 },
+  { file: 'newsprint_regatta.it', title: 'Newsprint Regatta', note: 'chiptune · G major, 128 BPM shuffled whistle hook', ...SONNET56 },
+  { file: 'ink_still_wet.it', title: 'Ink Still Wet', note: 'amiga demoscene · 4-ch A mixolydian, 135 BPM crew intro', ...SONNET56 },
+  { file: 'millstream_noon.it', title: 'Millstream Noon', note: 'amiga game music · 4-ch D major, 125 BPM windmill valley', ...SONNET56 },
+  { file: 'phosphor_headland.it', title: 'Phosphor Headland', note: 'demo-style · D minor, 125 BPM night-flight end part', ...SONNET56 },
+  { file: 'dryer_number_seven.it', title: 'Dryer Number Seven', note: 'jazz-hop · F major, 84 BPM swung, mallet & warm tines', ...SONNET56 },
+  { file: 'sodium_shoreline.it', title: 'Sodium Shoreline', note: 'synthwave · A to B major, 104 BPM coast drive at dusk', ...SONNET56 },
+  { file: 'ferns_on_second_watch.it', title: 'Ferns on Second Watch', note: 'ambient · D lydian, 66 BPM, flute hands over to harp', ...SONNET56 },
+  { file: 'flywheel_under_flagstones.it', title: 'Flywheel Under Flagstones', note: 'dark ambient · D phrygian, 60 BPM, a pump still turning', ...SONNET56 },
+  { file: 'steam_stall_shortcut.it', title: 'Steam Stall Shortcut', note: 'jungle · E dorian, 170 BPM chopped breaks & a bike bell', ...SONNET56 },
+  { file: 'chainfall_gate.it', title: 'Chainfall Gate', note: 'rock-metal · E minor, 138 to 150 BPM boss fight', ...SONNET56 },
+  { file: 'rime_rail_overtake.it', title: 'Rime Rail Overtake', note: 'trance-techno · E minor to F# minor, 140 BPM maglev lift', ...SONNET56 },
+  { file: 'past_the_breakwater.it', title: 'Past the Breakwater', note: 'orchestral · D major, 104 BPM, one broad harbour theme', ...SONNET56 },
+  { file: 'threshing_floor_ring.it', title: 'Threshing Floor Ring', note: 'world & folk · D hijaz, a 7/8 circle dance', ...SONNET56 },
+  { file: 'keeping_the_lamp.it', title: 'Keeping the Lamp', note: 'game loop · D minor, 6/8 watch that builds into a storm', ...SONNET56 },
+  { file: 'escapement_stair.sid', title: 'Escapement Stair', note: 'C64 SID · three-voice D minor, 125 BPM clockwork & tower bell', seconds: 91.93, song: 'escapement_stair.json', ...SONNET56 },
   { file: 'brass_and_butter.it', title: 'Brass & Butter Sky-Port', note: 'free style · F→G shuffled sky-port town', ...STUDIO_DEC },
   { file: 'crooked_salvage_barge.it', title: 'Crooked Salvage Barge', note: 'chiptune · Fm→Gm salvage shop shuffle', ...STUDIO_DEC },
   { file: 'copper_bar_skytrain.it', title: 'Copper-Bar Skytrain', note: 'amiga demoscene · 4-ch G→A anthem', ...STUDIO_DEC },

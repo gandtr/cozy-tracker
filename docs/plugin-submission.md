@@ -52,7 +52,7 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | File names valid on Windows and macOS, none differing only by case | pass |
 | Folder names on the path use letters, digits, dots, hyphens, underscores | pass: the plugin is the root |
 | No `export-ignore`, `export-subst` or content filters in `.gitattributes` | pass: there is no `.gitattributes` |
-| Under 50 MiB as GitHub archives it, 256 MiB unpacked, fewer than 10,000 files, every file under 5 MiB | pass: about 28 MB archived, 533 files, the largest file 2.4 MB |
+| Under 50 MiB as GitHub archives it, 256 MiB unpacked, fewer than 10,000 files, every file under 5 MiB | pass: about 39 MB archived, 657 files, the largest file 2.4 MB |
 
 #### Manifest and name
 
@@ -78,7 +78,7 @@ gives is in brackets), or *owner* (only the maintainer can check or do it).
 | Rule | Status |
 |---|---|
 | Every file that is not an image or font under 256 KiB | flagged [Policy hold]: 43 modules in `demos/` and its folders (up to 1.2 MB) and `player/vendor/chiptune3/libopenmpt.worklet.js` (1.5 MB) |
-| At most 512 files | **over**: 533 since the game soundtracks were added (83 modules under `demos/`); read what the rule does, then move files out of the plugin folder or accept the result before submitting |
+| At most 512 files | **over**: 657 since the game soundtracks (83 modules under `demos/`) and thirty more showcase tracks with their share pages were added; read what the rule does, then move files out of the plugin folder or accept the result before submitting |
 | Only text, complete PNG/JPEG/GIF/WebP images and fonts | flagged [Policy hold]: the `.it` and `.mod` modules in `demos/` and `examples/`, `player/vendor/crsid/crsid.wasm`, `tests/fixtures/lint-baseline/captured.jsonl.br` |
 | Bundled images shown only through Markdown image syntax | pass: the README shows `assets/banner.png` that way; `plugin.json`'s `icon` names `./assets/icon-tracker.png` as the manifest reference says |
 | MCP servers declared with `command` and `args`, not a bundle | pass |
