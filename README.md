@@ -11,7 +11,7 @@ plays.
 - **Adaptive by construction.** Each instrument has its own channel. Intensity mutes layers;
   transitions jump between named sections on the exact frame a pattern ends. One file.
 - **Text in, modules out.** JSON in git, `.it` (and optionally ProTracker `.mod`, C64 `.sid`,
-  MIDI) out. Build the whole soundtrack in CI.
+  Sharp X68000 FM, MIDI) out. Build the whole soundtrack in CI.
 - **Checkable.** A linter for held-note clashes and density, offline rendering through the same
   libopenmpt the player uses, and level stats you can assert on.
 - **Yours to ship.** The tools are MIT. The runtime code that ends up inside your game (the web
@@ -58,7 +58,7 @@ npm install github:gandtr/cozy-tracker      # or into one project; run them with
 
 Each `node tools/<tool>.js` in this README is also a command named `cozy-<tool>`:
 `cozy-json2it`, `cozy-it2json`, `cozy-json2mod`, `cozy-mod-check`, `cozy-json2sid`,
-`cozy-json2midi`, `cozy-lint`, `cozy-render`, `cozy-analyze`, `cozy-adaptive-check`,
+`cozy-json2opm`, `cozy-json2midi`, `cozy-lint`, `cozy-render`, `cozy-analyze`, `cozy-adaptive-check`,
 `cozy-loudness`, `cozy-sound-library`, plus `cozy-diff` (`tools/song-diff.js`),
 `cozy-hosted-build` (`tools/hosted-build-cli.js`) and `cozy-mcp` (`tools/mcp-server.js`). The browser and Godot runtimes are in the
 package too (`import { CozyAdaptive } from 'cozy-tracker/adaptive'`). The prebuilt demos are not:
@@ -375,6 +375,24 @@ effects, sections a game can start, and sound effects on voice 3. The player pag
 files and SID songs. `tests/fixtures/sid_hedgerow_reel.json` is a complete SID song to start
 from.
 
+## Sharp X68000 songs
+
+A song whose samples carry an `x68k` field (an FM patch for the Yamaha YM2151) exports to an HBO1
+file, this project's stream format for the X68000 ([docs/x68k-export.md](docs/x68k-export.md)):
+
+```sh
+node tools/json2opm.js songs/<song>.json build/<song>.hbo
+node tools/json2opm.js songs/<song>.json build/<song>.hbo --reserve 2                        # channels 7 and 8 stay the game's
+node tools/json2opm.js songs/<song>.json build/<song>.hbo --wav build/<song>.wav --seconds 60   # silent render
+```
+
+Up to eight FM channels, with notes, volumes, hard pans and IT's `J H E F G Q A T B C` effects;
+the report lists what was dropped (volume slides among it). The same JSON still builds as an IT
+module, since each sample keeps its `synth` or `file`. `--wav` renders on the emulated chip the
+X68000 page uses, with no compiler. `tests/fixtures/x68k_paper_kite.json` is a complete song to
+start from. HBO1 is not MDX: it is read by the player core in `engines/x68k/`, and the X68000
+backend of that player is not in this repository. An ADPCM drum voice exists and is experimental.
+
 ## MIDI export
 
 `node tools/json2midi.js songs/song.json build/song.mid` writes a format 1 MIDI file for a DAW:
@@ -420,8 +438,8 @@ tunes). Their samples are synthesized,
 plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tracker: `player/?song=../demos/night_bus.it`.
 
 `demos/x68k/` holds the 25 songs of a Sharp X68000 game's soundtrack as HBO1 files, the stream the
-game's own player reads. The X68000 page (`x68k/`) plays them on an emulated Yamaha YM2151; the
-tracker does not open them.
+game's own player reads ([docs/x68k-export.md](docs/x68k-export.md)). The X68000 page (`x68k/`)
+plays them on an emulated Yamaha YM2151; the tracker does not open them.
 
 Four more folders hold game soundtracks as the modules themselves: `demos/heliobane-pc/` (25 `.it`),
 `demos/heliobane-amiga/` (25 `.mod`), `demos/farstrand-pc/` (27 `.it`) and `demos/farstrand-amiga/`
@@ -434,7 +452,8 @@ synthesized.
 - `songs/` — song sources (`demo.json`, the Lantern Walk example and its generator) and
   `lib.js`, helpers for generator scripts
 - `tools/` — `json2it.js` (compiler), `it2json.js` (IT back to JSON), `json2mod.js` and
-  `mod-check.js` (Amiga), `json2sid.js` (C64), `json2midi.js`, `lint.js`, `render.js`,
+  `mod-check.js` (Amiga), `json2sid.js` (C64), `json2opm.js` (X68000, with `opm-compile.js` and
+  `opm-run.js`), `json2midi.js`, `lint.js`, `render.js`,
   `analyze.js`, `loudness.js`, `song-diff.js`, `listen.js`, `adaptive-check.js`, `merge.js`, `schema.js`,
   `mcp-server.js` (the MCP server, with `mcp-core.js` and the other `mcp-*.js`),
   `synth.js` + `synth-presets.js` + `sound-library.js` (the sound
@@ -451,7 +470,7 @@ synthesized.
   playlists in `tracks.js`
 - `embed/` and `s/`: the embed player, and the share pages of the jukebox's tracks
 - `engines/godot/` — CozyAdaptive for Godot 4
-- `engines/x68k/` — the HBO1 player core of a Sharp X68000 game (the X68000 page runs it)
+- `engines/x68k/` — the HBO1 player core for the Sharp X68000 (the X68000 page and `json2opm --wav` run it)
 - `demos/` — prebuilt modules and manifests, and the game soundtracks in folders of their own
 - `docs/` — [composing.md](docs/composing.md) (the starter composing guide),
   [adaptive-sections.md](docs/adaptive-sections.md) (how exact section changes work),
@@ -459,7 +478,8 @@ synthesized.
   [adaptive-check.md](docs/adaptive-check.md) (checking an adaptive song),
   [schema.md](docs/schema.md) (the schemas), [loudness.md](docs/loudness.md),
   [song-diff.md](docs/song-diff.md), [listening.md](docs/listening.md),
-  [lint-instruments.md](docs/lint-instruments.md), [mcp.md](docs/mcp.md), [share.md](docs/share.md)
+  [lint-instruments.md](docs/lint-instruments.md), [mcp.md](docs/mcp.md), [share.md](docs/share.md),
+  [x68k-export.md](docs/x68k-export.md) (the X68000 exporter and the HBO1 format)
 - `vendor/` — itwriter and the cRSID source
 - `tests/` — `npm test` (Node's test runner; nothing is played aloud)
 - `build/` — generated files (not in git)

@@ -1,0 +1,637 @@
+{
+ "title": "Paper Kite (X68000)",
+ "message": "A test song for the X68000 exporter (tools/json2opm.js): four YM2151 channels.\nLead, bass, a chorused organ playing arpeggios, and FM drums on one channel.",
+ "bpm": 132,
+ "ticks": 6,
+ "channelnames": {
+  "0": "lead",
+  "1": "bass",
+  "2": "pad",
+  "3": "drums"
+ },
+ "samples": [
+  {
+   "name": "lead",
+   "synth": {
+    "wave": "square",
+    "pulse": 0.25
+   },
+   "volume": 48,
+   "x68k": {
+    "opm": "pulse-lead"
+   }
+  },
+  {
+   "name": "bass",
+   "synth": {
+    "wave": "saw"
+   },
+   "volume": 56,
+   "x68k": {
+    "opm": "saw-bass",
+    "att": 2
+   }
+  },
+  {
+   "name": "pad",
+   "synth": {
+    "wave": "triangle"
+   },
+   "volume": 36,
+   "x68k": {
+    "opm": "organ",
+    "chorus": true,
+    "att": 6
+   }
+  },
+  {
+   "name": "kick",
+   "synth": {
+    "wave": "kick"
+   },
+   "x68k": {
+    "opm": "kick",
+    "note": "C-3",
+    "sweep": [
+     12,
+     4
+    ]
+   }
+  },
+  {
+   "name": "snare",
+   "synth": {
+    "wave": "noise",
+    "seconds": 0.18,
+    "decay": 14
+   },
+   "volume": 52,
+   "x68k": {
+    "opm": "snare",
+    "att": 3
+   }
+  },
+  {
+   "name": "hat",
+   "synth": {
+    "wave": "noise",
+    "seconds": 0.05,
+    "decay": 40
+   },
+   "volume": 30,
+   "x68k": {
+    "opm": "hat",
+    "note": "C-7",
+    "gate": 3,
+    "att": 8
+   }
+  }
+ ],
+ "patterns": [
+  {
+   "rows": 32,
+   "channels": [
+    {
+     "0": {
+      "note": "D-5",
+      "instrument": 0
+     },
+     "4": {
+      "note": "F-5",
+      "instrument": 0
+     },
+     "8": {
+      "note": "A-5",
+      "instrument": 0
+     },
+     "10": {
+      "fx": "H45"
+     },
+     "11": {
+      "fx": "H45"
+     },
+     "12": {
+      "fx": "H45"
+     },
+     "13": {
+      "fx": "H45"
+     },
+     "14": {
+      "note": "^^"
+     },
+     "16": {
+      "note": "G-5",
+      "instrument": 0
+     },
+     "20": {
+      "note": "F-5",
+      "instrument": 0
+     },
+     "24": {
+      "note": "D-5",
+      "instrument": 0
+     },
+     "28": {
+      "note": "F-5",
+      "instrument": 0,
+      "fx": "G08"
+     },
+     "29": {
+      "fx": "G08"
+     },
+     "30": {
+      "fx": "G08"
+     }
+    },
+    {
+     "0": {
+      "note": "D-3",
+      "instrument": 1
+     },
+     "4": {
+      "note": "^^"
+     },
+     "6": {
+      "note": "D-3",
+      "instrument": 1
+     },
+     "8": {
+      "note": "D-3",
+      "instrument": 1
+     },
+     "12": {
+      "note": "^^"
+     },
+     "14": {
+      "note": "D-3",
+      "instrument": 1
+     },
+     "16": {
+      "note": "A#2",
+      "instrument": 1
+     },
+     "20": {
+      "note": "^^"
+     },
+     "22": {
+      "note": "A#2",
+      "instrument": 1
+     },
+     "24": {
+      "note": "A#2",
+      "instrument": 1
+     },
+     "28": {
+      "note": "^^"
+     },
+     "30": {
+      "note": "A#2",
+      "instrument": 1
+     }
+    },
+    {
+     "0": {
+      "note": "D-4",
+      "instrument": 2,
+      "fx": "J37"
+     },
+     "1": {
+      "fx": "J37"
+     },
+     "2": {
+      "fx": "J37"
+     },
+     "3": {
+      "fx": "J37"
+     },
+     "4": {
+      "fx": "J37"
+     },
+     "5": {
+      "fx": "J37"
+     },
+     "6": {
+      "fx": "J37"
+     },
+     "7": {
+      "fx": "J37"
+     },
+     "8": {
+      "fx": "J37"
+     },
+     "9": {
+      "fx": "J37"
+     },
+     "10": {
+      "fx": "J37"
+     },
+     "11": {
+      "fx": "J37"
+     },
+     "12": {
+      "fx": "J37"
+     },
+     "13": {
+      "fx": "J37"
+     },
+     "14": {
+      "fx": "J37"
+     },
+     "15": {
+      "fx": "J37"
+     },
+     "16": {
+      "note": "A#3",
+      "instrument": 2,
+      "fx": "J47"
+     },
+     "17": {
+      "fx": "J47"
+     },
+     "18": {
+      "fx": "J47"
+     },
+     "19": {
+      "fx": "J47"
+     },
+     "20": {
+      "fx": "J47"
+     },
+     "21": {
+      "fx": "J47"
+     },
+     "22": {
+      "fx": "J47"
+     },
+     "23": {
+      "fx": "J47"
+     },
+     "24": {
+      "fx": "J47"
+     },
+     "25": {
+      "fx": "J47"
+     },
+     "26": {
+      "fx": "J47"
+     },
+     "27": {
+      "fx": "J47"
+     },
+     "28": {
+      "fx": "J47"
+     },
+     "29": {
+      "fx": "J47"
+     },
+     "30": {
+      "fx": "J47"
+     },
+     "31": {
+      "fx": "J47"
+     }
+    },
+    {
+     "0": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "2": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "4": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "6": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "8": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "10": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "12": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "14": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "16": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "18": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "20": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "22": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "24": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "26": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "28": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "30": {
+      "note": "C-5",
+      "instrument": 5
+     }
+    }
+   ]
+  },
+  {
+   "rows": 32,
+   "channels": [
+    {
+     "0": {
+      "note": "E-5",
+      "instrument": 0
+     },
+     "4": {
+      "note": "G-5",
+      "instrument": 0
+     },
+     "8": {
+      "note": "C-6",
+      "instrument": 0
+     },
+     "10": {
+      "fx": "H45"
+     },
+     "11": {
+      "fx": "H45"
+     },
+     "12": {
+      "fx": "H45"
+     },
+     "13": {
+      "fx": "H45"
+     },
+     "14": {
+      "note": "^^"
+     },
+     "16": {
+      "note": "A-5",
+      "instrument": 0
+     },
+     "20": {
+      "note": "E-5",
+      "instrument": 0
+     },
+     "24": {
+      "note": "C-5",
+      "instrument": 0,
+      "vol": "v40"
+     },
+     "28": {
+      "note": "E-5",
+      "instrument": 0,
+      "vol": "v32"
+     },
+     "31": {
+      "note": "^^"
+     }
+    },
+    {
+     "0": {
+      "note": "C-3",
+      "instrument": 1
+     },
+     "4": {
+      "note": "^^"
+     },
+     "6": {
+      "note": "C-3",
+      "instrument": 1
+     },
+     "8": {
+      "note": "C-3",
+      "instrument": 1
+     },
+     "12": {
+      "note": "^^"
+     },
+     "14": {
+      "note": "C-3",
+      "instrument": 1
+     },
+     "16": {
+      "note": "A-2",
+      "instrument": 1
+     },
+     "20": {
+      "note": "^^"
+     },
+     "22": {
+      "note": "A-2",
+      "instrument": 1
+     },
+     "24": {
+      "note": "A-2",
+      "instrument": 1
+     },
+     "28": {
+      "note": "^^"
+     },
+     "30": {
+      "note": "A-2",
+      "instrument": 1
+     }
+    },
+    {
+     "0": {
+      "note": "C-4",
+      "instrument": 2,
+      "fx": "J47"
+     },
+     "1": {
+      "fx": "J47"
+     },
+     "2": {
+      "fx": "J47"
+     },
+     "3": {
+      "fx": "J47"
+     },
+     "4": {
+      "fx": "J47"
+     },
+     "5": {
+      "fx": "J47"
+     },
+     "6": {
+      "fx": "J47"
+     },
+     "7": {
+      "fx": "J47"
+     },
+     "8": {
+      "fx": "J47"
+     },
+     "9": {
+      "fx": "J47"
+     },
+     "10": {
+      "fx": "J47"
+     },
+     "11": {
+      "fx": "J47"
+     },
+     "12": {
+      "fx": "J47"
+     },
+     "13": {
+      "fx": "J47"
+     },
+     "14": {
+      "fx": "J47"
+     },
+     "15": {
+      "fx": "J47"
+     },
+     "16": {
+      "note": "A-3",
+      "instrument": 2,
+      "fx": "J37"
+     },
+     "17": {
+      "fx": "J37"
+     },
+     "18": {
+      "fx": "J37"
+     },
+     "19": {
+      "fx": "J37"
+     },
+     "20": {
+      "fx": "J37"
+     },
+     "21": {
+      "fx": "J37"
+     },
+     "22": {
+      "fx": "J37"
+     },
+     "23": {
+      "fx": "J37"
+     },
+     "24": {
+      "fx": "J37"
+     },
+     "25": {
+      "fx": "J37"
+     },
+     "26": {
+      "fx": "J37"
+     },
+     "27": {
+      "fx": "J37"
+     },
+     "28": {
+      "fx": "J37"
+     },
+     "29": {
+      "fx": "J37"
+     },
+     "30": {
+      "fx": "J37"
+     },
+     "31": {
+      "fx": "J37"
+     }
+    },
+    {
+     "0": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "2": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "4": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "6": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "8": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "10": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "12": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "14": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "16": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "18": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "20": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "22": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "24": {
+      "note": "C-5",
+      "instrument": 3
+     },
+     "26": {
+      "note": "C-5",
+      "instrument": 5
+     },
+     "28": {
+      "note": "C-5",
+      "instrument": 4
+     },
+     "30": {
+      "note": "C-5",
+      "instrument": 5,
+      "fx": "Q03"
+     }
+    }
+   ]
+  }
+ ],
+ "order": [
+  0,
+  1
+ ]
+}
