@@ -79,6 +79,14 @@ test('opts.tracks replaces the built-in playlist, files relative to opts.base', 
   await assert.rejects(() => jukebox.playTrack(2), /unknown track index/, 'only the given tracks exist');
 });
 
+test('a track\'s group is its playlist heading; without one the heading is its model and date', () => {
+  const headings = (tracks) => mount({ base: 'music/', tracks }).made.filter((n) => n.className === 'jb-group').map((n) => n.textContent);
+  assert.deepEqual(headings([{ file: 'a.it', title: 'A', group: 'World 1' }, { file: 'b.it', title: 'B', group: 'World 1' },
+    { file: 'c.it', title: 'C', group: 'Bosses', model: 'M' }, { file: 'd.it', title: 'D', model: 'M', date: '2026-12-22' }]),
+  ['World 1', 'Bosses', 'M · 2026-12-22']);
+  assert.deepEqual(headings([{ file: 'a.it', title: 'A' }]), []);
+});
+
 test('the built-in playlist without the demos says what is missing and what to pass', async () => {
   const { jukebox, title, fetched } = mount({});
   await jukebox.playTrack(0);

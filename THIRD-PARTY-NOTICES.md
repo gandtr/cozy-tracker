@@ -79,7 +79,7 @@ their own licenses. Their license texts stay with them in the tree.
   released under CC0 1.0 Universal (public domain): https://github.com/KristofferKarlAxelEkstrand/AKWF-FREE
 - AKWF waveforms are embedded in `first_light.it`, `night_bus.it`, `paper_hearts.it`,
   `siege_engine.it`, `siege_to_night.it` and `winter_orbit.it` (the samples named `(akwf)`). The
-  other demos are fully synthesized. CC0 asks for no credit; this is a courtesy.
+  other demos are fully synthesized, and so are the game soundtracks in the folders under `demos/`. CC0 asks for no credit; this is a courtesy.
 - The AKWF files themselves are not in this repository. `tests/fixtures/*.json` name them by path
   only.
 

@@ -7,6 +7,7 @@
  *
  * opts.tracks replaces the built-in playlist (the site's demos, which the npm package leaves out):
  *   mountJukebox(el, { base: "music/", tracks: [{ file: "theme.it", title: "Theme", note: "title screen" }] });
+ * A track's `group` puts it under that heading in the playlist (without one: its model and date).
  * opts.onPlay() runs whenever a track starts, e.g. to stop other audio on the page.
  * A track's `share` (a URL) is its share page: "copy link" on its playlist row and beside the title
  * of the chosen track puts that address on the clipboard, and "share page" opens it. A track's
@@ -67,6 +68,7 @@ const TRACKS = [
   { file: 'skyline_relay.it', title: 'Skyline Relay', note: 'G minor chase · octave bass, harmonised chorus', ...OPUS55_SEP },
 ];
 const credit = (t) => [t.model, t.date].filter(Boolean).join(' · ');
+const groupOf = (t) => t.group || credit(t); // the playlist heading a track sits under
 // A track's share page (tools/share-site.js writes s/<slug>/ for each built-in track): a page with
 // the player and the tags X and others read, for posting a link. A page's own tracks may name one
 // as `share`; the built-in tracks have theirs beside demos/ on the site.
@@ -158,7 +160,7 @@ const CSS = `
 
 export function mountJukebox(container, opts = {}) {
   const base = opts.base ?? '../demos/';
-  // opts.tracks: [{ file, title, note?, model?, date? }], files relative to base. The default is the
+  // opts.tracks: [{ file, title, note?, group?, model?, date? }], files relative to base. The default is the
   // site's showcase, which plays from the repository's demos/ (not in the npm package).
   const tracks = Array.isArray(opts.tracks) && opts.tracks.length ? opts.tracks : TRACKS;
   if (!document.getElementById('jb-css')) {
@@ -206,10 +208,10 @@ export function mountJukebox(container, opts = {}) {
   const rows = q('.jb-rows');
   const trackRows = []; // playlist rows by track index (group headings are not tracks)
   tracks.forEach((t, i) => {
-    if (credit(t) && (i === 0 || credit(t) !== credit(tracks[i - 1]))) {
+    if (groupOf(t) && (i === 0 || groupOf(t) !== groupOf(tracks[i - 1]))) {
       const heading = document.createElement('div');
       heading.className = 'jb-group';
-      heading.textContent = credit(t);
+      heading.textContent = groupOf(t);
       rows.appendChild(heading);
     }
     const row = document.createElement('div');
