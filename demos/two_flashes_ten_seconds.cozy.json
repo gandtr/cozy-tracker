@@ -1,0 +1,57 @@
+{
+ "layers": [
+  {
+   "name": "bed",
+   "channels": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+   ],
+   "above": 0
+  },
+  {
+   "name": "pulse",
+   "channels": [
+    9,
+    10,
+    11
+   ],
+   "above": 0.35
+  },
+  {
+   "name": "threat",
+   "channels": [
+    12,
+    13,
+    14,
+    15
+   ],
+   "above": 0.7
+  }
+ ],
+ "sections": {
+  "watch": [
+   0,
+   3
+  ],
+  "rising": [
+   4,
+   4
+  ],
+  "storm": [
+   5,
+   8
+  ],
+  "clearing": [
+   9,
+   9
+  ]
+ },
+ "loop": "watch"
+}

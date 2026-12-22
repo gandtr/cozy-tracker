@@ -286,7 +286,7 @@ test('the sitemap lists every share page, and the jukebox links the same pages',
 
 test('the showcase\'s SID tunes: each .sid is its song JSON compiled, its seconds one pass, and its page plays the song', async () => {
   const tunes = showcaseTracks().filter((t) => /\.sid$/.test(t.file));
-  assert.deepEqual(tunes.map((t) => [t.file, t.song]), [['crystal_courier.sid', 'crystal_courier.json'], ['hedgerow_reel.sid', 'hedgerow_reel.json']]);
+  assert.deepEqual(tunes.map((t) => [t.file, t.song]), [['the_tower_strikes_thirteen.sid', 'the_tower_strikes_thirteen.json'], ['escapement_stair.sid', 'escapement_stair.json'], ['crystal_courier.sid', 'crystal_courier.json'], ['hedgerow_reel.sid', 'hedgerow_reel.json']]);
   for (const t of tunes) {
     const song = JSON.parse(fs.readFileSync(path.join(ROOT, 'demos', t.song), 'utf8'));
     const built = compileSong(song);

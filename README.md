@@ -411,9 +411,9 @@ bounded build from the command line.
 
 ## Demos
 
-`demos/` holds 34 prebuilt modules and four adaptive manifests, plus two C64 SID tunes with their song JSON, among them
-the 23 tracks the landing page and the jukebox play. Each was written as song JSON by a model (for
-those 23 the pages credit which one, and when) and compiled with `json2it` (`json2sid` for the SID
+`demos/` holds 62 prebuilt modules and six adaptive manifests, plus four C64 SID tunes with their song JSON, among them
+the 53 tracks the landing page and the jukebox play. Each was written as song JSON by a model (for
+those 53 the pages credit which one, and when) and compiled with `json2it` (`json2sid` for the SID
 tunes). Their samples are synthesized,
 plus CC0 AKWF single-cycle waveforms in six of them. Open any of them in the tracker: `player/?song=../demos/night_bus.it`.
 

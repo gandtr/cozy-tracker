@@ -4,20 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cozy Tracker: listen</title>
-<meta name="description" content="23 tracks composed by models with Cozy Tracker: Impulse Tracker modules and C64 SID tunes, played in your browser.">
+<meta name="description" content="53 tracks composed by models with Cozy Tracker: Impulse Tracker modules and C64 SID tunes, played in your browser.">
 <link rel="canonical" href="https://tracker.coze.org/listen/">
 <link rel="icon" href="../assets/logo.png">
 <meta property="og:site_name" content="Cozy Tracker">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://tracker.coze.org/listen/">
 <meta property="og:title" content="Cozy Tracker: listen">
-<meta property="og:description" content="23 tracks composed by models with Cozy Tracker: Impulse Tracker modules and C64 SID tunes, played in your browser.">
+<meta property="og:description" content="53 tracks composed by models with Cozy Tracker: Impulse Tracker modules and C64 SID tunes, played in your browser.">
 <meta property="og:image" content="https://tracker.coze.org/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Cozy Tracker: listen">
-<meta name="twitter:description" content="23 tracks composed by models with Cozy Tracker: Impulse Tracker modules and C64 SID tunes, played in your browser.">
+<meta name="twitter:description" content="53 tracks composed by models with Cozy Tracker: Impulse Tracker modules and C64 SID tunes, played in your browser.">
 <meta name="twitter:image" content="https://tracker.coze.org/assets/og.png">
 <link rel="preload" href="../assets/fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../assets/fonts/ibm-plex-sans-latin-600.woff2" as="font" type="font/woff2" crossorigin>
@@ -129,13 +129,14 @@
       <a href="https://github.com/gandtr/cozy-tracker">GitHub</a>
     </nav>
   </header>
-  <p class="intro">23 tracks composed by Claude Opus 5.5 and GPT-6.3 Astra: Impulse Tracker modules played
-    in your browser by libopenmpt, and two C64 SID tunes played by cRSID. Space plays and pauses. The playlist names the model behind each
+  <p class="intro">53 tracks composed by Claude and GPT models: Impulse Tracker modules played
+    in your browser by libopenmpt, and four C64 SID tunes played by cRSID. Thirty of them are fifteen scenes, one per style,
+    each given to Claude Opus 5.6 and to Claude Sonnet 5.6. Space plays and pauses. The playlist names the model behind each
     track, and a track's share link opens a page with its own player.</p>
   <div id="jukebox"></div>
 </div>
 <script type="module">
-  import { mountJukebox } from './jukebox.js?v=20261222a';
+  import { mountJukebox } from './jukebox.js?v=20261222b';
   mountJukebox(document.getElementById('jukebox'), { base: '../demos/', keyboard: true });
 </script>
 </body>
